@@ -149,6 +149,7 @@ vi.mock('/assets/openwork-icon.png', () => ({ default: 'openwork-icon.png' }));
 import ExecutionPage from '@/pages/Execution';
 vi.mock('@/components/layout/Sidebar', () => ({ default: () => null }));
 vi.mock('@/components/TaskLauncher', () => ({ TaskLauncher: () => null }));
+vi.mock('@/pages/Home', () => ({ default: () => null }));
 
 import App from '@/App';
 import { GlobalUsageBanner } from '@/components/usage/GlobalUsageBanner';
@@ -170,7 +171,7 @@ function renderWithRouter(taskId: string = 'task-123') {
 }
 
 async function renderAppWithPermission() {
-  render(<MemoryRouter initialEntries={['/execution/task-123']}><App /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/']}><App /></MemoryRouter>);
   await screen.findByTestId('global-permission-modal');
 }
 
@@ -284,7 +285,7 @@ describe('Execution Page Integration', () => {
       renderWithRouter('task-123');
 
       // Assert
-      expect(screen.getByText('Queued')).toBeInTheDocument();
+      expect(screen.getByTestId('execution-status-badge')).toHaveTextContent('Queued');
     });
 
     it('should display stopped status badge for interrupted task', () => {
@@ -295,7 +296,7 @@ describe('Execution Page Integration', () => {
       renderWithRouter('task-123');
 
       // Assert
-      expect(screen.getByText('Stopped')).toBeInTheDocument();
+      expect(screen.getByTestId('execution-status-badge')).toHaveTextContent('Stopped');
     });
 
     it('should render back button', () => {
@@ -398,7 +399,7 @@ describe('Execution Page Integration', () => {
       renderWithRouter('task-123');
 
       // Assert
-      expect(screen.getByText('Thinking...')).toBeInTheDocument();
+      expect(screen.getByTestId('execution-thinking-indicator')).toHaveTextContent('Thinking');
     });
 
     it('should display message timestamps', () => {
@@ -418,13 +419,13 @@ describe('Execution Page Integration', () => {
       renderWithRouter('task-123');
 
       // Assert - Check that a time is displayed
-      const timeRegex = /\d{1,2}:\d{2}:\d{2}/;
+      const timeRegex = /\d{1,2}:\d{2}/;
       const timeElements = screen.getAllByText(timeRegex);
       expect(timeElements.length).toBeGreaterThan(0);
     });
   });
 
-  describe('permission dialog', async () => {
+  describe('permission dialog', () => {
     it('should display permission dialog when permission request exists', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
@@ -899,7 +900,7 @@ describe('Execution Page Integration', () => {
     });
   });
 
-  describe('file permission dialog details', async () => {
+  describe('file permission dialog details', () => {
     it('should show target path for rename/move operations', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');

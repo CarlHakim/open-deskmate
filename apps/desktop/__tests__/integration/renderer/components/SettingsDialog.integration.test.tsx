@@ -102,9 +102,9 @@ vi.mock('@radix-ui/react-dialog', () => ({
 // Need to import after mocks are set up
 import SettingsDialog from '@/components/layout/SettingsDialog';
 
-function renderSettings(dialog: React.ReactElement, section?: 'Developer' | 'About') {
+function renderSettings(dialog: React.ReactElement, section: 'Developer' | 'About' | 'Model & API settings' = 'Model & API settings') {
   const result = render(dialog);
-  if (section) {
+  if (screen.queryByRole('navigation', { name: 'Settings sections' })) {
     const navigation = screen.getByRole('navigation', { name: 'Settings sections' });
     fireEvent.click(within(navigation).getByRole('button', { name: new RegExp(`^${section}`) }));
   }

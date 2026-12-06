@@ -49,6 +49,8 @@ export class SettingsPage {
     await this.sidebarSettingsButton.click();
     // Wait for settings dialog to be visible
     await this.page.getByRole('dialog', { name: 'Settings' }).waitFor({ state: 'visible', timeout: TEST_TIMEOUTS.NAVIGATION });
+    const sections = this.page.getByRole('navigation', { name: 'Settings sections' });
+    await sections.getByRole('button', { name: /^Model & API settings/ }).click();
   }
 
   async openDeveloperSection() {
