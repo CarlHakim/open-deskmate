@@ -48,7 +48,16 @@ export class SettingsPage {
     // Click the settings button in sidebar to navigate
     await this.sidebarSettingsButton.click();
     // Wait for settings dialog to be visible
-    await this.modelSelect.waitFor({ state: 'visible', timeout: TEST_TIMEOUTS.NAVIGATION });
+    await this.page.getByRole('dialog', { name: 'Settings' }).waitFor({ state: 'visible', timeout: TEST_TIMEOUTS.NAVIGATION });
+    const sections = this.page.getByRole('navigation', { name: 'Settings sections' });
+    await sections.getByRole('button', { name: /^Model & API settings/ }).click();
+  }
+
+  async openDeveloperSection() {
+    await this.page.getByRole('button', { name: 'Advanced', exact: true }).click();
+    const sections = this.page.getByRole('navigation', { name: 'Settings sections' });
+    await sections.getByRole('button', { name: /^Developer/ }).click();
+    await this.debugModeToggle.waitFor({ state: 'visible', timeout: TEST_TIMEOUTS.NAVIGATION });
   }
 
   async toggleDebugMode() {

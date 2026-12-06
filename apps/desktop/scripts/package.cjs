@@ -34,6 +34,9 @@ function cleanStaleWindowsOutput(args) {
   if (process.platform !== 'win32' || !args.some((arg) => arg === '--win' || arg === '-w' || arg === 'win')) {
     return;
   }
+  if (args.some((arg) => arg.startsWith('--config.directories.output'))) {
+    return;
+  }
 
   const winUnpackedDir = path.join(appDir, 'release', 'win-unpacked');
   fs.rmSync(winUnpackedDir, { recursive: true, force: true });

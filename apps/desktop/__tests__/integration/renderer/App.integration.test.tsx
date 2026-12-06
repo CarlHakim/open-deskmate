@@ -15,7 +15,8 @@
  */
 
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { screen, waitFor, fireEvent } from '@testing-library/react';
+import { render } from './render-with-theme';
 import { MemoryRouter } from 'react-router-dom';
 import { createMockAccomplish } from '../../test-utils/mock-accomplish';
 
@@ -57,6 +58,7 @@ vi.mock('@/lib/analytics', () => ({
 
 // Mock framer-motion to simplify testing animations
 vi.mock('framer-motion', () => ({
+  MotionConfig: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   motion: {
     div: ({ children, className, ...props }: { children: React.ReactNode; className?: string; [key: string]: unknown }) => {
       const { initial, animate, exit, transition, variants, whileHover, ...domProps } = props;

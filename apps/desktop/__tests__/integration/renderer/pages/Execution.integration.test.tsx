@@ -6,7 +6,8 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { render } from '../render-with-theme';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import type { Task, TaskStatus, TaskMessage, PermissionRequest } from '@accomplish/shared';
 import { createMockAccomplish } from '../../../test-utils/mock-accomplish';
@@ -58,6 +59,8 @@ function createMockMessage(
 
 // Mock accomplish API
 const mockAccomplish = createMockAccomplish({
+  getOnboardingComplete: vi.fn().mockResolvedValue(true),
+  getPendingPermissionRequests: vi.fn().mockResolvedValue([]),
   onTaskUpdate: mockOnTaskUpdate.mockReturnValue(() => {}),
   onTaskUpdateBatch: mockOnTaskUpdateBatch.mockReturnValue(() => {}),
   onPermissionRequest: mockOnPermissionRequest.mockReturnValue(() => {}),
@@ -72,6 +75,7 @@ const mockAccomplish = createMockAccomplish({
 // Mock the accomplish module
 vi.mock('@/lib/accomplish', () => ({
   getAccomplish: () => mockAccomplish,
+  isRunningInElectron: () => true,
 }));
 
 // Mock store state holder
@@ -117,7 +121,9 @@ vi.mock('@/stores/taskStore', () => ({
 }));
 
 // Mock framer-motion for simpler testing
-vi.mock('framer-motion', () => ({
+vi.mock('framer-motion', async (importOriginal) => ({
+  ...await importOriginal<typeof import('framer-motion')>(),
+  MotionConfig: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   motion: {
     div: ({ children, ...props }: { children: React.ReactNode; [key: string]: unknown }) => (
       <div {...props}>{children}</div>
@@ -141,17 +147,32 @@ vi.mock('/assets/openwork-icon.png', () => ({ default: 'openwork-icon.png' }));
 
 // Import after mocks
 import ExecutionPage from '@/pages/Execution';
+vi.mock('@/components/layout/Sidebar', () => ({ default: () => null }));
+vi.mock('@/components/TaskLauncher', () => ({ TaskLauncher: () => null }));
+vi.mock('@/pages/Home', () => ({ default: () => null }));
+
+import App from '@/App';
+import { GlobalUsageBanner } from '@/components/usage/GlobalUsageBanner';
+import { VirtuosoMockContext } from 'react-virtuoso';
 
 // Wrapper component for routing tests
 function renderWithRouter(taskId: string = 'task-123') {
   return render(
     <MemoryRouter initialEntries={[`/execution/${taskId}`]}>
+      <GlobalUsageBanner />
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 40 }}>
       <Routes>
         <Route path="/execution/:id" element={<ExecutionPage />} />
         <Route path="/" element={<div>Home Page</div>} />
       </Routes>
+      </VirtuosoMockContext.Provider>
     </MemoryRouter>
   );
+}
+
+async function renderAppWithPermission() {
+  render(<MemoryRouter initialEntries={['/']}><App /></MemoryRouter>);
+  await screen.findByTestId('global-permission-modal');
 }
 
 describe('Execution Page Integration', () => {
@@ -264,7 +285,7 @@ describe('Execution Page Integration', () => {
       renderWithRouter('task-123');
 
       // Assert
-      expect(screen.getByText('Queued')).toBeInTheDocument();
+      expect(screen.getByTestId('execution-status-badge')).toHaveTextContent('Queued');
     });
 
     it('should display stopped status badge for interrupted task', () => {
@@ -275,7 +296,7 @@ describe('Execution Page Integration', () => {
       renderWithRouter('task-123');
 
       // Assert
-      expect(screen.getByText('Stopped')).toBeInTheDocument();
+      expect(screen.getByTestId('execution-status-badge')).toHaveTextContent('Stopped');
     });
 
     it('should render back button', () => {
@@ -378,7 +399,7 @@ describe('Execution Page Integration', () => {
       renderWithRouter('task-123');
 
       // Assert
-      expect(screen.getByText('Thinking...')).toBeInTheDocument();
+      expect(screen.getByTestId('execution-thinking-indicator')).toHaveTextContent('Thinking');
     });
 
     it('should display message timestamps', () => {
@@ -398,14 +419,14 @@ describe('Execution Page Integration', () => {
       renderWithRouter('task-123');
 
       // Assert - Check that a time is displayed
-      const timeRegex = /\d{1,2}:\d{2}:\d{2}/;
+      const timeRegex = /\d{1,2}:\d{2}/;
       const timeElements = screen.getAllByText(timeRegex);
       expect(timeElements.length).toBeGreaterThan(0);
     });
   });
 
   describe('permission dialog', () => {
-    it('should display permission dialog when permission request exists', () => {
+    it('should display permission dialog when permission request exists', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -418,13 +439,13 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
       expect(screen.getByText('Permission Required')).toBeInTheDocument();
     });
 
-    it('should display tool name in permission dialog', () => {
+    it('should display tool name in permission dialog', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -436,13 +457,13 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
       expect(screen.getByText(/tool:\s*bash/i)).toBeInTheDocument();
     });
 
-    it('should render Allow and Deny buttons in permission dialog', () => {
+    it('should render Allow and Deny buttons in permission dialog', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -454,10 +475,10 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
-      expect(screen.getByRole('button', { name: /allow/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Allow', exact: true })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /deny/i })).toBeInTheDocument();
     });
 
@@ -472,10 +493,10 @@ describe('Execution Page Integration', () => {
         createdAt: new Date().toISOString(),
       };
 
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Act
-      const allowButton = screen.getByRole('button', { name: /allow/i });
+      const allowButton = screen.getByRole('button', { name: 'Allow', exact: true });
       fireEvent.click(allowButton);
 
       // Assert
@@ -499,7 +520,7 @@ describe('Execution Page Integration', () => {
         createdAt: new Date().toISOString(),
       };
 
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Act
       const denyButton = screen.getByRole('button', { name: /deny/i });
@@ -515,7 +536,7 @@ describe('Execution Page Integration', () => {
       });
     });
 
-    it('should display file permission specific UI for file type', () => {
+    it('should display file permission specific UI for file type', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -528,7 +549,7 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
       expect(screen.getByText('File Permission Required')).toBeInTheDocument();
@@ -635,7 +656,7 @@ describe('Execution Page Integration', () => {
 
       // Assert
       await waitFor(() => {
-        expect(mockSendFollowUp).toHaveBeenCalledWith('Continue with the next step', undefined);
+        expect(mockSendFollowUp).toHaveBeenCalledWith('Continue with the next step', undefined, null);
       });
     });
 
@@ -654,7 +675,7 @@ describe('Execution Page Integration', () => {
 
       // Assert
       await waitFor(() => {
-        expect(mockSendFollowUp).toHaveBeenCalledWith('Do more work', undefined);
+        expect(mockSendFollowUp).toHaveBeenCalledWith('Do more work', undefined, null);
       });
     });
 
@@ -739,12 +760,13 @@ describe('Execution Page Integration', () => {
       expect(mockOnTaskUpdateBatch).toHaveBeenCalled();
     });
 
-    it('should subscribe to permission requests on mount', () => {
+    it('should subscribe to permission requests in the application shell', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123');
 
       // Act
-      renderWithRouter('task-123');
+      render(<MemoryRouter><App /></MemoryRouter>);
+      await waitFor(() => expect(mockOnPermissionRequest).toHaveBeenCalled());
 
       // Assert
       expect(mockOnPermissionRequest).toHaveBeenCalled();
@@ -879,7 +901,7 @@ describe('Execution Page Integration', () => {
   });
 
   describe('file permission dialog details', () => {
-    it('should show target path for rename/move operations', () => {
+    it('should show target path for rename/move operations', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -893,14 +915,14 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
       expect(screen.getByText('/path/to/old.txt')).toBeInTheDocument();
       expect(screen.getByText(/new\.txt/)).toBeInTheDocument();
     });
 
-    it('should show content preview for file operations', () => {
+    it('should show content preview for file operations', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -914,13 +936,13 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
       expect(screen.getByText('Preview content')).toBeInTheDocument();
     });
 
-    it('should show delete operation badge', () => {
+    it('should show delete operation badge', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -933,13 +955,13 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
       expect(screen.getByText('DELETE')).toBeInTheDocument();
     });
 
-    it('should show overwrite operation badge', () => {
+    it('should show overwrite operation badge', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -952,13 +974,13 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
       expect(screen.getByText('OVERWRITE')).toBeInTheDocument();
     });
 
-    it('should show modify operation badge', () => {
+    it('should show modify operation badge', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -971,13 +993,13 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
       expect(screen.getByText('MODIFY')).toBeInTheDocument();
     });
 
-    it('should show move operation badge', () => {
+    it('should show move operation badge', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -991,13 +1013,13 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
       expect(screen.getByText('MOVE')).toBeInTheDocument();
     });
 
-    it('should show question in tool permission dialog when provided', () => {
+    it('should show question in tool permission dialog when provided', async () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123', 'Task', 'running');
       mockStoreState.permissionRequest = {
@@ -1010,7 +1032,7 @@ describe('Execution Page Integration', () => {
       };
 
       // Act
-      renderWithRouter('task-123');
+      await renderAppWithPermission();
 
       // Assert
       expect(screen.getByText('Allow execution of rm command?')).toBeInTheDocument();

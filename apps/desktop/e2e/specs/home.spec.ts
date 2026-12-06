@@ -74,7 +74,9 @@ test.describe('Home Page', () => {
   test('should display example cards', async ({ window }) => {
     const homePage = new HomePage(window);
 
-    // Capture example cards (examples are expanded by default)
+    await homePage.expandExamples();
+
+    // Capture example cards
     await captureForAI(
       window,
       'home-page-examples',
@@ -99,7 +101,9 @@ test.describe('Home Page', () => {
   test('should fill input when clicking an example card', async ({ window }) => {
     const homePage = new HomePage(window);
 
-    // Click the first example card (examples are expanded by default)
+    await homePage.expandExamples();
+
+    // Click the first example card
     const exampleCard0 = homePage.getExampleCard(0);
     await exampleCard0.click();
 

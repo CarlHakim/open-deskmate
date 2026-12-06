@@ -336,7 +336,7 @@ describe('TaskLauncher', () => {
       );
 
       // Assert
-      expect(screen.queryByPlaceholderText('Search tasks...')).not.toBeInTheDocument();
+      expect(screen.queryByPlaceholderText('Search tasks or type / for commands...')).not.toBeInTheDocument();
     });
 
     it('should render when isLauncherOpen is true', () => {
@@ -351,7 +351,7 @@ describe('TaskLauncher', () => {
       );
 
       // Assert
-      expect(screen.getByPlaceholderText('Search tasks...')).toBeInTheDocument();
+      expect(screen.getByPlaceholderText('Search tasks or type / for commands...')).toBeInTheDocument();
     });
 
     it('should show search input when open', () => {
@@ -366,7 +366,7 @@ describe('TaskLauncher', () => {
       );
 
       // Assert
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       expect(searchInput).toBeInTheDocument();
       expect(searchInput.tagName).toBe('INPUT');
     });
@@ -398,7 +398,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.keyDown(searchInput, { key: 'Escape' });
 
       // Assert - May be called more than once due to Dialog component
@@ -451,7 +451,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.change(searchInput, { target: { value: 'my new task' } });
 
       // Assert
@@ -525,7 +525,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.change(searchInput, { target: { value: 'email' } });
 
       // Assert
@@ -548,7 +548,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.change(searchInput, { target: { value: 'email' } });
 
       // Assert
@@ -571,7 +571,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.change(searchInput, { target: { value: 'email' } });
 
       // Assert
@@ -592,7 +592,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.change(searchInput, { target: { value: 'nonexistent' } });
 
       // Assert
@@ -642,7 +642,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.change(searchInput, { target: { value: 'email' } });
 
       // Assert
@@ -703,7 +703,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
 
       // Assert - First task should now be selected
@@ -725,7 +725,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.keyDown(searchInput, { key: 'ArrowDown' }); // Move to first task
       fireEvent.keyDown(searchInput, { key: 'ArrowUp' }); // Move back to New task
 
@@ -745,7 +745,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.keyDown(searchInput, { key: 'ArrowUp' }); // Try to move up from first item
 
       // Assert - "New task" should still be selected
@@ -767,7 +767,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.keyDown(searchInput, { key: 'ArrowDown' }); // Move to task
       fireEvent.keyDown(searchInput, { key: 'ArrowDown' }); // Try to move past last item
 
@@ -790,7 +790,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.keyDown(searchInput, { key: 'ArrowDown' }); // Move to task
 
       // Close and reopen
@@ -850,7 +850,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.change(searchInput, { target: { value: 'Test prompt' } });
 
       const newTaskButton = screen.getByText('New task').closest('button');
@@ -882,7 +882,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.change(searchInput, { target: { value: 'Test prompt' } });
 
       const newTaskButton = screen.getByText('New task').closest('button');
@@ -937,7 +937,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.keyDown(searchInput, { key: 'ArrowDown' }); // Move to task
       fireEvent.keyDown(searchInput, { key: 'Enter' }); // Select task
 
@@ -962,7 +962,7 @@ describe('TaskLauncher', () => {
 
       // Assert - Search icon should be present
       // Check that the search input exists (which has the Search icon next to it)
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       expect(searchInput).toBeInTheDocument();
     });
 
@@ -995,7 +995,7 @@ describe('TaskLauncher', () => {
       );
 
       // Assert - When open, the dialog content should be visible
-      expect(screen.getByPlaceholderText('Search tasks...')).toBeInTheDocument();
+      expect(screen.getByPlaceholderText('Search tasks or type / for commands...')).toBeInTheDocument();
       expect(screen.getByText('New task')).toBeInTheDocument();
     });
   });
@@ -1031,7 +1031,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.change(searchInput, { target: { value: '  Trimmed prompt  ' } });
 
       const newTaskButton = screen.getByText('New task').closest('button');
@@ -1060,7 +1060,7 @@ describe('TaskLauncher', () => {
         </MemoryRouter>
       );
 
-      const searchInput = screen.getByPlaceholderText('Search tasks...');
+      const searchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       fireEvent.change(searchInput, { target: { value: 'some search' } });
 
       // Close and reopen
@@ -1079,7 +1079,7 @@ describe('TaskLauncher', () => {
       );
 
       // Assert - Search should be cleared
-      const newSearchInput = screen.getByPlaceholderText('Search tasks...');
+      const newSearchInput = screen.getByPlaceholderText('Search tasks or type / for commands...');
       expect(newSearchInput).toHaveValue('');
     });
   });

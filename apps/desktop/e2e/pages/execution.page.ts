@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { TEST_TIMEOUTS } from '../config';
 
 export class ExecutionPage {
@@ -9,7 +10,7 @@ export class ExecutionPage {
   }
 
   get cancelButton() {
-    return this.page.getByTestId('execution-cancel-button');
+    return this.page.getByTestId('execution-stop-button');
   }
 
   get thinkingIndicator() {
@@ -25,7 +26,7 @@ export class ExecutionPage {
   }
 
   get permissionModal() {
-    return this.page.getByTestId('execution-permission-modal');
+    return this.page.getByTestId('global-permission-modal');
   }
 
   get allowButton() {
@@ -38,14 +39,8 @@ export class ExecutionPage {
 
   async waitForComplete() {
     // Wait for status badge to show a completed state (not running)
-    await this.page.waitForFunction(
-      () => {
-        const badge = document.querySelector('[data-testid="execution-status-badge"]');
-        if (!badge) return false;
-        const text = badge.textContent?.toLowerCase() || '';
-        return text.includes('completed') || text.includes('failed') || text.includes('stopped') || text.includes('cancelled');
-      },
-      { timeout: TEST_TIMEOUTS.PERMISSION_MODAL }
-    );
+    await expect(this.statusBadge).toHaveText(/completed|failed|stopped|cancelled/i, {
+      timeout: TEST_TIMEOUTS.PERMISSION_MODAL,
+    });
   }
 }

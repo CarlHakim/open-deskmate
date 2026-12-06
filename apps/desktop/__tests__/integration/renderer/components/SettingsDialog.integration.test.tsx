@@ -102,6 +102,13 @@ vi.mock('@radix-ui/react-dialog', () => ({
 // Need to import after mocks are set up
 import SettingsDialog from '@/components/layout/SettingsDialog';
 
+function renderSettings(
+  dialog: React.ReactElement<React.ComponentProps<typeof SettingsDialog>>,
+  section: 'Developer' | 'About' | 'Model & API settings' = 'Model & API settings',
+) {
+  return render(<SettingsDialog {...dialog.props} initialSectionQuery={section} />);
+}
+
 describe('SettingsDialog Integration', () => {
   const defaultProps = {
     open: true,
@@ -131,7 +138,7 @@ describe('SettingsDialog Integration', () => {
   describe('dialog rendering', () => {
     it('should render dialog when open is true', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -141,7 +148,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should not render dialog when open is false', () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} open={false} />);
+      renderSettings(<SettingsDialog {...defaultProps} open={false} />);
 
       // Assert
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -149,7 +156,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should render Settings title', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -159,7 +166,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should fetch initial data on open', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -172,7 +179,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should not fetch data when dialog is closed', () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} open={false} />);
+      renderSettings(<SettingsDialog {...defaultProps} open={false} />);
 
       // Assert
       expect(mockGetApiKeys).not.toHaveBeenCalled();
@@ -183,7 +190,7 @@ describe('SettingsDialog Integration', () => {
   describe('API key section', () => {
     it('should render API key section title', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -193,20 +200,20 @@ describe('SettingsDialog Integration', () => {
 
     it('should render provider selection buttons', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
-        expect(screen.getByText('Anthropic')).toBeInTheDocument();
-        expect(screen.getByText('OpenAI')).toBeInTheDocument();
-        expect(screen.getByText('Google AI')).toBeInTheDocument();
-        expect(screen.getByText('xAI (Grok)')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Anthropic', exact: true })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'OpenAI', exact: true })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Google AI', exact: true })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'xAI (Grok)', exact: true })).toBeInTheDocument();
       });
     });
 
     it('should render API key input field', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -218,7 +225,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should render Save API Key button', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -230,11 +237,11 @@ describe('SettingsDialog Integration', () => {
   describe('provider selection', () => {
     it('should change provider when button is clicked', async () => {
       // Arrange
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act
       await waitFor(() => {
-        expect(screen.getByText('Google AI')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Google AI', exact: true })).toBeInTheDocument();
       });
       fireEvent.click(screen.getAllByRole('button', { name: 'Google AI' })[0]);
 
@@ -246,11 +253,11 @@ describe('SettingsDialog Integration', () => {
 
     it('should update input placeholder when provider changes', async () => {
       // Arrange
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act - Click Google AI provider
       await waitFor(() => {
-        expect(screen.getByText('Google AI')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Google AI', exact: true })).toBeInTheDocument();
       });
       fireEvent.click(screen.getAllByRole('button', { name: 'Google AI' })[0]);
 
@@ -262,11 +269,11 @@ describe('SettingsDialog Integration', () => {
 
     it('should highlight selected provider', async () => {
       // Arrange
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert - Anthropic is selected by default and should have highlight class
       await waitFor(() => {
-        const anthropicButton = screen.getByText('Anthropic').closest('button');
+        const anthropicButton = screen.getByRole('button', { name: 'Anthropic', exact: true }).closest('button');
         expect(anthropicButton?.className).toContain('border-primary');
       });
     });
@@ -275,7 +282,7 @@ describe('SettingsDialog Integration', () => {
   describe('API key input and saving', () => {
     it('should show error when saving empty API key', async () => {
       // Arrange
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act
       await waitFor(() => {
@@ -291,7 +298,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should show error when API key format is invalid', async () => {
       // Arrange
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act
       await waitFor(() => {
@@ -310,7 +317,7 @@ describe('SettingsDialog Integration', () => {
       // Arrange
       mockValidateApiKeyForProvider.mockResolvedValue({ valid: true });
       mockAddApiKey.mockResolvedValue({ id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' });
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act
       await waitFor(() => {
@@ -329,7 +336,7 @@ describe('SettingsDialog Integration', () => {
     it('should show error when API key validation fails', async () => {
       // Arrange
       mockValidateApiKeyForProvider.mockResolvedValue({ valid: false, error: 'Invalid API key' });
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act
       await waitFor(() => {
@@ -348,7 +355,7 @@ describe('SettingsDialog Integration', () => {
       // Arrange
       mockValidateApiKeyForProvider.mockResolvedValue({ valid: true });
       mockAddApiKey.mockResolvedValue({ id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' });
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act
       await waitFor(() => {
@@ -368,7 +375,7 @@ describe('SettingsDialog Integration', () => {
       const onApiKeySaved = vi.fn();
       mockValidateApiKeyForProvider.mockResolvedValue({ valid: true });
       mockAddApiKey.mockResolvedValue({ id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' });
-      render(<SettingsDialog {...defaultProps} onApiKeySaved={onApiKeySaved} />);
+      renderSettings(<SettingsDialog {...defaultProps} onApiKeySaved={onApiKeySaved} />);
 
       // Act
       await waitFor(() => {
@@ -388,7 +395,7 @@ describe('SettingsDialog Integration', () => {
       mockValidateApiKeyForProvider.mockImplementation(
         () => new Promise((resolve) => setTimeout(() => resolve({ valid: true }), 100))
       );
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act
       await waitFor(() => {
@@ -410,7 +417,7 @@ describe('SettingsDialog Integration', () => {
         { id: 'key-2', provider: 'openai', keyPrefix: 'sk-xyz...' },
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -426,7 +433,7 @@ describe('SettingsDialog Integration', () => {
         { id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-abc...' },
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -440,7 +447,7 @@ describe('SettingsDialog Integration', () => {
         { id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-abc...' },
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act - Click delete button to show confirmation
       await waitFor(() => {
@@ -452,7 +459,7 @@ describe('SettingsDialog Integration', () => {
       await waitFor(() => {
         expect(screen.getByText('Are you sure?')).toBeInTheDocument();
       });
-      fireEvent.click(screen.getByRole('button', { name: /yes/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Yes', exact: true }));
 
       // Assert
       await waitFor(() => {
@@ -466,7 +473,7 @@ describe('SettingsDialog Integration', () => {
         { id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-abc...' },
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act - Click delete button to show confirmation
       await waitFor(() => {
@@ -478,7 +485,7 @@ describe('SettingsDialog Integration', () => {
       await waitFor(() => {
         expect(screen.getByText('Are you sure?')).toBeInTheDocument();
       });
-      fireEvent.click(screen.getByRole('button', { name: /no/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'No', exact: true }));
 
       // Assert - Should not delete, confirmation should be hidden
       expect(mockRemoveApiKey).not.toHaveBeenCalled();
@@ -492,7 +499,7 @@ describe('SettingsDialog Integration', () => {
       mockGetApiKeys.mockImplementation(
         () => new Promise((resolve) => setTimeout(() => resolve([]), 500))
       );
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert - Check for skeleton animation
       await waitFor(() => {
@@ -512,7 +519,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should render custom providers section', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       expect(await screen.findByRole('heading', { name: 'Custom providers' })).toBeInTheDocument();
@@ -520,7 +527,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should not show model validation warning when models field is empty', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
       await getCustomProvidersSection();
 
       // Assert
@@ -530,7 +537,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should save a custom provider with parsed models', async () => {
       // Arrange
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
       const sectionScope = within(await getCustomProvidersSection());
 
       // Act
@@ -586,7 +593,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should show parse error for invalid model metadata', async () => {
       // Arrange
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
       const sectionScope = within(await getCustomProvidersSection());
 
       // Act
@@ -631,7 +638,7 @@ describe('SettingsDialog Integration', () => {
       };
       mockListModelProviders.mockResolvedValue([...DEFAULT_PROVIDERS, customProvider]);
       mockListCustomModelProviders.mockResolvedValue([customProvider]);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
       const sectionScope = within(await getCustomProvidersSection());
 
       // Act: edit
@@ -665,11 +672,11 @@ describe('SettingsDialog Integration', () => {
   describe('model selection', () => {
     it('should render Model section', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
-        expect(screen.getByText('Model')).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: /^Model & API settings/ })).toBeInTheDocument();
       });
     });
 
@@ -679,7 +686,7 @@ describe('SettingsDialog Integration', () => {
         { id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' },
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -694,7 +701,7 @@ describe('SettingsDialog Integration', () => {
         { id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' },
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert - Check for Anthropic group
       await waitFor(() => {
@@ -703,13 +710,13 @@ describe('SettingsDialog Integration', () => {
       });
     });
 
-    it('should disable models without API keys', async () => {
+    it('should label models without API keys', async () => {
       // Arrange - No Google AI API key
       const savedKeys: ApiKeyConfig[] = [
         { id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' },
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -724,7 +731,7 @@ describe('SettingsDialog Integration', () => {
         { id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' },
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act
       await waitFor(() => {
@@ -747,7 +754,7 @@ describe('SettingsDialog Integration', () => {
         { id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' },
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Act
       await waitFor(() => {
@@ -767,7 +774,7 @@ describe('SettingsDialog Integration', () => {
       mockGetApiKeys.mockResolvedValue([
         { id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' },
       ]);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
@@ -779,17 +786,17 @@ describe('SettingsDialog Integration', () => {
   describe('debug mode toggle', () => {
     it('should render Developer section', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'Developer');
 
       // Assert
       await waitFor(() => {
-        expect(screen.getByText('Developer')).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: /^Developer/ })).toBeInTheDocument();
       });
     });
 
     it('should render Debug Mode toggle', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'Developer');
 
       // Assert
       await waitFor(() => {
@@ -800,7 +807,7 @@ describe('SettingsDialog Integration', () => {
     it('should show debug mode as disabled initially', async () => {
       // Arrange
       mockGetDebugMode.mockResolvedValue(false);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'Developer');
 
       // Assert
       await waitFor(() => {
@@ -812,7 +819,7 @@ describe('SettingsDialog Integration', () => {
     it('should toggle debug mode when clicked', async () => {
       // Arrange
       mockGetDebugMode.mockResolvedValue(false);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'Developer');
 
       // Find the toggle button in the Developer section
       await waitFor(() => {
@@ -830,7 +837,7 @@ describe('SettingsDialog Integration', () => {
     it('should show debug mode warning when enabled', async () => {
       // Arrange
       mockGetDebugMode.mockResolvedValue(true);
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'Developer');
 
       // Assert
       await waitFor(() => {
@@ -843,7 +850,7 @@ describe('SettingsDialog Integration', () => {
       mockGetDebugMode.mockImplementation(
         () => new Promise((resolve) => setTimeout(() => resolve(false), 500))
       );
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'Developer');
 
       // Assert - Check for skeleton animation near debug toggle
       await waitFor(() => {
@@ -856,7 +863,7 @@ describe('SettingsDialog Integration', () => {
       // Arrange
       mockGetDebugMode.mockResolvedValue(false);
       mockSetDebugMode.mockRejectedValue(new Error('Save failed'));
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'Developer');
 
       await waitFor(() => {
         expect(screen.getByText('Debug Mode')).toBeInTheDocument();
@@ -875,17 +882,17 @@ describe('SettingsDialog Integration', () => {
   describe('about section', () => {
     it('should render About section', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'About');
 
       // Assert
       await waitFor(() => {
-        expect(screen.getByText('About')).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: /^About/ })).toBeInTheDocument();
       });
     });
 
     it('should render app name', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'About');
 
       // Assert
       await waitFor(() => {
@@ -896,7 +903,7 @@ describe('SettingsDialog Integration', () => {
     it('should render app version', async () => {
       // Arrange
       mockGetVersion.mockResolvedValue('2.0.0');
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'About');
 
       // Assert
       await waitFor(() => {
@@ -906,7 +913,7 @@ describe('SettingsDialog Integration', () => {
 
     it('should render app logo', async () => {
       // Arrange & Act
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'About');
 
       // Assert
       await waitFor(() => {
@@ -915,14 +922,14 @@ describe('SettingsDialog Integration', () => {
       });
     });
 
-    it('should show default version when fetch fails', async () => {
+    it('should show the version placeholder when fetch fails', async () => {
       // Arrange
       mockGetVersion.mockRejectedValue(new Error('Fetch failed'));
-      render(<SettingsDialog {...defaultProps} />);
+      renderSettings(<SettingsDialog {...defaultProps} />, 'About');
 
       // Assert
       await waitFor(() => {
-        expect(screen.getByText('Version 0.1.0')).toBeInTheDocument();
+        expect(screen.getByText('Version loading...')).toBeInTheDocument();
       });
     });
   });

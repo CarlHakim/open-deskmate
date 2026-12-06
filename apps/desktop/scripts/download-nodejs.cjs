@@ -1,7 +1,7 @@
 /**
  * Download Node.js standalone binaries for bundling with the Electron app.
  *
- * Downloads Node.js v22.23.2 for:
+ * Downloads Node.js v22.23.5 for:
  * - macOS x64
  * - macOS arm64
  * - Windows x64
@@ -12,30 +12,26 @@
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
 const crypto = require('crypto');
 
-const NODE_VERSION = '22.23.2';
+const NODE_VERSION = '22.23.5';
 const BASE_URL = `https://nodejs.org/dist/v${NODE_VERSION}`;
 
 const PLATFORMS = [
   {
     name: 'darwin-x64',
     file: `node-v${NODE_VERSION}-darwin-x64.tar.gz`,
-    extract: 'tar',
-    sha256: 'c5497dd17c8875b53712edaf99052f961013cedc203964583fc0cfc0aaf93581',
+    sha256: 'c53383238206b9ae4db23c5d8a63645e2e753bec8ab51a49cc81939aa64e9422',
   },
   {
     name: 'darwin-arm64',
     file: `node-v${NODE_VERSION}-darwin-arm64.tar.gz`,
-    extract: 'tar',
-    sha256: '9e92ce1032455a9cc419fe71e908b27ae477799371b45a0844eedb02279922a4',
+    sha256: 'e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d',
   },
   {
     name: 'win32-x64',
     file: `node-v${NODE_VERSION}-win-x64.zip`,
-    extract: 'zip',
-    sha256: null,
+    sha256: '4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3',
   },
 ];
 
@@ -97,10 +93,6 @@ function downloadFile(url, destPath) {
  * Verify SHA256 checksum of a file
  */
 function verifyChecksum(filePath, expectedHash) {
-  if (!expectedHash) {
-    console.log('  Skipping checksum (no hash provided)');
-    return;
-  }
   console.log('  Verifying checksum...');
   const fileBuffer = fs.readFileSync(filePath);
   const hashSum = crypto.createHash('sha256');
@@ -113,38 +105,11 @@ function verifyChecksum(filePath, expectedHash) {
   console.log('  Checksum verified');
 }
 
-async function fetchShasums() {
-  return new Promise((resolve, reject) => {
-    const url = `${BASE_URL}/SHASUMS256.txt`;
-    let data = '';
-    https.get(url, (response) => {
-      if (response.statusCode !== 200) {
-        reject(new Error(`Failed to download SHASUMS256.txt: HTTP ${response.statusCode}`));
-        return;
-      }
-      response.on('data', (chunk) => {
-        data += chunk.toString('utf8');
-      });
-      response.on('end', () => resolve(data));
-    }).on('error', reject);
-  });
-}
-
-function resolveSha256(fileName, shasumsText) {
-  const line = shasumsText
-    .split('\n')
-    .find((l) => l.trim().endsWith(`  ${fileName}`));
-  if (!line) {
-    return null;
-  }
-  return line.split(' ')[0];
-}
-
 /**
  * Extract archive to destination
  * Uses execFileSync with array arguments to avoid command injection
  */
-function extractArchive(archivePath, destDir, type) {
+function extractArchive(archivePath, destDir) {
   console.log(`  Extracting to ${destDir}...`);
 
   if (!fs.existsSync(destDir)) {
@@ -153,21 +118,8 @@ function extractArchive(archivePath, destDir, type) {
 
   const { execFileSync } = require('child_process');
 
-  if (type === 'tar') {
-    // Use execFileSync with array args to avoid shell injection
-    execFileSync('tar', ['-xzf', archivePath, '-C', destDir], { stdio: 'inherit' });
-  } else if (type === 'zip') {
-    if (process.platform === 'win32') {
-      // PowerShell requires -Command with a script block
-      execFileSync('powershell', [
-        '-NoProfile',
-        '-Command',
-        `Expand-Archive -Path "${archivePath}" -DestinationPath "${destDir}" -Force`
-      ], { stdio: 'inherit' });
-    } else {
-      execFileSync('unzip', ['-o', archivePath, '-d', destDir], { stdio: 'inherit' });
-    }
-  }
+  // Windows and macOS both ship bsdtar, which detects ZIP and gzip archives.
+  execFileSync('tar', ['-xf', archivePath, '-C', destDir], { stdio: 'inherit' });
 
   console.log('  Extraction complete');
 }
@@ -204,7 +156,6 @@ async function main() {
           return false;
         });
 
-  let shasumsText = '';
   for (const platform of platforms) {
     console.log(`\nProcessing ${platform.name}...`);
 
@@ -226,22 +177,14 @@ async function main() {
       console.log(`  Using cached: ${archivePath}`);
     }
 
-    if (!platform.sha256) {
-      if (!shasumsText) {
-        shasumsText = await fetchShasums();
-      }
-      const resolved = resolveSha256(platform.file, shasumsText);
-      if (!resolved) {
-        throw new Error(`Checksum not found for ${platform.file}`);
-      }
-      platform.sha256 = resolved;
-    }
-
     // Verify checksum
     verifyChecksum(archivePath, platform.sha256);
 
     // Extract
-    extractArchive(archivePath, destDir, platform.extract);
+    extractArchive(archivePath, destDir);
+    if (!fs.existsSync(extractedDir)) {
+      throw new Error(`Node.js archive did not create ${extractedDir}`);
+    }
   }
 
   // Clean up temp directory

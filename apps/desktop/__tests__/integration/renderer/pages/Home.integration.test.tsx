@@ -6,7 +6,8 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { render } from '../render-with-theme';
 import { MemoryRouter } from 'react-router-dom';
 import type { Task, TaskStatus } from '@accomplish/shared';
 import { createMockAccomplish } from '../../../test-utils/mock-accomplish';
@@ -191,7 +192,7 @@ describe('Home Page Integration', () => {
         </MemoryRouter>
       );
 
-      // Assert - Check for some example use cases (expanded by default)
+      fireEvent.click(screen.getByRole('button', { name: /example prompts/i }));
       await waitFor(() => {
         expect(screen.getByText('Calendar Prep Notes')).toBeInTheDocument();
         expect(screen.getByText('Inbox Promo Cleanup')).toBeInTheDocument();
@@ -208,7 +209,7 @@ describe('Home Page Integration', () => {
 
       // Assert
       expect(mockOnTaskUpdate).toHaveBeenCalled();
-      expect(mockOnPermissionRequest).toHaveBeenCalled();
+
     });
   });
 
@@ -436,7 +437,7 @@ describe('Home Page Integration', () => {
         </MemoryRouter>
       );
 
-      // Act - Click on Calendar Prep Notes example (expanded by default)
+      fireEvent.click(screen.getByRole('button', { name: /example prompts/i }));
       await waitFor(() => {
         expect(screen.getByText('Calendar Prep Notes')).toBeInTheDocument();
       });
@@ -460,7 +461,8 @@ describe('Home Page Integration', () => {
         </MemoryRouter>
       );
 
-      // Assert - Examples should be visible initially (expanded by default)
+      expect(screen.queryByText('Calendar Prep Notes')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /example prompts/i }));
       await waitFor(() => {
         expect(screen.getByText('Calendar Prep Notes')).toBeInTheDocument();
       });
@@ -491,7 +493,7 @@ describe('Home Page Integration', () => {
         </MemoryRouter>
       );
 
-      // Assert - examples are expanded by default
+      fireEvent.click(screen.getByRole('button', { name: /example prompts/i }));
       const expectedExamples = [
         'Calendar Prep Notes',
         'Inbox Promo Cleanup',

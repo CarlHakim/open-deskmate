@@ -22,6 +22,12 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 
+vi.mock('@main/services/memory', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@main/services/memory')>(),
+  initSessionLog: vi.fn(() => ''),
+  saveSessionMemorySnapshot: vi.fn(async () => {}),
+}));
+
 // Mock electron modules before importing handlers
 vi.mock('electron', () => {
   const mockHandlers = new Map<string, Function>();

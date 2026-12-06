@@ -210,7 +210,7 @@ describe('OpenCode CLI Path Module', () => {
 
         // Act & Assert
         const { getOpenCodeCliPath } = await import('@main/opencode/cli-path');
-        expect(() => getOpenCodeCliPath()).toThrow('OpenCode CLI not found at');
+        expect(() => getOpenCodeCliPath()).toThrow('OpenCode CLI not found in bundled opencode-ai package');
       });
     });
   });

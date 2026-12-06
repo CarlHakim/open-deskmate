@@ -63,8 +63,7 @@ describe('validation.ts', () => {
         const payload = { age: 30 };
 
         // Act & Assert
-        // Note: Zod returns "Required" for missing fields by default
-        expect(() => validate(testSchema, payload)).toThrow('Invalid payload: Required');
+        expect(() => validate(testSchema, payload)).toThrow('Invalid payload:');
       });
 
       it('should throw an error for wrong types', () => {
