@@ -193,6 +193,10 @@ describe('OpenCode Adapter Module', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    mockFs.readFileSync.mockImplementation((file: string) => {
+      const write = mockFs.writeFileSync.mock.calls.findLast(([path]) => path === file);
+      return write?.[1] ?? '';
+    });
 
     // Create a fresh mock PTY for each test
     Object.assign(mockPtyInstance, new MockPty());
