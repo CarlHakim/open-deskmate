@@ -11846,7 +11846,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                   <div className="mt-4 grid gap-1">
                     <label className="text-xs text-muted-foreground">
                       Speed mode
-                      <InfoTip text="Fast prioritizes overall task completion time. Balanced uses stronger models for complex prompts. Deep prefers strongest model quality." />
+                      <InfoTip text="Fast prioritizes speed, Balanced uses stronger models for complex prompts, and Deep favors quality. In Build, the agent is asked to wrap up at 12, 24 or 48 steps respectively. Each run pauses before another step after 250k, 500k or 1M reported tokens including cache. A single step can exceed that threshold. Send a follow-up to continue." />
                     </label>
                     <select
                       value={agentSpeedMode}

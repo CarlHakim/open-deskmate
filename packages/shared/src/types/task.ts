@@ -25,6 +25,8 @@ export interface TaskConfig {
   allowedTools?: string[];
   /** System prompt to append */
   systemPromptAppend?: string;
+  /** Main-process instructions when OpenCode already has the conversation in --session. */
+  resumeSystemPromptAppend?: string;
   /** Internal runtime override for formal toolsets, used by helper/subagent dispatch. */
   toolsetOverrideIds?: import('./toolsets').ToolsetId[];
   /** Internal runtime override for deferred tool discovery, used by helper/subagent dispatch. */

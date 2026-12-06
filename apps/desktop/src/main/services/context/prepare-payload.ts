@@ -14,7 +14,7 @@ import {
 import { getCustomMcpRegistryPath } from '../../opencode/custom-mcp-registry';
 import { estimateTokens } from './token-estimator';
 import { computeContextStats } from './context-math';
-import { readSessionLines, formatSessionLines } from './session-history';
+import { compactSessionLines, readSessionLines, formatSessionLines } from './session-history';
 import { getModelEntry } from './model-registry';
 import { buildUserSkillsPromptBundle, ensureUserSkillsWatcher } from '../user-skills';
 import { computeCompactionThresholds } from './compaction-thresholds';
@@ -31,7 +31,17 @@ import {
   shouldStripHistoricalImagesForMiniMax,
 } from './image-history-policy';
 
-export type PrepareResult = ContextWindowPrepareResult;
+const BUILD_WORKFLOW_INSTRUCTIONS = [
+  'Build Mode: review or advice alone needs no edits. Prefer a small coherent change for broad requests.',
+  'Reuse findings. Batch independent lookups, search by symbol and read nearby lines. Avoid generated files and limit logs to relevant matches or failures.',
+  'After all required approvals, combine related edits in one patch if supported, or call edit tools for independent files in one response. Never run concurrent writes to the same file. Wait for dependencies.',
+  'Run focused checks after the edits. Briefly report changes and results, then stop. Report repeated blockers.',
+].join(' ');
+
+export type PrepareResult = ContextWindowPrepareResult & {
+  resumeSystemPromptAppend: string;
+  requiresBrowser: boolean;
+};
 
 function buildSummaryFromDropped(dropped: Array<{ role: string; content: string }>, maxChars: number): string {
   const userLines = dropped.filter((d) => d.role === 'user').map((d) => d.content);
@@ -105,6 +115,7 @@ export async function preparePayloadForSend(params: {
   maxOutputTokensOverride?: number;
   headroomSafetyTokens?: number;
   requireApiKey?: boolean;
+  requiresBrowser?: boolean;
   // When 'unsafeOnly', we only compact when the payload is truly unsafe (safeRemainingForReply < 0).
   // This is useful for "memory flush" turns where we want to preserve full history if it still fits.
   compactionMode?: 'preemptive' | 'unsafeOnly';
@@ -164,7 +175,9 @@ export async function preparePayloadForSend(params: {
     ? buildDeferredToolDiscoveryPrompt(toolDiscoveryRuntime)
     : '';
 
-  const memoryPrompt = buildMemoryPrompt(params.agentId);
+  const memoryPrompt = buildMemoryPrompt(params.agentId, params.buildMode
+    ? { prompt: params.userMessage, taskId: params.taskId }
+    : undefined);
   ensureUserSkillsWatcher({ agentId: params.agentId });
   const skillsBundle = buildUserSkillsPromptBundle({
     agentId: params.agentId,
@@ -172,7 +185,14 @@ export async function preparePayloadForSend(params: {
     maxSkills: 2,
   });
   const skillsPrompt = skillsBundle.prompt;
+  // Generic tool descriptions, stored memory, and older turns are not browser requests.
+  const requiresBrowser = detectTaskNeedsBrowser({
+    prompt: params.userMessage,
+    systemPromptAppend: [params.baseSystemPromptAppend, skillsPrompt].filter(Boolean).join('\n'),
+    requiresBrowser: params.requiresBrowser,
+  });
   const baseAppend = [
+    params.buildMode ? BUILD_WORKFLOW_INSTRUCTIONS : '',
     params.baseSystemPromptAppend?.includes(INTERACTIVE_ANSWER_INSTRUCTIONS) ? '' : INTERACTIVE_ANSWER_INSTRUCTIONS,
     formalToolsetSummary,
     deferredToolDiscoverySummary,
@@ -187,7 +207,6 @@ export async function preparePayloadForSend(params: {
     ? sanitizeHistoricalImagesFromSessionLines(rawHistoryLines)
     : rawHistoryLines;
   let includedLines = [...historyLines];
-  const dropped: Array<{ role: string; content: string; pinned?: boolean }> = [];
   let droppedMessages = 0;
   let summaryInserted = false;
   let summaryText = '';
@@ -198,22 +217,11 @@ export async function preparePayloadForSend(params: {
   const appendBlocksBeforeHistory = () => {
     const blocks: string[] = [];
     if (baseAppend) blocks.push(baseAppend);
-    if (skillsPrompt) blocks.push(skillsPrompt);
-    if (memoryPrompt) blocks.push(memoryPrompt);
+    // Skill selection can change with every goal. Keep stable project notes
+    // ahead of it so a different skill doesn't invalidate their cache prefix.
+    blocks.push(...(params.buildMode ? [memoryPrompt, skillsPrompt] : [skillsPrompt, memoryPrompt]));
     if (summaryText) blocks.push(summaryText);
     return blocks.filter(Boolean);
-  };
-
-  const buildHistoryBlock = () => {
-    if (!includedLines.length) return '';
-    return ['Recent conversation:', formatSessionLines(includedLines)].join('\n');
-  };
-
-  const buildSystemPromptAppend = () => {
-    const blocks = appendBlocksBeforeHistory();
-    const historyBlock = buildHistoryBlock();
-    if (historyBlock) blocks.push(historyBlock);
-    return blocks.join('\n\n');
   };
 
   const estimateFor = (systemPromptAppendNoHistory: string, historyBlock: string): ContextTokenEstimate => {
@@ -230,10 +238,8 @@ export async function preparePayloadForSend(params: {
           skillsPath: getSkillsPath(),
           customMcpRegistryPath: getCustomMcpRegistryPath(),
           systemPromptAppend: systemPromptAppendNoHistory,
-          includeBrowserSkill: detectTaskNeedsBrowser({
-            prompt: params.userMessage,
-            systemPromptAppend: systemPromptAppendNoHistory,
-          }),
+          includeBrowserSkill: requiresBrowser,
+          buildMode: params.buildMode,
         });
 
     return estimateTokens({
@@ -252,19 +258,9 @@ export async function preparePayloadForSend(params: {
       ? { triggerTokens: 0, targetTokens: 0 }
       : computeCompactionThresholds({ contextLimitTokens: modelEntry.contextLimitTokens });
 
-  const dropOldest = (): void => {
-    if (includedLines.length === 0) return;
-    const idx = includedLines.findIndex((l) => !l.pinned);
-    const removed = idx >= 0 ? includedLines.splice(idx, 1)[0] : includedLines.shift();
-    if (!removed) return;
-    dropped.push({ role: removed.role, content: removed.content, pinned: removed.pinned });
-    droppedMessages += 1;
-  };
-
-  const recompute = () => {
+  const recompute = (lines = includedLines) => {
     const beforeHistory = appendBlocksBeforeHistory().join('\n\n');
-    const historyBlock = buildHistoryBlock();
-    const systemPromptAppend = buildSystemPromptAppend();
+    const historyBlock = lines.length ? `Recent conversation:\n${formatSessionLines(lines)}` : '';
     const estimate = estimateFor(beforeHistory, historyBlock);
     const context = computeContextStats({
       contextLimitTokens: modelEntry.contextLimitTokens,
@@ -272,42 +268,30 @@ export async function preparePayloadForSend(params: {
       maxOutputTokens,
       headroomSafetyTokens,
     });
-    return { systemPromptAppend, estimate, context, beforeHistory, historyBlock };
+    return { estimate, context, beforeHistory, historyBlock };
   };
 
-  let { systemPromptAppend, estimate, context } = recompute();
+  let { estimate, context, beforeHistory, historyBlock } = recompute();
 
-  // Compact oldest messages until we have enough room for a safe reply.
-  // Preemptive mode uses a cushion (trigger/target); unsafeOnly compacts only when < 0.
-  // If we drop enough messages, we insert/update a summary at the start.
-  const summaryAfterDropped = 6;
-  while (includedLines.length > 0) {
-    const threshold = droppedMessages === 0 ? thresholds.triggerTokens : thresholds.targetTokens;
-    if (context.safeRemainingForReply >= threshold) break;
-    dropOldest();
-    if (droppedMessages > summaryAfterDropped) {
-      // Only insert a summary if we can afford it while still hitting our cushion target.
-      const prev = summaryText;
-      summaryText = '';
-      const base = recompute();
-      summaryText = prev;
+  if (includedLines.length && context.safeRemainingForReply < thresholds.triggerTokens) {
+    // Avoid rebuilding the whole prompt once per removed message in long chats.
+    const { included, dropped } = compactSessionLines(historyLines, lines =>
+      recompute(lines).context.safeRemainingForReply >= thresholds.targetTokens
+    );
+    includedLines = included;
+    droppedMessages = dropped.length;
+    ({ estimate, context, beforeHistory, historyBlock } = recompute());
 
-      const budgetForSummaryTokens =
-        modelEntry.contextLimitTokens -
-        maxOutputTokens -
-        headroomSafetyTokens -
-        thresholds.targetTokens -
-        base.estimate.promptTokensEst;
-
-      if (budgetForSummaryTokens >= 8) {
-        const maxSummaryChars = Math.min(6400, Math.floor(budgetForSummaryTokens * 4));
-        summaryText = buildSummaryFromDropped(dropped, maxSummaryChars);
-      } else {
-        summaryText = '';
+    const summaryBudget = context.safeRemainingForReply - thresholds.targetTokens;
+    if (droppedMessages > 6 && summaryBudget >= 8) {
+      // Reserve space for the separator and verify the result against the actual template.
+      summaryText = buildSummaryFromDropped(dropped, Math.min(6400, summaryBudget * 4 - 2));
+      const summarized = recompute();
+      if (summaryText && summarized.context.safeRemainingForReply >= thresholds.targetTokens) {
+        summaryInserted = true;
+        ({ estimate, context, beforeHistory, historyBlock } = summarized);
       }
-      summaryInserted = Boolean(summaryText);
     }
-    ({ systemPromptAppend, estimate, context } = recompute());
   }
 
   if (context.safeRemainingForReply < 0 && includedLines.length === 0) {
@@ -329,7 +313,11 @@ export async function preparePayloadForSend(params: {
   return {
     provider,
     model: modelEntry.fullId,
-    systemPromptAppend,
+    // Reserve context for history on every turn. Only replay it if starting a fresh
+    // session (including recovery); native continuations already contain it.
+    systemPromptAppend: [beforeHistory, historyBlock].filter(Boolean).join('\n\n'),
+    resumeSystemPromptAppend: beforeHistory,
+    requiresBrowser,
     selectedSkillIds: skillsBundle.selectedSkillIds,
     estimate,
     context,

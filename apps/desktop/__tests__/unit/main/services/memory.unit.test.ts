@@ -232,6 +232,41 @@ describe('memory service', () => {
     expect(prompt).toContain('USER.md\nUser likes terse final responses.');
   });
 
+  it('keeps curated notes and the latest other task for this workspace in Build', () => {
+    const date = new Date().toISOString().slice(0, 10);
+    const goal = (project: string) => `Build Mode goal:\nReview\n\nWorkspace: /${project}\nProject type: react`;
+    const snapshot = (id: string, hour: number, project: string) => {
+      const fileName = `${date}-${id}.md`;
+      saveMemoryFile('snapshot', [
+        `# Session: ${date} ${hour}:00:00 UTC`, `- **Task ID**: ${id}`,
+        '## Prompt', goal(project), '## Conversation Notes', goal('app'),
+      ].join('\n\n'), undefined, undefined, fileName);
+      return fileName;
+    };
+    saveMemoryFile('user', 'User preferences');
+    saveMemoryFile('long-term', 'Long-term notes');
+    saveMemoryFile('daily', 'Daily notes');
+    saveMemoryFile('snapshot', 'Curated notes', undefined, undefined, `${date}-notes.md`);
+    const old = snapshot('z-older', 10, 'app');
+    const recent = snapshot('a-newer', 11, 'app');
+    const current = snapshot('current', 12, 'app');
+    const unrelated = snapshot('other', 13, 'app-demo');
+    const build = { prompt: goal('app'), taskId: 'current' };
+    const prompt = buildMemoryPrompt(undefined, build);
+    for (const text of ['User preferences', 'Long-term notes', 'Daily notes', 'Curated notes', recent]) {
+      expect(prompt).toContain(text);
+    }
+    for (const file of [old, current, unrelated]) {
+      expect(prompt).not.toContain(file);
+      expect(buildMemoryPrompt()).toContain(file);
+    }
+    expect(buildMemoryPrompt(undefined, { ...build, prompt: `${build.prompt}\n${unrelated}` })).toContain(unrelated);
+    const named = buildMemoryPrompt(undefined, { ...build, prompt: `${build.prompt}\n${recent}` });
+    expect(named.split(recent)).toHaveLength(2);
+    expect(named).not.toContain(old);
+    expect(buildMemoryPrompt(undefined, { prompt: 'Review' })).not.toContain(recent);
+  });
+
   it('manages session snapshots through state, search, delete, and rollback', () => {
     const fileName = '2026-06-22-launch-plan.md';
     const snapshotContent = [
@@ -314,6 +349,14 @@ describe('memory service', () => {
     expect(listMemoryChangeHistory({ includeReverted: false }).some((change) => change.id === taskChange.changeId))
       .toBe(false);
     expect(listMemoryChangeHistory({ limit: 1 })).toHaveLength(1);
+  });
+
+  it('names Build snapshots locally without sending the transcript to a model', async () => {
+    const { generateTaskSummary } = await import('@main/services/summarizer');
+    vi.mocked(generateTaskSummary).mockClear();
+    const snapshotPath = await saveSessionMemorySnapshot(createTask({ buildMode: true, id: 'abc' }));
+    expect(snapshotPath).toMatch(/-build-abc\.md$/);
+    expect(generateTaskSummary).not.toHaveBeenCalled();
   });
 
   it('records session snapshots with source-task links and sanitized content', async () => {

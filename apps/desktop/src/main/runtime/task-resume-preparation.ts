@@ -2,7 +2,7 @@ import type { TaskConfig } from '@accomplish/shared';
 import { composeAgentSystemPromptAppend, resolveSelectedModelForAgent, type AgentContext } from '../services/agent-context';
 import { buildMemoryFlushPrompt } from '../services/memory';
 import { preparePayloadForSend } from '../services/context/prepare-payload';
-import { detectTaskNeedsBrowser, getRuntimeSpeedMode } from '../services/task-intent';
+import { getRuntimeSpeedMode } from '../services/task-intent';
 import { buildOpenCodeSessionResetMessage, inspectOpenCodeSessionIntegrity } from '../opencode/session-integrity';
 import { getMiniMaxHistoricalImageSessionResetReason } from '../services/context/image-history-policy';
 import {
@@ -98,7 +98,9 @@ export async function prepareResumeTaskExecution(params: {
     joinPromptParts(rawBaseSystemPromptAppendNoFlush, params.hookSystemPromptAppend)
     || rawBaseSystemPromptAppendNoFlush;
 
-  const preflight = await preparePayloadForSend({
+  const canFlush = params.allowMemoryFlush && (params.existingTask?.memoryFlushCount ?? 0) < 1;
+  const sameInput = !resumeAttachedFiles.length && params.validatedPrompt === params.effectivePrompt;
+  const preflight = canFlush ? await preparePayloadForSend({
     agentId: params.agentContext.agentId,
     taskId: params.taskId,
     sessionFilePath: params.sessionFilePath,
@@ -106,11 +108,12 @@ export async function prepareResumeTaskExecution(params: {
     baseSystemPromptAppend: baseSystemPromptAppendNoFlush,
     toolsetOverrideIds: patchedResumeConfig.toolsetOverrideIds,
     deferredToolDiscoveryOverride: patchedResumeConfig.deferredToolDiscoveryOverride,
-    requireApiKey: false,
+    requireApiKey: sameInput,
+    requiresBrowser: patchedResumeConfig.requiresBrowser,
     compactionMode: 'unsafeOnly',
     buildMode: patchedResumeConfig.buildMode === true,
-  });
-  const shouldFlush = Boolean(params.allowMemoryFlush) && shouldRunMemoryFlushFromContext({
+  }) : null;
+  const shouldFlush = preflight !== null && shouldRunMemoryFlushFromContext({
     memoryFlushCount: params.existingTask?.memoryFlushCount,
     contextLimitTokens: preflight.context.contextLimitTokens,
     usedPct: preflight.context.usedPct,
@@ -123,7 +126,10 @@ export async function prepareResumeTaskExecution(params: {
     .join('\n\n');
 
   const retrievedText = await buildRetrievedAttachmentText(resumeAttachedFiles);
-  const prepared = await preparePayloadForSend({
+  // Without a flush or an unsafe trim, the original history already fits
+  // the preemptive threshold. Avoid reading and formatting everything twice.
+  const reusable = sameInput && !shouldFlush && !preflight?.trimmed ? preflight : null;
+  const prepared = reusable ?? await preparePayloadForSend({
     agentId: params.agentContext.agentId,
     taskId: params.taskId,
     sessionFilePath: params.sessionFilePath,
@@ -133,6 +139,7 @@ export async function prepareResumeTaskExecution(params: {
     toolsetOverrideIds: patchedResumeConfig.toolsetOverrideIds,
     deferredToolDiscoveryOverride: patchedResumeConfig.deferredToolDiscoveryOverride,
     requireApiKey: true,
+    requiresBrowser: patchedResumeConfig.requiresBrowser,
     compactionMode: shouldFlush ? 'unsafeOnly' : 'preemptive',
     buildMode: patchedResumeConfig.buildMode === true,
   });
@@ -158,13 +165,10 @@ export async function prepareResumeTaskExecution(params: {
     privacyMode: effectivePrivacyMode,
     usageProjectId: params.existingTask?.usageProjectId ?? null,
     systemPromptAppend: prepared.systemPromptAppend,
+    resumeSystemPromptAppend: prepared.resumeSystemPromptAppend,
     toolsetOverrideIds: patchedResumeConfig.toolsetOverrideIds,
     deferredToolDiscoveryOverride: patchedResumeConfig.deferredToolDiscoveryOverride,
-    requiresBrowser: detectTaskNeedsBrowser({
-      prompt: params.effectivePrompt,
-      systemPromptAppend: prepared.systemPromptAppend,
-      requiresBrowser: patchedResumeConfig.requiresBrowser,
-    }),
+    requiresBrowser: prepared.requiresBrowser,
     buildMode: patchedResumeConfig.buildMode === true ? true : undefined,
     buildWorkspaceRelativePath: patchedResumeConfig.buildWorkspaceRelativePath,
     speedMode: getRuntimeSpeedMode(),

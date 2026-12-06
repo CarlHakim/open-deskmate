@@ -157,6 +157,7 @@ Triangle,
 Type,
 Undo2,
 UploadCloud,
+Users,
 Wrench,
 X,
 ZoomIn,
@@ -204,7 +205,6 @@ const BUILD_LOWER_PANEL_GRID_GAP = 12;
 const BUILD_RUNTIME_GET_WORKSPACE_SWITCH_ERROR = "Error invoking remote method 'build-mode:runtime:get': Error: Cannot switch workspace path while process is running. Stop runtime first.";
 const BUILD_HOVER_TOOLTIP_ATTR = 'data-build-hover-tooltip';
 const BUILD_RESTORED_RUNTIME_LOG_LIMIT = 250;
-const BUILD_SUBAGENTS_PANEL_MAX_HEIGHT = 136;
 
 type BuildSectionKey = 'workspace' | 'runtimePreview' | 'terminal' | 'runtimeLogs' | 'diff';
 type BuildHiddenSectionLocks = Partial<Record<BuildSectionKey, boolean>>;
@@ -4125,6 +4125,13 @@ export default function BuildPage() {
   const [aiTaskId, setAiTaskId] = useState<string | null>(null);
   const [aiMessages, setAiMessages] = useState<TaskMessage[]>([]);
   const [journeyTask, setJourneyTask] = useState<Task | null>(null);
+  // Persisted tasks keep completion details in activity instead of result.
+  const failureDetail = journeyTask?.status === 'failed'
+    ? journeyTask.result?.error ?? journeyTask.activity?.slice().reverse().find(event => event.kind === 'task_finished')?.detail
+    : undefined;
+  const usageStop = typeof failureDetail === 'string'
+    && /^(Build paused after |The model provider reported an exhausted usage quota)/.test(failureDetail)
+    ? failureDetail : null;
   const [activeBuildPromptNavigatorId, setActiveBuildPromptNavigatorId] = useState<string | null>(null);
   const [qualityCheckRun, setQualityCheckRun] = useState<BuildQualityCheckRun | null>(null);
   const [qualityChecksBusy, setQualityChecksBusy] = useState(false);
@@ -4134,7 +4141,6 @@ export default function BuildPage() {
   const [subagentRuns, setSubagentRuns] = useState<SubagentRunRecord[]>([]);
   const [subagentTree, setSubagentTree] = useState<SubagentRunTreeNode[]>([]);
   const [subagentRunsLoading, setSubagentRunsLoading] = useState(false);
-  const [subagentsCollapsed, setSubagentsCollapsed] = useState(false);
   const [stoppingSubagentRunId, setStoppingSubagentRunId] = useState<string | null>(null);
   const [subagentDetailRun, setSubagentDetailRun] = useState<SubagentRunRecord | null>(null);
   const [subagentDetailTask, setSubagentDetailTask] = useState<Task | null>(null);
@@ -4248,8 +4254,6 @@ export default function BuildPage() {
   const assistantMessageContentRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const restoringHistoryRef = useRef(false);
   const pendingHistoryRestoreScrollRef = useRef(false);
-  const historyRowRef = useRef<HTMLDivElement | null>(null);
-  const historyDropdownRef = useRef<HTMLDivElement | null>(null);
   const copyResetTimeoutRef = useRef<number | null>(null);
   const projectNoteNoticeTimeoutRef = useRef<number | null>(null);
   const projectNoteTitleRef = useRef('');
@@ -5214,7 +5218,6 @@ export default function BuildPage() {
     if (hasCurrentRunSyntheticDiff && changedFilesSummary.files.length > 0) {
       const singleFile = changedFilesSummary.files.length === 1 ? changedFilesSummary.files[0] : null;
       return {
-        label: singleFile ? pathLeaf(singleFile.relativePath) : `${changedFilesSummary.files.length} files`,
         title: singleFile
           ? `Review changes in ${singleFile.relativePath}`
           : `Review ${changedFilesSummary.files.length} changed files`,
@@ -5227,7 +5230,6 @@ export default function BuildPage() {
     if (aiBusy && !pendingDiffBaselineId && gitSummary?.isRepository && gitSummary.changedFileCount > 0) {
       const singleFile = gitSummary.files.length === 1 ? gitSummary.files[0] : null;
       return {
-        label: singleFile ? pathLeaf(singleFile.relativePath) : `${gitSummary.changedFileCount} files`,
         title: singleFile
           ? `Review changes in ${singleFile.relativePath}`
           : `Review ${gitSummary.changedFileCount} changed files`,
@@ -6756,28 +6758,6 @@ export default function BuildPage() {
   }, [activeAgentId, historyQuery, refreshHistorySessions]);
 
   useEffect(() => {
-    if (!historyDropdownOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (historyDropdownRef.current?.contains(target)) return;
-      if (historyRowRef.current?.contains(target)) return;
-      setHistoryDropdownOpen(false);
-    };
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setHistoryDropdownOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onEscape);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onEscape);
-    };
-  }, [historyDropdownOpen]);
-
-  useEffect(() => {
     if (buildDiffEnforcementMode !== 'auto-apply' || !pendingDiffBaselineId || !activeAgentId) return;
     void accomplish.resolveBuildWorkspaceBaseline({
       agentId: activeAgentId,
@@ -7409,7 +7389,7 @@ export default function BuildPage() {
 
   // AI-first automatic repair loop when runtime errors are detected.
   useEffect(() => {
-    if (!autoRepairEnabled || autoRepairBusy || aiBusy || !snapshot || !activeAgentId) return;
+    if (usageStop || !autoRepairEnabled || autoRepairBusy || aiBusy || !snapshot || !activeAgentId) return;
     if (buildDiffEnforcementMode === 'approval' && pendingDiffBaselineId && (diff?.files || []).length > 0) return;
     if (!snapshot.runtime.suggestedRepairPrompt || !snapshot.runtime.autoRepairRequestedAt) return;
 
@@ -7451,7 +7431,6 @@ export default function BuildPage() {
           agentId: activeAgentId,
           workingDirectory: snapshot.workspaceRoot,
           usageProjectId: selectedBuildProjectId ?? null,
-          requiresBrowser: true,
           buildMode: true,
           buildWorkspaceRelativePath: workspaceRelativePath || '.',
         });
@@ -7470,6 +7449,7 @@ export default function BuildPage() {
     aiBusy,
     autoRepairBusy,
     autoRepairEnabled,
+    usageStop,
     buildDiffEnforcementMode,
     diff?.files,
     lastRepairFingerprint,
@@ -9369,10 +9349,8 @@ export default function BuildPage() {
         '',
         `Workspace: ${snapshot.workspaceRoot}`,
         `Project type: ${snapshot.detection.projectType}`,
-        `Preset: ${selectedPreset?.name || 'none'}`,
-        `Env profile: ${activeEnvProfile?.name || 'none'}`,
-        'Process: plan, apply file edits, run checks, and summarize final diff.',
-        testsInstruction ? '' : null,
+        selectedPreset?.name ? `Preset: ${selectedPreset.name}` : null,
+        activeEnvProfile?.name ? `Env profile: ${activeEnvProfile.name}` : null,
         testsInstruction,
       ].filter((line): line is string => typeof line === 'string').join('\n');
 
@@ -9387,7 +9365,6 @@ export default function BuildPage() {
           selectedBuildProjectId ?? null,
           {
             workingDirectory: snapshot.workspaceRoot,
-            requiresBrowser: true,
             buildMode: true,
             buildWorkspaceRelativePath: workspaceRelativePath || '.',
           },
@@ -9399,7 +9376,6 @@ export default function BuildPage() {
           workingDirectory: snapshot.workspaceRoot,
           attachedFiles: promptAttachedFiles.length > 0 ? promptAttachedFiles : undefined,
           usageProjectId: selectedBuildProjectId ?? null,
-          requiresBrowser: true,
           buildMode: true,
           buildWorkspaceRelativePath: workspaceRelativePath || '.',
         });
@@ -15645,7 +15621,7 @@ export default function BuildPage() {
             </div>
             ) : null}
 
-            <Card className="focus-build-operator relative min-h-0 flex flex-col p-3 gap-3">
+            <Card role="region" aria-labelledby="build-operator-heading" className="focus-build-operator relative flex min-h-0 min-w-0 flex-col gap-0 p-0">
               <div
                 data-focus-secondary="operator-resizer"
                 className="absolute left-0 top-0 z-20 h-full w-1 cursor-col-resize"
@@ -15657,96 +15633,69 @@ export default function BuildPage() {
               />
               <div
                 className={cn(
-                  'focus-content-width min-h-0 flex flex-1 flex-col gap-3',
+                  'focus-content-width flex min-h-0 min-w-0 flex-1 flex-col',
                   !hasVisibleBuildCenterArea ? 'mx-auto w-full max-w-5xl' : ''
                 )}
               >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-sm font-medium">AI Build Operator</div>
+              <header className="flex min-w-0 shrink-0 items-center gap-1 border-b border-border/70 px-2.5 py-1.5">
+                <h2 id="build-operator-heading" title="AI Build Operator" className="mr-auto min-w-0 truncate text-sm font-semibold">
+                  AI Build Operator
+                </h2>
                   {liveChangedFilesOverview ? (
                     <button
                       type="button"
-                      className="inline-flex max-w-[320px] items-center gap-1.5 truncate text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
                       onClick={() => handleOpenChangedFilesReview(liveChangedFilesOverview.reviewPath)}
-                      title={liveChangedFilesOverview.title}
+                      title={`${liveChangedFilesOverview.title} · +${liveChangedFilesOverview.addedLines} −${liveChangedFilesOverview.deletedLines}`}
+                      aria-label={liveChangedFilesOverview.title}
                     >
-                      <Paperclip className="h-3 w-3 shrink-0" />
-                      <span className="shrink-0">Editing</span>
-                      <span className="min-w-0 truncate text-primary">{liveChangedFilesOverview.label}</span>
-                      <span className="shrink-0 text-emerald-500">+{liveChangedFilesOverview.addedLines}</span>
-                      <span className="shrink-0 text-red-500">-{liveChangedFilesOverview.deletedLines}</span>
-                      {liveChangedFilesOverview.fileCount > 1 ? (
-                        <span className="shrink-0 text-muted-foreground/80">
-                          · {liveChangedFilesOverview.fileCount} files
-                        </span>
-                      ) : null}
+                      <FileDiff className="h-3.5 w-3.5" />
+                      <span>{liveChangedFilesOverview.fileCount}</span>
                     </button>
                   ) : activeEditorTab && centerPanelView === 'editor' ? (
                     <span
-                      className="inline-flex max-w-[260px] items-center truncate rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
+                      className="inline-flex h-7 shrink-0 items-center px-1 text-primary"
                       title={`Editing: ${activeEditorTab.node.relativePath}`}
                     >
-                      File editor open
+                      <Edit3 aria-hidden="true" className="h-3.5 w-3.5" />
+                      <span className="sr-only">Editing {activeEditorTab.node.relativePath}</span>
                     </span>
                   ) : null}
-                </div>
-                <div ref={historyRowRef} className="relative">
-                  <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/15 px-2 py-1.5">
-                    <div className="min-w-0 truncate text-xs text-muted-foreground" title={currentTaskPreviewText}>
-                      {currentTaskPreviewText}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <BuildTooltip content="New task" side="top" align="center">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          onClick={() => {
-                            handleStartNewHistorySession();
-                            setHistoryDropdownOpen(false);
-                          }}
-                        >
-                          <Plus className="h-3.5 w-3.5" />
+                <Button type="button" size="icon" variant="ghost" className="size-7 shrink-0" aria-label="New task" title="New task"
+                  onClick={() => {
+                    handleStartNewHistorySession();
+                    setHistoryDropdownOpen(false);
+                  }}>
+                  <Plus className="size-4" />
+                </Button>
+                <Popover open={historyDropdownOpen} onOpenChange={setHistoryDropdownOpen}>
+                  <PopoverTrigger asChild>
+                    <Button type="button" size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Task history" title={`Task history · ${currentTaskPreviewText}`}>
+                      <History className="size-3.5" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" aria-label="Build task history" className="flex max-h-[var(--radix-popover-content-available-height)] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden p-2">
+                      <div className="mb-2 flex items-center justify-between gap-2 px-1">
+                        <div className="min-w-0">
+                          <h3 className="text-xs font-semibold">Task history</h3>
+                          <div className="truncate text-xs text-muted-foreground" title={currentTaskPreviewText}>{currentTaskPreviewText}</div>
+                        </div>
+                        <Button type="button" size="sm" variant={historyArchivedOnly ? 'secondary' : 'ghost'} className="h-7 shrink-0 gap-1.5 px-2 text-xs"
+                          aria-pressed={historyArchivedOnly} onClick={() => setHistoryArchivedOnly((current) => !current)}>
+                          <Archive className="size-3.5" /> Archived
                         </Button>
-                      </BuildTooltip>
-                      <BuildTooltip content="Task history" side="top" align="center">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          onClick={() => setHistoryDropdownOpen((current) => !current)}
-                        >
-                          <History className="h-3.5 w-3.5" />
-                        </Button>
-                      </BuildTooltip>
-                      <BuildTooltip content="Archived" side="top" align="center">
-                        <Button
-                          size="icon"
-                          variant={historyArchivedOnly ? 'outline' : 'ghost'}
-                          className="h-7 w-7"
-                          onClick={() => setHistoryArchivedOnly((current) => !current)}
-                        >
-                          <Archive className="h-3.5 w-3.5" />
-                        </Button>
-                      </BuildTooltip>
-                    </div>
-                  </div>
-                  {historyDropdownOpen ? (
-                    <div
-                      ref={historyDropdownRef}
-                      className="absolute right-0 top-[calc(100%+6px)] z-50 w-[380px] rounded-xl border bg-popover p-2 text-popover-foreground shadow-md outline-none"
-                    >
+                      </div>
                       <div className="relative mb-2">
                         <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/70" />
                         <Input
                           value={historyQuery}
                           onChange={(event) => setHistoryQuery(event.target.value)}
                           placeholder="Search tasks..."
+                          aria-label="Search tasks"
                           className="h-8 pl-7 text-xs"
                         />
                       </div>
-                      <div className="max-h-72 overflow-auto space-y-1 pr-1">
+                      <div className="min-h-0 max-h-72 space-y-1 overflow-y-auto pr-1">
                         {visibleHistorySessions.length === 0 ? (
                           <div className="px-1 py-1 text-[11px] text-muted-foreground">
                             {historyBusy ? 'Loading tasks…' : 'No tasks found.'}
@@ -15777,7 +15726,12 @@ export default function BuildPage() {
                                   </div>
                                   <div className="text-[10px] text-muted-foreground">
                                     {formatSessionStatus(session.lifecycleStatus)} · {formatAgeShort(session.lastActivityAt)}
-                                    {session.tokenTotal ? ` · ${formatTokensShort(session.tokenTotal)} tok` : ''}
+                                    {session.tokenTotal ? (
+                                      <span title={`${session.tokenTotal.toLocaleString()} recorded tokens across model calls, including ${(session.cachedInputTokens ?? 0).toLocaleString()} cached input. Older or incomplete reports may omit steps.${session.includesEstimatedTokens ? ' Includes estimates.' : ''}`}>
+                                        {' · '}{session.includesEstimatedTokens ? '≈' : ''}{formatTokensShort(session.tokenTotal)} tokens
+                                        {session.cachedInputTokens ? ` (${Math.round(session.cachedInputTokens / session.tokenTotal * 100)}% cached)` : ''}
+                                      </span>
+                                    ) : null}
                                   </div>
                                 </div>
                               </button>
@@ -15823,89 +15777,69 @@ export default function BuildPage() {
                           );
                         })}
                       </div>
-                    </div>
-                  ) : null}
-                </div>
-              </div>
+                  </PopoverContent>
+                </Popover>
 
-              {subagentParentTaskId && <TaskJourney key={subagentParentTaskId} taskId={subagentParentTaskId}
+              {!aiBusy && usageStop && <p role="alert" className="px-2 text-xs text-foreground">{usageStop}</p>}
+              {(subagentParentTaskId || aiBusy) && <TaskJourney key={subagentParentTaskId || 'starting'} taskId={subagentParentTaskId || ''} compact
                 status={aiBusy ? (journeyTask?.status === 'waiting_permission' || journeyTask?.status === 'queued' ? journeyTask.status : 'running') : journeyTask?.status}
                 messages={aiMessages} activity={journeyTask?.activity} agent={activeAgent}
+                liveActivity={aiBusy ? {
+                  label: buildAgentPresence.label,
+                  details: <AgentToolStateIndicator
+                    presence={buildAgentPresence}
+                    activitySteps={buildToolActivitySteps}
+                    agentName={activeAgent?.name || activeAgentId || 'Agent'}
+                    agentRoleName={activeAgent?.roleName}
+                    agentAvatar={activeAgent?.avatar}
+                    agentAvatarColor={activeAgent?.avatarColor}
+                    agentAvatarImageDataUrl={activeAgent?.avatarImageDataUrl}
+                    compact
+                    testId="build-tool-state-indicator"
+                  />,
+                } : undefined}
                 onOpenMessage={id => {
                   const index = assistantMessages.findIndex(message => message.id === id);
                   if (index >= 0) assistantMessagesVirtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'auto' });
                 }} />}
-              {subagentParentTaskId ? (
-                <div
-                  className={cn(
-                    'rounded-md border border-border/60 bg-card/60 shadow-sm backdrop-blur-sm',
-                    subagentsCollapsed ? 'shrink-0 px-2 py-1' : 'p-2'
-                  )}
-                >
-                  <div className={cn('flex items-center justify-between gap-2', subagentsCollapsed ? 'h-6' : 'mb-2')}>
-                    <div className="flex items-center gap-2">
-                      <div className="text-xs font-semibold text-foreground">Background work</div>
-                      <div className="text-[11px] text-muted-foreground">
-                        {subagentRunsLoading ? 'Refreshing…' : `${activeSubagentCount} active · ${subagentRuns.length} total`}
-                      </div>
-                    </div>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-6 w-6"
-                      title={subagentsCollapsed ? 'Expand subagents' : 'Collapse subagents'}
-                      onClick={() => setSubagentsCollapsed((current) => !current)}
-                    >
-                      {subagentsCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              {subagentParentTaskId && subagentRuns.length > 0 ? (
+                <Popover key={`background-${subagentParentTaskId}`}>
+                  <PopoverTrigger asChild>
+                    <Button type="button" size="sm" variant="ghost" className="h-7 shrink-0 gap-1 px-1.5 text-xs"
+                      title="Background work" aria-label={`Background work, ${activeSubagentCount} active, ${subagentRuns.length} total`}>
+                      <Users aria-hidden="true" className="size-3.5" />
+                      <span className={activeSubagentCount > 0 ? 'text-primary' : 'text-muted-foreground'}>{activeSubagentCount || subagentRuns.length}</span>
                     </Button>
-                  </div>
-                  {subagentsCollapsed ? null : subagentRuns.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-border/60 bg-background/50 px-2 py-2 text-[11px] text-muted-foreground">
-                      No child agents have been spawned for this task yet.
+                  </PopoverTrigger>
+                  <PopoverContent align="end" aria-label="Background work" className="max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[min(26rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain p-2">
+                    <div className="mb-2 flex items-center gap-2">
+                      <h3 className="text-xs font-semibold">Background work</h3>
+                      <span className="text-[11px] text-muted-foreground">
+                        {subagentRunsLoading ? 'Refreshing…' : `${activeSubagentCount} active · ${subagentRuns.length} total`}
+                      </span>
                     </div>
-                  ) : (
-                    <div
-                      className="overflow-y-auto pr-1"
-                      style={{ maxHeight: `${BUILD_SUBAGENTS_PANEL_MAX_HEIGHT}px` }}
-                    >
-                      <BuildSubagentTreeList
-                        nodes={subagentTree}
-                        stoppingSubagentRunId={stoppingSubagentRunId}
-                        agentNames={subagentAgentNames}
-                        onOpen={(run) => void loadSubagentDetail(run)}
-                        onInspect={inspectSubagentRun}
-                        onStop={(runId) => void stopSubagentRun(runId)}
-                        onCloseSession={(runId) => void closeSubagentRun(runId)}
-                        onArchive={(runId) => void archiveSubagentRun(runId)}
-                        onRecover={recoverSubagentRun}
-                        onReplace={replaceSubagentRun}
-                      />
-                    </div>
-                  )}
-                </div>
+                    <BuildSubagentTreeList
+                      nodes={subagentTree}
+                      stoppingSubagentRunId={stoppingSubagentRunId}
+                      agentNames={subagentAgentNames}
+                      onOpen={(run) => void loadSubagentDetail(run)}
+                      onInspect={inspectSubagentRun}
+                      onStop={(runId) => void stopSubagentRun(runId)}
+                      onCloseSession={(runId) => void closeSubagentRun(runId)}
+                      onArchive={(runId) => void archiveSubagentRun(runId)}
+                      onRecover={recoverSubagentRun}
+                      onReplace={replaceSubagentRun}
+                    />
+                  </PopoverContent>
+                </Popover>
               ) : null}
+              </header>
 
-              <div className="relative min-h-0 flex-1">
-                <div className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-md border border-border/60">
-                  {aiBusy ? (
-                    <div className="shrink-0 border-b border-border/50 p-2">
-                      <AgentToolStateIndicator
-                        presence={buildAgentPresence}
-                        activitySteps={buildToolActivitySteps}
-                        agentName={activeAgent?.name || activeAgentId || 'Agent'}
-                        agentRoleName={activeAgent?.roleName}
-                        agentAvatar={activeAgent?.avatar}
-                        agentAvatarColor={activeAgent?.avatarColor}
-                        agentAvatarImageDataUrl={activeAgent?.avatarImageDataUrl}
-                        compact
-                        className="bg-card/80"
-                        testId="build-tool-state-indicator"
-                      />
-                    </div>
-                  ) : null}
-                  <div className="relative min-h-0 flex-1">
+              <div role="region" aria-label="Build conversation" className="relative min-h-0 flex-1 overflow-hidden bg-background/25">
                     {assistantMessages.length === 0 ? (
-                      <div className="flex h-full items-start p-2 text-xs text-muted-foreground">No AI reasoning yet.</div>
+                      <div className="grid h-full place-items-center p-4 text-center text-sm text-muted-foreground">
+                        {aiBusy ? 'Waiting for the first message…' : 'Start a build task to begin the conversation.'}
+                      </div>
                     ) : (
                       <Virtuoso
                         ref={assistantMessagesVirtuosoRef}
@@ -15929,7 +15863,7 @@ export default function BuildPage() {
                             ? agentById.get(relayedSubagentMeta.childAgentId)
                             : undefined;
                           return (
-                            <div className={cn('px-2', index === 0 ? 'pt-2' : 'pt-0.5', index === assistantMessages.length - 1 ? 'pb-2' : 'pb-1.5')}>
+                            <div className={cn('px-3', index === 0 ? 'pt-3' : 'pt-0.5', index === assistantMessages.length - 1 ? 'pb-3' : 'pb-1.5')}>
                               {changedFilesPayload ? (
                                 <BuildChangedFilesSummaryCard
                                   summary={changedFilesPayload.summary}
@@ -15978,8 +15912,6 @@ export default function BuildPage() {
                       label="Prompt navigator"
                       tone="build"
                     />
-                  </div>
-                </div>
                 {!assistantNearBottom && assistantMessages.length > 0 ? (
                   <Button
                     size="icon"
@@ -15993,6 +15925,7 @@ export default function BuildPage() {
                 ) : null}
               </div>
 
+              <div className="shrink-0 border-t border-border/70 px-2.5 py-2">
               <BuildPromptComposer
                 resetKey={promptComposerResetKey}
                 initialValue={goalPrompt}
@@ -16024,6 +15957,7 @@ export default function BuildPage() {
                 onOpenProposedDiffPopup={openBuildGitReviewDialog}
                 slashCommands={buildSlashCommands}
               />
+              </div>
 
               {!diffSectionHidden && diffPanelHost ? createPortal(
                 <Card

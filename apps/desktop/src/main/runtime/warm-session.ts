@@ -2,7 +2,6 @@ import type { Task } from '@accomplish/shared';
 import { resolveSelectedModelForAgent } from '../services/agent-context';
 import { getMiniMaxHistoricalImageSessionResetReason } from '../services/context/image-history-policy';
 
-const WARM_SESSION_WINDOW_MS = Number(process.env.OPENDESKMATE_WARM_SESSION_WINDOW_MS || 5 * 60 * 1000);
 const TERMINAL_STATUSES = new Set(['completed', 'interrupted', 'failed', 'cancelled']);
 
 /** Shared eligibility and model policy for desktop and dispatched task reuse. */
@@ -15,10 +14,14 @@ export function findReusableWarmSession(params: {
   logPrefix: string;
 }): { sessionId: string; ageMs: number } | undefined {
   const previous = params.previousTask;
+  // A CLI session carries the entire conversation, including tool results.
+  // Explicit follow-ups already have a session ID. New tasks start fresh by default.
+  const windowMs = Number(process.env.OPENDESKMATE_WARM_SESSION_WINDOW_MS);
+  if (!Number.isFinite(windowMs) || windowMs <= 0 || previous?.buildMode || previous?.privacyMode === 'incognito') return;
   if (!previous || previous.id === params.taskId || !previous.sessionId || !TERMINAL_STATUSES.has(previous.status)) return;
   const completedAtMs = Date.parse(previous.completedAt || previous.createdAt || '');
   const ageMs = Date.now() - completedAtMs;
-  if (!Number.isFinite(completedAtMs) || ageMs > WARM_SESSION_WINDOW_MS) return;
+  if (!Number.isFinite(completedAtMs) || ageMs < 0 || ageMs > windowMs) return;
   const resetReason = getMiniMaxHistoricalImageSessionResetReason({
     selectedModel: resolveSelectedModelForAgent(params.agentId || previous.agentId),
     prompt: params.prompt,

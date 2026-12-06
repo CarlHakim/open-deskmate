@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Task } from '@accomplish/shared';
 import { findReusableWarmSession } from '../../../../src/main/runtime/warm-session';
 import { getMiniMaxHistoricalImageSessionResetReason } from '../../../../src/main/services/context/image-history-policy';
@@ -10,7 +10,11 @@ vi.mock('../../../../src/main/services/context/image-history-policy', () => ({
   getMiniMaxHistoricalImageSessionResetReason: vi.fn(),
 }));
 
-afterEach(() => vi.clearAllMocks());
+beforeEach(() => vi.stubEnv('OPENDESKMATE_WARM_SESSION_WINDOW_MS', '300000'));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.clearAllMocks();
+});
 
 describe('shared warm session policy', () => {
   const previous = (patch: Partial<Task> = {}): Task => ({
@@ -21,11 +25,18 @@ describe('shared warm session policy', () => {
     taskId: 'next', previousTask: task, prompt: 'Follow up', logPrefix: '[Test]',
   });
 
-  it('reuses a recent completed session', () => {
+  it('starts a new conversation by default', () => {
+    vi.stubEnv('OPENDESKMATE_WARM_SESSION_WINDOW_MS', undefined);
+    expect(find(previous())).toBeUndefined();
+  });
+
+  it('reuses a recent completed chat only when opted in', () => {
     expect(find(previous())?.sessionId).toBe('session');
   });
 
   it.each([
+    { buildMode: true },
+    { privacyMode: 'incognito' },
     { status: 'running' },
     { id: 'next' },
     { sessionId: undefined },

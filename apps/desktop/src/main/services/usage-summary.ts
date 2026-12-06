@@ -7,6 +7,20 @@ import Store from 'electron-store';
 type TokenUsageSchema = { turns: TokenTurnLog[] };
 const tokenUsageStore = new Store<TokenUsageSchema>({ name: 'token-usage', defaults: { turns: [] } });
 
+export function getTaskTokenTotals(turns = tokenUsageStore.get('turns') ?? []) {
+  const totals = new Map<string, { total: number; cached: number; estimated: boolean }>();
+  for (const { taskId, usage } of turns) {
+    if (!usage) continue;
+    const { inputTokens, inputHitTokens } = getTurnInputSplit(usage);
+    const task = totals.get(taskId) ?? { total: 0, cached: 0, estimated: false };
+    task.total += inputTokens + Math.max(0, usage.outputTokens);
+    task.cached += inputHitTokens;
+    task.estimated ||= !!usage.estimated;
+    totals.set(taskId, task);
+  }
+  return totals;
+}
+
 export function getPeriodRange(period: UsagePeriod, now = new Date()): { start: Date; end: Date } {
   const end = now;
   const start = new Date(now);

@@ -18,6 +18,7 @@ import { buildDevProcessManager } from './dev-process-manager';
 import { buildTerminalManager } from './terminal-manager';
 import { runBuildQualityChecks } from './quality-checks';
 import { readBuildGitSummary } from './git-service';
+import { gitToolResult, qualityToolResult } from './runtime-tool-results';
 import { listBuildModePresets } from '../../store/buildModePresets';
 
 const FULL_PREVIEW_CAPTURE_MAX_WIDTH = 6000;
@@ -711,25 +712,28 @@ export async function runBuildUiInteractionTestFromTool(
 export async function runBuildQualityChecksFromTool(
   agentId: string,
   workspaceRelativePath?: string,
-  kinds?: BuildQualityCheckKind[]
+  kinds?: BuildQualityCheckKind[],
+  detailed = false
 ) {
   try {
     const context = normalizeContext(agentId, workspaceRelativePath);
-    return await runBuildQualityChecks({
+    const run = await runBuildQualityChecks({
       agentId: context.agentId,
       workspaceRelativePath: context.workspaceRelativePath,
       kinds,
       trigger: 'manual',
     });
+    return qualityToolResult(run, detailed);
   } catch (error) {
     return toToolError(error);
   }
 }
 
-export async function getBuildGitSummaryFromTool(agentId: string, workspaceRelativePath?: string) {
+export async function getBuildGitSummaryFromTool(agentId: string, workspaceRelativePath?: string, detailed = false) {
   try {
     const context = normalizeContext(agentId, workspaceRelativePath);
-    return await readBuildGitSummary(context.agentId, context.workspaceRelativePath, { lightweight: true });
+    const summary = await readBuildGitSummary(context.agentId, context.workspaceRelativePath, { lightweight: true });
+    return gitToolResult(summary, detailed);
   } catch (error) {
     return toToolError(error);
   }

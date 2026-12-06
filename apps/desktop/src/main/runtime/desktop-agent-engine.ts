@@ -996,11 +996,13 @@ export async function startDesktopTaskFlow(params: {
     ? initDesktopEphemeralSessionLog(taskId)
     : initSessionLog(validatedConfig.agentId, taskId);
   const previousTask = getLatestTask(validatedConfig.agentId);
-  validatedConfig.sessionId = maybeReuseDesktopWarmSession(taskId, validatedConfig.sessionId, previousTask, {
-    agentId: validatedConfig.agentId,
-    prompt: validatedConfig.prompt,
-    currentAttachedFiles,
-  });
+  if (!isIncognito && !validatedConfig.buildMode) {
+    validatedConfig.sessionId = maybeReuseDesktopWarmSession(taskId, validatedConfig.sessionId, previousTask, {
+      agentId: validatedConfig.agentId,
+      prompt: validatedConfig.prompt,
+      currentAttachedFiles,
+    });
+  }
   if (
     !isIncognito &&
     previousTask &&
@@ -1027,9 +1029,12 @@ export async function startDesktopTaskFlow(params: {
     userMessage: validatedConfig.prompt,
     retrievedText: attachmentContentForEstimate,
     baseSystemPromptAppend: validatedConfig.systemPromptAppend,
+    requiresBrowser: validatedConfig.requiresBrowser,
+    buildMode: validatedConfig.buildMode,
     requireApiKey: true,
   });
   validatedConfig.systemPromptAppend = prepared.systemPromptAppend;
+  validatedConfig.requiresBrowser = prepared.requiresBrowser;
   trackDesktopTaskSkillRun(taskId, {
     agentId: validatedConfig.agentId,
     skillIds: prepared.selectedSkillIds,
@@ -1117,7 +1122,7 @@ export async function startDesktopTaskFlow(params: {
   updateTaskSessionFilePath(taskId, sessionFilePath);
 
   if (!isIncognito) {
-    generateTaskSummary(userVisiblePrompt, validatedConfig.agentId)
+    generateTaskSummary(userVisiblePrompt, validatedConfig.agentId, validatedConfig.buildMode)
       .then((summary) => {
         updateTaskSummary(taskId, summary);
         if (!window.isDestroyed() && !sender.isDestroyed()) {
@@ -1240,6 +1245,8 @@ export async function resumeDesktopSessionFlow(params: {
     userMessage: resumeConfig.prompt,
     retrievedText: attachmentContentForEstimate,
     baseSystemPromptAppend: resumeConfig.systemPromptAppend,
+    requiresBrowser: resumeConfig.requiresBrowser,
+    buildMode: resumeConfig.buildMode,
     requireApiKey: true,
   });
   const sessionIntegrity = inspectOpenCodeSessionIntegrity(validatedSessionId);
@@ -1254,6 +1261,8 @@ export async function resumeDesktopSessionFlow(params: {
       }) || '')
     : buildOpenCodeSessionResetMessage(sessionIntegrity.issues);
   resumeConfig.systemPromptAppend = prepared.systemPromptAppend;
+  resumeConfig.resumeSystemPromptAppend = prepared.resumeSystemPromptAppend;
+  resumeConfig.requiresBrowser = prepared.requiresBrowser;
   trackDesktopTaskSkillRun(taskId, {
     agentId: resumeConfig.agentId,
     skillIds: prepared.selectedSkillIds,

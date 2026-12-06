@@ -51,6 +51,22 @@ it('keeps stage details open as new live answers arrive', () => {
   expect(screen.getByText('1 failed')).toBeInTheDocument();
 });
 
+it('keeps compact activity details off the transcript until opened', () => {
+  const openMessage = vi.fn();
+  render(<TaskJourney taskId="compact" compact status="running" messages={[user, tool]}
+    liveActivity={{ label: 'Checking work', details: <p>Running the test suite</p> }} onOpenMessage={openMessage} />);
+
+  const trigger = screen.getByRole('button', { name: 'Task activity, Checking work' });
+  expect(screen.queryByRole('navigation', { name: 'Recorded task stages' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Running the test suite')).not.toBeInTheDocument();
+
+  fireEvent.click(trigger);
+  expect(screen.getByText('Running the test suite')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Checking: 1 recorded item' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Show in history' }));
+  expect(openMessage).toHaveBeenCalledWith(tool.id);
+});
+
 it('celebrates a live success once, without replaying when history is reopened', () => {
   vi.useFakeTimers();
   const view = render(<><TaskJourney taskId="live" status="running" messages={[user]} /><AnswerHighlight messageId="answer">Result</AnswerHighlight></>);

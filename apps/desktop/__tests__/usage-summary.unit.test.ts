@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { UsagePricingSettings } from '@accomplish/shared';
-import { computeUsageSummaryForPeriod, getPeriodRange } from '../src/main/services/usage-summary';
+import { computeUsageSummaryForPeriod, getPeriodRange, getTaskTokenTotals } from '../src/main/services/usage-summary';
 
 function turn(opts: {
   id: string;
@@ -48,6 +48,14 @@ function turn(opts: {
 }
 
 describe('usage-summary', () => {
+  test('keeps cached input inside the recorded task total across follow-ups', () => {
+    const first = turn({ id: '1', createdAt: '', provider: 'openai', input: 100, cachedInput: 90, output: 5 });
+    const followUp = turn({ id: '2', createdAt: '', provider: 'openai', input: 20, output: 4, estimated: true });
+    const totals = getTaskTokenTotals([first, followUp, { ...first, taskId: 'other' }]);
+    expect(totals.get('task1')).toEqual({ total: 129, cached: 90, estimated: true });
+    expect(totals.get('other')).toEqual({ total: 105, cached: 90, estimated: false });
+  });
+
   test('getPeriodRange week starts on Monday', () => {
     // Use a local-time date so the test doesn't depend on timezone conversions.
     // Feb 4, 2026 is Wednesday.

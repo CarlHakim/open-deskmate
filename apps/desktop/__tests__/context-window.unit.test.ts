@@ -2,8 +2,26 @@ import { describe, expect, it } from 'vitest';
 import { computeContextStats } from '@main/services/context/context-math';
 import { computeCompactionThresholds } from '@main/services/context/compaction-thresholds';
 import { trimHistoryToFit } from '@main/services/context/trim-history';
+import { compactSessionLines, type SessionLine } from '@main/services/context/session-history';
 import { normalizeOpenCodeUsage } from '@main/services/context/usage-normalize';
 import type { OpenCodeStepFinishMessage } from '@accomplish/shared';
+
+describe('compactSessionLines', () => {
+  it('retains pinned turns and recent history in order with logarithmic estimation work', () => {
+    const lines: SessionLine[] = Array.from({ length: 2048 }, (_, i) => ({
+      role: 'user', content: String(i), pinned: i === 1,
+    }));
+    let estimates = 0;
+    const result = compactSessionLines(lines, remaining => {
+      estimates++;
+      return remaining.length <= 3;
+    });
+    expect(result.included).toEqual([lines[1], lines[2046], lines[2047]]);
+    expect(result.dropped).toHaveLength(2045);
+    expect(estimates).toBeLessThanOrEqual(12);
+    expect(compactSessionLines(lines, () => false).included).toEqual([]);
+  });
+});
 
 describe('computeContextStats', () => {
   it('computes pct + remaining + safeRemainingForReply', () => {

@@ -98,6 +98,7 @@ export function maybeReuseWarmSession(params: {
   prompt?: string;
 }): void {
   const { config, taskId, previousTask, gatewaySessionKey } = params;
+  if (config.buildMode || config.privacyMode === 'incognito') return;
   if (gatewaySessionKey || config.sessionId || !previousTask || previousTask.id === taskId || !previousTask.sessionId) {
     return;
   }

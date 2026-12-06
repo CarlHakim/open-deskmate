@@ -21,6 +21,7 @@ const PERIODS: Array<{ id: UsagePeriod; label: string }> = [
   { id: 'week', label: 'Week' },
   { id: 'month', label: 'Month' },
 ];
+const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 });
 
 export function GlobalUsageBanner() {
   const [period, setPeriod] = useState<UsagePeriod>('day');
@@ -35,7 +36,7 @@ export function GlobalUsageBanner() {
     if (!summary) return '';
     if (!hasPricing) return 'Add pricing to see cost';
     const unpriced = summary.unpricedProviders ?? [];
-    if (unpriced.length > 0) return `Partial cost (missing: ${unpriced.join(', ')})`;
+    if (unpriced.length > 0) return `Partial cost (missing rates for ${unpriced.join(', ')})`;
     return 'Estimated cost';
   }, [summary, hasPricing]);
 
@@ -101,18 +102,23 @@ export function GlobalUsageBanner() {
             ))}
           </div>
 
-          <div className="focus-usage-summary flex-1 min-w-0">
+          <div
+            className="focus-usage-summary flex-1 min-w-[7rem]"
+            title={summary ? `All tasks · ${formatInt(summary.totalTokens)} tokens including ${formatInt(summary.inputHitTokens ?? 0)} cached input · ${subtitle}` : undefined}
+          >
             <div className="flex items-baseline gap-2">
               <div className="text-sm font-medium text-foreground truncate">
-                {loading && !summary ? 'Usage' : `Tokens: ${formatInt(summary?.totalTokens ?? 0)}`}
+                {summary ? `${compact.format(summary.totalTokens)} tokens` : loading ? 'Usage' : 'Unavailable'}
               </div>
               {hasPricing && summary?.currency && (
-                <div className="text-sm text-muted-foreground">
-                  {formatMoney(summary.cost ?? 0, summary.currency)}
+                <div className="min-w-0 truncate text-sm text-muted-foreground">
+                  {summary.unpricedProviders?.length ? 'Partial ' : '≈'}{formatMoney(summary.cost ?? 0, summary.currency)}
                 </div>
               )}
             </div>
-            <div className="text-[11px] text-muted-foreground truncate">{subtitle}</div>
+            <div className="text-[11px] text-muted-foreground truncate">
+              All tasks{summary?.inputHitTokens ? ` · ${Math.round(100 * summary.inputHitTokens / summary.totalTokens)}% cached` : ''}
+            </div>
           </div>
 
           {!topBarActions ? (

@@ -1,22 +1,26 @@
 import { Children, cloneElement, isValidElement, useId, useState, type ReactNode } from 'react';
-import { ChevronDown, X } from 'lucide-react';
+import { ChevronDown, SlidersHorizontal, X } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 
 /** Selection state belongs to the composer; opening this panel never changes layout. */
-export default function ComposerOptions({ children, side = 'bottom', activeCount = 0 }: {
+export default function ComposerOptions({ children, side = 'bottom', activeCount = 0, iconOnly = false }: {
   children: ReactNode;
   side?: 'top' | 'bottom';
   activeCount?: number;
+  iconOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const titleId = useId();
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          More options
-          {activeCount > 0 && <span className="text-primary">· {activeCount} active</span>}
-          <ChevronDown aria-hidden="true" className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <button type="button" aria-label={iconOnly ? `More options${activeCount ? `, ${activeCount} active` : ''}` : undefined} title={iconOnly ? 'More options' : undefined}
+          className={`inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-md text-xs font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${iconOnly ? `w-7 ${activeCount ? 'text-primary' : 'text-muted-foreground hover:text-foreground'}` : 'gap-2 border border-border bg-background px-3 text-foreground'}`}>
+          {iconOnly ? <SlidersHorizontal aria-hidden="true" className="size-3.5" /> : <>
+            More options
+            {activeCount > 0 && <span className="text-primary">· {activeCount} active</span>}
+            <ChevronDown aria-hidden="true" className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+          </>}
         </button>
       </PopoverTrigger>
       <PopoverContent side={side} sideOffset={8} align="start" collisionPadding={16}

@@ -142,7 +142,7 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
       const maxHeight = expandedRef.current ? Math.min(360, window.innerHeight * 0.4) : 136;
       const height = expandedRef.current
         ? maxHeight
-        : Math.min(maxHeight, Math.max(56, input.scrollHeight));
+        : Math.min(maxHeight, Math.max(32, input.scrollHeight));
       input.style.height = `${height}px`;
       input.scrollTop = scrollTop;
     });
@@ -310,9 +310,9 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
   return (
     <div aria-label="Build prompt composer" role="region" className="min-w-0 space-y-1">
       <div ref={inputRowRef} className="flex items-end gap-1 rounded-lg border border-input bg-background p-1 focus-within:border-ring">
-        <button type="button" onClick={onAttachFiles} aria-label="Attach files to Build prompt" title="Attach files to this build prompt." className="mb-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><Plus className="h-4 w-4" /></button>
+        <button type="button" onClick={onAttachFiles} aria-label="Attach files to Build prompt" title="Attach files to this build prompt." className="inline-flex h-8 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><Plus className="h-4 w-4" /></button>
         <div className="relative min-w-0 flex-1">
-          <Textarea aria-label="Build prompt" ref={textareaRef} defaultValue={initialValue} onChange={handleChange} rows={2}
+          <Textarea aria-label="Build prompt" ref={textareaRef} defaultValue={initialValue} onChange={handleChange} rows={1}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
@@ -391,25 +391,17 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
             }
           }}
             placeholder="Describe what to build or change…"
-            className="min-h-[56px] resize-none overflow-y-auto border-0 bg-transparent px-1 py-2 text-sm leading-5 shadow-none field-sizing-fixed focus-visible:ring-0 dark:bg-transparent"
+            className="min-h-8 resize-none overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-sm leading-5 shadow-none field-sizing-fixed focus-visible:ring-0 dark:bg-transparent"
           />
           <InlineSlashCommandMenu commands={filteredSlashCommands} selectedIndex={selectedSlashIndex} placement="top" onSelect={(command, index) => { setSelectedSlashIndex(index); void handleExecuteSlashCommand(command); }} />
         </div>
-        <div className="flex shrink-0 flex-col items-end gap-0.5">
-          <button type="button" aria-label={expanded ? 'Collapse Build prompt editor' : 'Expand Build prompt editor'} aria-pressed={expanded} title={expanded ? 'Collapse prompt editor' : 'Expand prompt editor'} onClick={() => { setExpanded(value => !value); textareaRef.current?.focus(); }} className="inline-flex h-6 w-7 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground">{expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}</button>
-          {aiBusy ? <Button type="button" size="sm" variant="outline" onClick={onStop} disabled={interruptingAiTask} aria-label={interruptingAiTask ? 'Stopping current build task' : 'Stop current build task'} title="Stop the current build task" className="h-8 gap-1 border-destructive/40 px-2 text-destructive hover:bg-destructive/10">
-            {interruptingAiTask ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5 fill-current" />}{interruptingAiTask ? 'Stopping' : 'Stop'}
-          </Button> : <Button type="button" size="sm" onClick={handleRun} disabled={!canRun} aria-label="Run AI task" title="Run task (Ctrl+Enter / Cmd+Enter)" className="h-8 gap-1 px-2"><Wrench className="h-3.5 w-3.5" />Run</Button>}
-        </div>
-      </div>
-      {attachedFiles.length > 0 && <div aria-label="Build attachments" className="flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto">
-        {attachedFiles.slice(0, 2).map(attachmentChip)}
-        {attachedFiles.length > 2 && <Popover><PopoverTrigger asChild><button type="button" className="h-7 shrink-0 rounded-md border border-border px-2 text-xs text-foreground hover:bg-accent" aria-label="Show remaining attachments">+{attachedFiles.length - 2} files</button></PopoverTrigger><PopoverContent side="top" align="start" aria-label="Remaining Build attachments" className="max-h-64 space-y-2 overflow-y-auto"><h3 className="text-sm font-medium">More attachments</h3>{attachedFiles.slice(2).map(attachmentChip)}</PopoverContent></Popover>}
-      </div>}
-      <div className="flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto py-1">
-        <UsageProjectSelector mode="build" value={usageProjectId ?? null} onChange={onUsageProjectChange} compact disabled={aiBusy} className="shrink-0" />
-        <div className="inline-flex min-w-[280px] flex-1 items-center gap-1.5">
-          <ComposerOptions side="top">
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button type="button" aria-label={expanded ? 'Collapse Build prompt editor' : 'Expand Build prompt editor'} aria-pressed={expanded} title={expanded ? 'Collapse prompt editor' : 'Expand prompt editor'} onClick={() => { setExpanded(value => !value); textareaRef.current?.focus(); }} className="inline-flex h-8 w-7 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground">{expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}</button>
+          <ComposerOptions side="top" iconOnly activeCount={Number(askAiToRunTests)}>
+            <div className="flex w-full items-center gap-2 text-xs text-muted-foreground">
+              <span>Usage project</span>
+              <UsageProjectSelector mode="build" value={usageProjectId ?? null} onChange={onUsageProjectChange} compact disabled={aiBusy} />
+            </div>
             <label className="flex w-full items-start gap-2 rounded-md border border-border p-2 text-sm">
               <input type="checkbox" checked={askAiToRunTests} onChange={event => onAskAiToRunTestsChange(event.target.checked)} disabled={aiBusy} aria-label="Ask AI to run tests" className="mt-1" />
               <span><span className="flex items-center gap-1 font-medium"><CheckCircle2 className="h-3.5 w-3.5 text-primary" />Ask AI to run tests</span><span className="mt-1 block text-xs text-muted-foreground">Adds instructions to update relevant tests, run checks, and fix failures for code changes.</span></span>
@@ -425,7 +417,16 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
             {showWorkingFolder && workingFolderLabel && <div className="flex w-full min-w-0 items-center gap-1.5 rounded-md border border-border bg-muted/20 px-2 py-1 text-xs text-muted-foreground" title={workspace || workingFolderLabel}><Folder className="h-3.5 w-3.5 shrink-0" /><span className="shrink-0">Working in</span><span className="truncate text-foreground">{workspace || workingFolderLabel}</span></div>}
             {showProposedDiffPopupButton && <Button type="button" size="sm" variant="outline" onClick={onOpenProposedDiffPopup} aria-label="Open Changes & Git popup"><FileDiff className="mr-1 h-3.5 w-3.5" />Changes & Git</Button>}
           </ComposerOptions>
-          <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 bg-border" />
+          {aiBusy ? <Button type="button" size="sm" variant="outline" onClick={onStop} disabled={interruptingAiTask} aria-label={interruptingAiTask ? 'Stopping current build task' : 'Stop current build task'} title="Stop the current build task" className="h-8 gap-1 border-destructive/40 px-2 text-destructive hover:bg-destructive/10">
+            {interruptingAiTask ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5 fill-current" />}{interruptingAiTask ? 'Stopping' : 'Stop'}
+          </Button> : <Button type="button" size="sm" onClick={handleRun} disabled={!canRun} aria-label="Run AI task" title="Run task (Ctrl+Enter / Cmd+Enter)" className="h-8 gap-1 px-2"><Wrench className="h-3.5 w-3.5" />Run</Button>}
+        </div>
+      </div>
+      {attachedFiles.length > 0 && <div aria-label="Build attachments" className="flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto">
+        {attachedFiles.slice(0, 2).map(attachmentChip)}
+        {attachedFiles.length > 2 && <Popover><PopoverTrigger asChild><button type="button" className="h-7 shrink-0 rounded-md border border-border px-2 text-xs text-foreground hover:bg-accent" aria-label="Show remaining attachments">+{attachedFiles.length - 2} files</button></PopoverTrigger><PopoverContent side="top" align="start" aria-label="Remaining Build attachments" className="max-h-64 space-y-2 overflow-y-auto"><h3 className="text-sm font-medium">More attachments</h3>{attachedFiles.slice(2).map(attachmentChip)}</PopoverContent></Popover>}
+      </div>}
+      <div className="flex min-w-0 items-center gap-2">
           <ActionShelf compact key={resetKey} mode="build" projectId={usageProjectId}
             getDraft={() => draftRef.current}
             onInsert={text => {
@@ -435,14 +436,12 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
             }}
             onManage={() => onOpenSavedPrompts('manage')}
           />
-        </div>
+          <ContextWindowIndicator compact stats={contextStats} className="min-w-0 max-w-[43%]" />
       </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <ContextWindowIndicator compact stats={contextStats} className="mb-0" />
-        {askAiToRunTests && <span title="Ask AI to run tests is enabled in More options" className="inline-flex items-center gap-1 text-primary"><CheckCircle2 className="h-3 w-3" />Tests on</span>}
+      {(autoRepairBusy || savedPromptFlash) && <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
         {autoRepairBusy && <span role="status" className="text-muted-foreground">Auto-repair queued…</span>}
         {savedPromptFlash && <span role="status" className="text-emerald-600 dark:text-emerald-300">Saved prompt</span>}
-      </div>
+      </div>}
     </div>
   );
 }, (prev, next) => (

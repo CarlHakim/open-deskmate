@@ -49,3 +49,21 @@ export function readSessionLines(sessionFilePath: string): SessionLine[] {
 export function formatSessionLines(lines: SessionLine[]): string {
   return lines.map((l) => `${l.role}: ${l.content}`).join('\n');
 }
+
+// Called after the compaction trigger. Search for the fewest removals that
+// restore the requested headroom, keeping pinned turns as long as possible.
+export function compactSessionLines(lines: SessionLine[], fits: (remaining: SessionLine[]) => boolean) {
+  const dropOrder = [...lines.filter(line => !line.pinned), ...lines.filter(line => line.pinned)];
+  const remaining = (count: number) => {
+    const dropped = new Set(dropOrder.slice(0, count));
+    return lines.filter(line => !dropped.has(line));
+  };
+  let low = 0;
+  let high = lines.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (fits(remaining(middle))) high = middle;
+    else low = middle + 1;
+  }
+  return { included: remaining(low), dropped: dropOrder.slice(0, low) };
+}

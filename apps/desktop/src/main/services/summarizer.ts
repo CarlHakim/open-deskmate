@@ -29,7 +29,11 @@ class RateLimitError extends Error {
  * @param prompt The user's task prompt
  * @returns A short summary string, or truncated prompt as fallback
  */
-export async function generateTaskSummary(prompt: string, agentId?: string): Promise<string> {
+export async function generateTaskSummary(prompt: string, agentId?: string, buildMode = false): Promise<string> {
+  if (buildMode) {
+    const goal = prompt.replace(/^Build Mode goal:\s*/, '').split(/\r?\n\r?\nWorkspace: /, 1)[0];
+    return truncatePrompt(goal, 60) || 'Build task';
+  }
   // Try providers in order of preference, but prioritize the currently selected model provider.
   const defaultOrder: string[] = ['anthropic', 'openai', 'google', 'xai'];
   const selectedProvider = resolveSelectedModelForAgent(agentId)?.provider;

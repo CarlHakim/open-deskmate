@@ -223,6 +223,42 @@ describe('OpenCode Config Generator Integration', () => {
       expect(configPath).toBe(path.join(tempUserDataDir, 'opencode', 'agents', 'main', 'opencode.json'));
     });
 
+    it('isolates Build limits from Chat and installs the bundled request guard', async () => {
+      const { generateOpenCodeConfig, ACCOMPLISH_AGENT_NAME } = await import('@main/opencode/config-generator');
+      const build = await generateOpenCodeConfig({
+        buildMode: true,
+        speedMode: 'balanced',
+        includeBrowserSkill: false,
+        systemPromptAppend: 'Current workspace instructions',
+      });
+      const chat = await generateOpenCodeConfig();
+      const config = JSON.parse(fs.readFileSync(build, 'utf8'));
+      expect(config.agent[ACCOMPLISH_AGENT_NAME].steps).toBe(24);
+      const prompt = config.agent[ACCOMPLISH_AGENT_NAME].prompt;
+      expect(prompt).toContain('<skill name="build-runtime-tools">');
+      expect(prompt).toContain('run_quality_checks');
+      expect(prompt).toContain('run_ui_interaction_test');
+      expect(prompt).not.toContain('<skill name="dev-browser">');
+      expect(prompt.trimEnd().endsWith('Current workspace instructions')).toBe(true);
+      expect(config.tool_output.max_bytes).toBe(8192);
+      expect(fs.readFileSync(new URL(config.plugin[0]), 'utf8')).toContain('session.status');
+      expect(JSON.parse(fs.readFileSync(chat, 'utf8')).tool_output).toBeUndefined();
+    });
+
+    it('avoids repeating the discovery manual already prepared for a Build request', async () => {
+      const { generateOpenCodeConfig, ACCOMPLISH_AGENT_NAME } = await import('@main/opencode/config-generator');
+      const options = { buildMode: true, deferredToolDiscoveryOverride: true, taskId: 'test-build-discovery' };
+      const getPrompt = async (systemPromptAppend?: string): Promise<string> => {
+        const file = await generateOpenCodeConfig({ ...options, systemPromptAppend });
+        return JSON.parse(fs.readFileSync(file, 'utf8')).agent[ACCOMPLISH_AGENT_NAME].prompt;
+      };
+      const manual = (await getPrompt()).match(/<deferred_tool_discovery>[\s\S]*?<\/deferred_tool_discovery>/)?.[0];
+      expect(manual).toBeTruthy();
+      const result = await getPrompt(`${manual}\n\nCustom workflow`);
+      expect(result.match(/<deferred_tool_discovery>/g)).toHaveLength(1);
+      expect(result.trimEnd().endsWith('Custom workflow')).toBe(true);
+    });
+
     it('should return the config file path', async () => {
       // Act
       const { generateOpenCodeConfig } = await import('@main/opencode/config-generator');
@@ -301,10 +337,11 @@ describe('OpenCode Config Generator Integration', () => {
       expect(prompt).toContain('Do NOT call file-permission_request_file_permission first.');
     });
 
-    it('should make file permission prompt wording respect disabled workspace auto-allow', async () => {
+    it.each([true, false])('keeps strict workspace policy in the prompt (build=%s)', async (buildMode) => {
       // Act
       const { buildOpenCodeSystemPrompt } = await import('@main/opencode/config-generator');
       const prompt = buildOpenCodeSystemPrompt({
+        buildMode,
         skillsPath: path.join(tempAppDir, 'skills'),
         customMcpRegistryPath: path.join(tempUserDataDir, 'opencode', 'custom-mcp-servers.json'),
         permissionSettings: {
@@ -329,6 +366,35 @@ describe('OpenCode Config Generator Integration', () => {
       expect(prompt).toContain('Workspace-local file operations are NOT auto-allowed');
       expect(prompt).toContain('Before creating, modifying, renaming, moving, overwriting, or deleting a file in the workspace');
       expect(prompt).not.toContain('Workspace-local file operations are allowed directly.');
+      expect(prompt).toContain('DO NOT perform the file operation');
+      if (buildMode) expect(prompt).not.toContain('Do not use it for ordinary create/edit/write operations');
+    });
+
+    it('keeps the Build prefix stable and substantially shorter with and without browser tools', async () => {
+      const { buildOpenCodeSystemPrompt } = await import('@main/opencode/config-generator');
+      const params = { skillsPath: 'skills', customMcpRegistryPath: 'registry.json' };
+      const base = buildOpenCodeSystemPrompt({ ...params, buildMode: true, includeBrowserSkill: false });
+      const withBrowser = buildOpenCodeSystemPrompt({ ...params, buildMode: true, includeBrowserSkill: true });
+      expect(withBrowser.startsWith(base)).toBe(true);
+      expect(base.length).toBeLessThan(0.6 * buildOpenCodeSystemPrompt({ ...params, includeBrowserSkill: false }).length);
+      expect(withBrowser.length).toBeLessThan(0.5 * buildOpenCodeSystemPrompt(params).length);
+      for (const required of [
+        'NODE_BIN_PATH', 'registry.json', 'file-permission_request_file_permission',
+        'DO NOT perform the outside-workspace file operation', 'AI access', 'allowlists',
+        'AskUserQuestion', 'attached-file-safety',
+      ]) expect(base).toContain(required);
+      for (const required of ['wsEndpoint', 'skills/dev-browser', 'ACCOMPLISH_TASK_ID', 'getAISnapshot', 'login-pages']) {
+        expect(withBrowser).toContain(required);
+      }
+      if (process.platform === 'win32') {
+        expect(base).toContain('Follow the shell named by the command tool');
+        expect(base).toContain('avoid && in PowerShell 5.1');
+        const powershell = withBrowser.split('\n').find(line => line.startsWith('PowerShell:'));
+        expect(powershell).toContain('$env:NODE_BIN_PATH');
+        expect(powershell).toContain('${env:ACCOMPLISH_TASK_ID}');
+        expect(powershell).not.toContain('&&');
+        expect(withBrowser).toContain('cmd.exe only:');
+      }
     });
 
     it('should include user confirmation guidance', async () => {

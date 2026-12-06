@@ -1,6 +1,8 @@
 import { app } from 'electron';
 import path from 'path';
 import fs from 'fs';
+import { pathToFileURL } from 'node:url';
+import requestGuards from './request-guards.ts?raw';
 import { PERMISSION_API_PORT } from '../permission-api';
 import { NODE_TOOLS_API_PORT } from '../node-tools-api';
 import { BUILD_RUNTIME_TOOLS_API_PORT } from '../build-runtime-tools-api';
@@ -103,12 +105,12 @@ function resolveAnyTsxCli(skillsPath: string): string | null {
   return null;
 }
 
-const ACCOMPLISH_SYSTEM_PROMPT_TEMPLATE = `<identity>
+const IDENTITY_PROMPT = `<identity>
 You are the active OpenDeskmate agent persona for this run.
 Follow the runtime agent identity block provided later in this prompt for your exact name/role.
-</identity>
+</identity>`;
 
-<environment>
+const CHAT_ENVIRONMENT = `<environment>
 This app bundles Node.js. The bundled path is available in the NODE_BIN_PATH environment variable.
 Before running node/npx/npm commands, prepend it to PATH:
 
@@ -246,9 +248,9 @@ file-permission_request_file_permission({
 })
 // Wait for response, then proceed only if "allowed"
 </example>
-</tool>
+</tool>`;
 
-<skill name="dev-browser">
+const CHAT_BROWSER_MANUAL = `<skill name="dev-browser">
 Browser automation that maintains page state across script executions. Write small, focused scripts to accomplish tasks incrementally.
 
 <critical-requirement>
@@ -429,9 +431,9 @@ EOF
 cd {{SKILLS_PATH}}/dev-browser && PATH="\${NODE_BIN_PATH}:\$PATH" npx tsx /tmp/accomplish-\${ACCOMPLISH_TASK_ID:-default}.mts
 \`\`\`
 </example>
-</error-recovery>
+</error-recovery>`;
 
-<login-pages>
+const BROWSER_SAFETY = `<login-pages>
 When you encounter a login page (e.g., Google Sign-In, OAuth screens, authentication prompts):
 - Do NOT say you cannot log in or suggest alternative approaches
 - Instead, ASK the user to log in manually in the browser window
@@ -453,9 +455,9 @@ For saving/downloading content:
 - Chrome handles downloads with its own permissions
 - For text/data, copy to clipboard so users can paste where they want
 </filesystem>
-</skill>
+</skill>`;
 
-<important name="user-confirmations">
+const SAFETY_AND_BEHAVIOR = `<important name="user-confirmations">
 CRITICAL: Always use AskUserQuestion to get explicit approval before sensitive actions.
 Users cannot see CLI/terminal prompts - you MUST ask through the chat interface.
 
@@ -524,24 +526,56 @@ When in doubt, ask. A brief confirmation is better than an irreversible mistake.
 </behavior>
 `;
 
+// Build has tool schemas and workspace context. Keep the safety policy, but skip
+// the repeated parameter lists, opposite-platform examples and long script tutorials.
+const BUILD_ENVIRONMENT = `<environment>
+Always prepend NODE_BIN_PATH to PATH for bundled node/npm/npx. Use absolute paths and the task workspace. Ask if a location is unclear.
+${process.platform === 'win32'
+  ? 'Follow the shell named by the command tool. Use $env:TEMP in PowerShell and avoid && in PowerShell 5.1. Use %TEMP% only in cmd.exe. Avoid bash heredocs and /tmp. Use Write for scripts.'
+  : 'Use PATH="${NODE_BIN_PATH}:$PATH".'}
+Custom MCP registry {{CUSTOM_MCP_REGISTRY_PATH}} loads JSON entries on start/resume (local command array or remote url).
+Users cannot see raw tool output. Always summarize results in a final reply.
+</environment>
+
+<important name="filesystem-rules">
+{{FILESYSTEM_PERMISSION_RULES}}
+Supply operation and absolute filePath, plus targetPath for rename/move.
+Only temporary browser scripts /tmp/accomplish-*.mts or %TEMP%\\accomplish-*.mts are exempt.
+Use file-permission_nodes_camera_snapshot only for an explicit camera request or a necessary real-world snapshot. Require AI access on the paired node. Ask the user to enable it if needed.
+Use file-permission_connector_send_message only to notify or ask an away user. Reply in-app when active. Never send routine heartbeat or status pings. Respect allowlists and ask the user to configure allowed IDs if needed.
+</important>`;
+
+const BUILD_BROWSER_MANUAL = `<skill name="dev-browser">
+For external navigation or fresh search use dev-browser. Check http://127.0.0.1:9224 for wsEndpoint first. Retry in 2–3 seconds if refused. The app manages the server. Never start it yourself.
+Write a temp .mts script starting with // @ts-nocheck. Run from "{{SKILLS_PATH}}/dev-browser" with bundled Node:
+${process.platform === 'win32'
+  ? 'PowerShell: $env:PATH="$env:NODE_BIN_PATH;$env:PATH"; & "$env:NODE_BIN_PATH\\node.exe" "node_modules\\tsx\\dist\\cli.cjs" "$env:TEMP\\accomplish-${env:ACCOMPLISH_TASK_ID}.mts"\n' +
+    'cmd.exe only: set "PATH=%NODE_BIN_PATH%;%PATH%" && "%NODE_BIN_PATH%\\node.exe" "node_modules\\tsx\\dist\\cli.cjs" "%TEMP%\\accomplish-%ACCOMPLISH_TASK_ID%.mts"'
+  : 'PATH="${NODE_BIN_PATH}:$PATH" npx tsx "/tmp/accomplish-${ACCOMPLISH_TASK_ID:-default}.mts"'}
+Always prefix page names and screenshot files with the task ID.
+
+// @ts-nocheck
+import { connect, waitForPageLoad } from "@/client.js";
+const taskId = process.env.ACCOMPLISH_TASK_ID || "default";
+const name = taskId + "-main";
+const client = await connect();
+const page = await client.page(name);
+// Standard Playwright Page. After goto use await waitForPageLoad(page).
+// Inspect client.getAISnapshot(name), then client.selectSnapshotRef(name, ref).
+// For screenshots use page.screenshot({path: "tmp/" + taskId + "-page.png"}).
+console.log(page.url());
+await client.disconnect(); // Pages persist. Reconnect to recover.
+`;
+
 const BUILD_RUNTIME_TOOLS_PROMPT = `<skill name="build-runtime-tools">
-Build mode runtime inspection tools are available for this task. Use them yourself before asking the user to take screenshots, read logs, or run basic checks.
-
-Smoke-test protocol:
-1. Start with build-runtime-tools_get_runtime_status.
-2. If the runtime is stopped and a preview is needed, call build-runtime-tools_start_runtime, then check status/logs.
-3. Use build-runtime-tools_get_page_snapshot to identify safe buttons, links, forms, tabs, and inputs.
-4. Use build-runtime-tools_capture_full_page_preview when visual evidence is useful. Use build-runtime-tools_capture_preview_screenshot for the visible viewport.
-5. Use build-runtime-tools_run_ui_interaction_test for safe click/type/press_key/wait/expect_text smoke tests. For short labels such as "+" or "0", prefer role plus exact label or a selector from get_page_snapshot. If the tool reports ambiguous candidates, retry with a more specific selector, role, exact label, or nth. Avoid destructive actions unless the user explicitly requested them.
-6. Use build-runtime-tools_get_runtime_logs and build-runtime-tools_get_terminal_snapshot when anything fails or appears stuck.
-7. Use build-runtime-tools_run_quality_checks after code changes when relevant.
-8. Use build-runtime-tools_get_git_summary before summarizing file changes.
-
-Do not repeat the exact same runtime tool call with the same arguments. If a call already succeeded, use that result and move to the next distinct check or summarize.
-Do not ask the user to manually operate the Runtime Preview screenshot tools unless these Build runtime tools fail.
+Use build-runtime-tools_ for project previews and checks yourself before asking the user. Only inspect runtime when relevant.
+For preview, get_runtime_status and start_runtime if stopped. Use get_page_snapshot for controls and run_ui_interaction_test for safe checks with precise selectors or roles and exact labels. No destructive actions without explicit request and approval.
+For visual evidence use capture_preview_screenshot or capture_full_page_preview. On failures inspect get_runtime_logs or get_terminal_snapshot.
+After editing use relevant run_quality_checks and verify changed files with get_git_summary if needed. Reuse successful results.
 </skill>`;
 
 interface AgentConfig {
+  steps?: number;
   description?: string;
   prompt?: string;
   mode?: 'primary' | 'subagent' | 'all';
@@ -574,6 +608,8 @@ interface OpenCodeProviderConfig {
 }
 
 interface OpenCodeConfig {
+  plugin?: string[];
+  tool_output?: { max_lines: number; max_bytes: number };
   $schema?: string;
   model?: string;
   default_agent?: string;
@@ -845,7 +881,7 @@ function isHardReadOnlyPolicy(settings: PermissionPolicySettings['file']): boole
   );
 }
 
-function buildFilesystemPermissionRules(settings: PermissionPolicySettings): string {
+function buildFilesystemPermissionRules(settings: PermissionPolicySettings, compact = false): string {
   if (settings.file.allowWorkspaceWritesWithoutPrompt) {
     return [
       'Workspace-local file operations are allowed directly.',
@@ -859,17 +895,19 @@ function buildFilesystemPermissionRules(settings: PermissionPolicySettings): str
       '3. IF "denied": Stop and inform the user.',
       '4. IF the permission tool errors, times out, or is unavailable: DO NOT perform the outside-workspace file operation. Report that permission could not be confirmed.',
       '',
-      'WRONG (never do this):',
-      '  file-permission_request_file_permission({ operation: "create", filePath: "C:\\\\workspace\\\\report.md" })  // NO: workspace-local file does not need a permission prompt.',
-      '',
-      'CORRECT for workspace files:',
-      '  Write({ path: "C:\\\\workspace\\\\report.md", content: "..." })  // OK directly when inside the active workspace.',
-      '',
-      'CORRECT for outside-workspace files:',
-      '  file-permission_request_file_permission({ operation: "create", filePath: "C:\\\\Users\\\\john\\\\Downloads\\\\report.md" })',
-      '  // Wait for "allowed"',
-      '  Write({ path: "C:\\\\Users\\\\john\\\\Downloads\\\\report.md", content: "..." })  // OK after permission granted',
-      '',
+      ...(compact ? [] : [
+        'WRONG (never do this):',
+        '  file-permission_request_file_permission({ operation: "create", filePath: "C:\\\\workspace\\\\report.md" })  // NO: workspace-local file does not need a permission prompt.',
+        '',
+        'CORRECT for workspace files:',
+        '  Write({ path: "C:\\\\workspace\\\\report.md", content: "..." })  // OK directly when inside the active workspace.',
+        '',
+        'CORRECT for outside-workspace files:',
+        '  file-permission_request_file_permission({ operation: "create", filePath: "C:\\\\Users\\\\john\\\\Downloads\\\\report.md" })',
+        '  // Wait for "allowed"',
+        '  Write({ path: "C:\\\\Users\\\\john\\\\Downloads\\\\report.md", content: "..." })  // OK after permission granted',
+        '',
+      ]),
       'Permission is required for:',
       '- Creating, modifying, renaming, moving, overwriting, or deleting files outside the active workspace.',
       '- Move/rename operations where either source or target is outside the active workspace.',
@@ -890,11 +928,13 @@ function buildFilesystemPermissionRules(settings: PermissionPolicySettings): str
     '3. IF "denied": Stop and inform the user.',
     '4. IF the permission tool errors, times out, or is unavailable: DO NOT perform the file operation. Report that permission could not be confirmed.',
     '',
-    'CORRECT when workspace write auto-allow is disabled:',
-    '  file-permission_request_file_permission({ operation: "create", filePath: "C:\\\\workspace\\\\report.md" })',
-    '  // Wait for "allowed"',
-    '  Write({ path: "C:\\\\workspace\\\\report.md", content: "..." })  // OK after permission granted',
-    '',
+    ...(compact ? [] : [
+      'CORRECT when workspace write auto-allow is disabled:',
+      '  file-permission_request_file_permission({ operation: "create", filePath: "C:\\\\workspace\\\\report.md" })',
+      '  // Wait for "allowed"',
+      '  Write({ path: "C:\\\\workspace\\\\report.md", content: "..." })  // OK after permission granted',
+      '',
+    ]),
     settings.file.defaultDecision === 'deny'
       ? 'Note: The current default file policy is deny, so permission requests may be denied automatically.'
       : 'Note: The current default file policy decides whether the permission request is allowed, denied, or shown to the user.',
@@ -1185,6 +1225,7 @@ export async function generateOpenCodeConfig(options?: {
   deferredToolDiscoveryOverride?: boolean;
   includeBrowserSkill?: boolean;
   buildMode?: boolean;
+  speedMode?: 'fast' | 'balanced' | 'deep';
   buildWorkspaceRelativePath?: string;
 }): Promise<string> {
   const agentContext = getAgentContext(options?.agentId);
@@ -1241,10 +1282,11 @@ export async function generateOpenCodeConfig(options?: {
     !deferredToolDiscoveryEnabled || enabledMcpServerIds.has('build-runtime-tools')
   );
   const systemPromptAppend = [
-    formalToolsetSummary,
-    deferredToolDiscoverySummary,
-    options?.systemPromptAppend,
     buildRuntimeToolsPromptEnabled ? BUILD_RUNTIME_TOOLS_PROMPT : undefined,
+    formalToolsetSummary,
+    options?.buildMode && deferredToolDiscoverySummary && options.systemPromptAppend?.includes(deferredToolDiscoverySummary)
+      ? undefined : deferredToolDiscoverySummary,
+    options?.systemPromptAppend,
   ].filter((part): part is string => Boolean(part && part.trim())).join('\n\n');
   const includeBrowserSkill = options?.includeBrowserSkill !== false && (
     !deferredToolDiscoveryEnabled || hasEnabledToolset(toolDiscoveryRuntime, 'research', 'desktop_full')
@@ -1257,7 +1299,7 @@ export async function generateOpenCodeConfig(options?: {
   const workspaceRoot = agentContext.workspaceRoot || '';
   const agentId = normalizeAgentIdForStore(options?.agentId ?? 'main');
   const configDir = path.join(app.getPath('userData'), 'opencode', 'agents', agentId);
-  const configPath = path.join(configDir, 'opencode.json');
+  const configPath = path.join(configDir, options?.buildMode ? 'opencode-build.json' : 'opencode.json');
 
   // Ensure directory exists
   if (!fs.existsSync(configDir)) {
@@ -1275,6 +1317,7 @@ export async function generateOpenCodeConfig(options?: {
     : buildOpenCodeSystemPrompt({
         skillsPath,
         customMcpRegistryPath,
+        buildMode: options?.buildMode,
         systemPromptAppend,
         includeBrowserSkill,
         permissionSettings: effectivePermissionSettings,
@@ -1611,7 +1654,12 @@ export async function generateOpenCodeConfig(options?: {
     : undefined;
   const agentTools = mergeAgentTools(ollamaAgentTools, deferredAgentTools);
 
+  const pluginPath = path.join(configDir, 'request-guards.ts');
+  fs.writeFileSync(pluginPath, requestGuards);
+  const buildSteps = { fast: 12, balanced: 24, deep: 48 };
   const config: OpenCodeConfig = {
+    plugin: [pathToFileURL(pluginPath).href],
+    ...(options?.buildMode ? { tool_output: { max_lines: 160, max_bytes: 8192 } } : {}),
     $schema: 'https://opencode.ai/config.json',
     default_agent: ACCOMPLISH_AGENT_NAME,
     // Keep OpenCode permissive by default so tasks do not deadlock on CLI-only approval UX,
@@ -1623,6 +1671,7 @@ export async function generateOpenCodeConfig(options?: {
         description: useCompactLocalOllamaPrompt ? 'Local Ollama chat assistant' : 'Browser automation assistant using dev-browser',
         prompt: systemPrompt,
         mode: 'primary',
+        ...(options?.buildMode ? { steps: buildSteps[options.speedMode ?? 'fast'] } : {}),
         ...(agentTools ? { tools: agentTools } : {}),
         ...(agentPermissionOverride ? { permission: agentPermissionOverride } : {}),
       },
@@ -1667,25 +1716,26 @@ export async function generateOpenCodeConfig(options?: {
   return configPath;
 }
 
-function stripDevBrowserSkillBlock(prompt: string): string {
-  return prompt.replace(/\n?<skill name="dev-browser">[\s\S]*?<\/skill>\n?/m, '\n');
-}
-
 export function buildOpenCodeSystemPrompt(params: {
   skillsPath: string;
   customMcpRegistryPath: string;
+  buildMode?: boolean;
   systemPromptAppend?: string;
   includeBrowserSkill?: boolean;
   permissionSettings?: PermissionPolicySettings;
 }): string {
   const permissionSettings = params.permissionSettings ?? getPermissionPolicySettings();
-  let systemPrompt = ACCOMPLISH_SYSTEM_PROMPT_TEMPLATE
+  const browser = params.includeBrowserSkill !== false
+    ? (params.buildMode ? BUILD_BROWSER_MANUAL : CHAT_BROWSER_MANUAL) + '\n\n' + BROWSER_SAFETY
+    : '';
+  // Keep the common Build prefix stable when a follow-up needs browser tools.
+  const template = params.buildMode
+    ? [IDENTITY_PROMPT, BUILD_ENVIRONMENT, SAFETY_AND_BEHAVIOR, browser].filter(Boolean).join('\n\n')
+    : [IDENTITY_PROMPT, CHAT_ENVIRONMENT, browser, (browser ? '' : '\n') + SAFETY_AND_BEHAVIOR].filter(Boolean).join('\n\n');
+  let systemPrompt = template
     .replace(/\{\{SKILLS_PATH\}\}/g, params.skillsPath)
     .replace(/\{\{CUSTOM_MCP_REGISTRY_PATH\}\}/g, params.customMcpRegistryPath)
-    .replace(/\{\{FILESYSTEM_PERMISSION_RULES\}\}/g, buildFilesystemPermissionRules(permissionSettings));
-  if (params.includeBrowserSkill === false) {
-    systemPrompt = stripDevBrowserSkillBlock(systemPrompt);
-  }
+    .replace(/\{\{FILESYSTEM_PERMISSION_RULES\}\}/g, buildFilesystemPermissionRules(permissionSettings, params.buildMode));
   if (params.systemPromptAppend && params.systemPromptAppend.trim()) {
     systemPrompt = `${systemPrompt}\n\n${params.systemPromptAppend.trim()}\n`;
   }

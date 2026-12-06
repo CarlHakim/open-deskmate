@@ -199,10 +199,10 @@ export function startBuildRuntimeToolsApiServer(): http.Server {
           sendJson(res, 200, await runBuildUiInteractionTestFromTool(agentId, workspaceRelativePath, normalizeActions(data.actions)));
           return;
         case 'run_quality_checks':
-          sendJson(res, 200, await runBuildQualityChecksFromTool(agentId, workspaceRelativePath, normalizeCheckKinds(data.kinds)));
+          sendJson(res, 200, await runBuildQualityChecksFromTool(agentId, workspaceRelativePath, normalizeCheckKinds(data.kinds), data.detailed === true));
           return;
         case 'get_git_summary':
-          sendJson(res, 200, await getBuildGitSummaryFromTool(agentId, workspaceRelativePath));
+          sendJson(res, 200, await getBuildGitSummaryFromTool(agentId, workspaceRelativePath, data.detailed === true));
           return;
         default:
           sendJson(res, 404, { ok: false, error: `Unknown Build runtime tool: ${toolName}` });

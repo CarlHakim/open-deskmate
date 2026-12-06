@@ -27,7 +27,7 @@ export function UsageDetailsDialog(props: {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[92vw] max-w-xl max-h-[80vh] overflow-hidden flex flex-col">
         <DialogHeader className="shrink-0">
-          <DialogTitle>Usage estimate</DialogTitle>
+          <DialogTitle>Usage estimate across all tasks</DialogTitle>
         </DialogHeader>
 
         <div className="mt-3 flex-1 min-h-0 overflow-y-auto pr-1 space-y-4">
@@ -35,14 +35,20 @@ export function UsageDetailsDialog(props: {
             <div className="text-sm text-muted-foreground">No data yet.</div>
           ) : (
             <>
+              <p className="text-sm text-muted-foreground">
+                These totals include recorded Chat and Build activity for the selected period.
+                Each model call can count earlier messages and tool results again. Cached input
+                is included in the total and may have a different price. Output can include reasoning.
+                Estimates and missing provider reports can affect these numbers.
+              </p>
               <div className="rounded-lg border border-border bg-card p-4">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
-                    <div className="text-xs text-muted-foreground">Input hit</div>
+                    <div className="text-xs text-muted-foreground">Cached input</div>
                     <div className="text-sm font-medium">{formatInt(summary.inputHitTokens ?? 0)}</div>
                   </div>
                   <div>
-                    <div className="text-xs text-muted-foreground">Input miss</div>
+                    <div className="text-xs text-muted-foreground">Uncached input</div>
                     <div className="text-sm font-medium">{formatInt(summary.inputMissTokens ?? summary.inputTokens)}</div>
                   </div>
                   <div>
@@ -50,7 +56,7 @@ export function UsageDetailsDialog(props: {
                     <div className="text-sm font-medium">{formatInt(summary.outputTokens)}</div>
                   </div>
                   <div>
-                    <div className="text-xs text-muted-foreground">Total</div>
+                    <div className="text-xs text-muted-foreground">Total tokens</div>
                     <div className="text-sm font-medium">{formatInt(summary.totalTokens)}</div>
                   </div>
                 </div>
@@ -94,7 +100,7 @@ export function UsageDetailsDialog(props: {
                           <div className="min-w-0">
                             <div className="text-sm font-medium">{r.provider}</div>
                             <div className="text-xs text-muted-foreground">
-                              {formatInt(r.inputHitTokens ?? 0)} hit input • {formatInt(r.inputMissTokens ?? r.inputTokens)} miss input • {formatInt(r.outputTokens)} output
+                              {formatInt(r.inputHitTokens ?? 0)} cached input • {formatInt(r.inputMissTokens ?? r.inputTokens)} uncached input • {formatInt(r.outputTokens)} output
                               {r.unpricedEvents > 0 ? ` • ${r.unpricedEvents} unpriced` : ''}
                             </div>
                           </div>
@@ -113,7 +119,7 @@ export function UsageDetailsDialog(props: {
               </div>
 
               <div className="text-xs text-muted-foreground">
-                Token usage is logged when a request completes. When providers don&apos;t report usage, estimates may be used.
+                Turn counts · {formatInt(summary.totalEvents)} recorded · {formatInt(summary.estimatedEvents)} estimated
               </div>
             </>
           )}

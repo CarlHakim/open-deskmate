@@ -504,6 +504,33 @@ describe('OpenCode Adapter Module', () => {
         expect(completeEvents.length).toBe(0);
       });
 
+      it('reports each step once, including usage recovered with the final response', async () => {
+        const { spawnSync } = await import('child_process');
+        const adapter = new OpenCodeAdapter();
+        const inputs: number[] = [];
+        adapter.on('message', (message) => {
+          if (message.type === 'step_finish') inputs.push(message.part.tokens?.input ?? 0);
+        });
+        await adapter.startTask({ prompt: 'Test' });
+        const step = {
+          type: 'step_finish',
+          sessionID: 'session-123',
+          part: { type: 'step-finish', id: 'step-1', reason: 'tool_use', tokens: { input: 30 } },
+        };
+        emitCliData(JSON.stringify(step) + '\n');
+        emitCliData(JSON.stringify(step) + '\n');
+        const stdout = JSON.stringify({ messages: [{
+          info: { id: 'msg-2', role: 'assistant', time: { created: Date.now() } },
+          parts: [
+            { type: 'text', id: 'text-2', text: 'Done.' },
+            { type: 'step-finish', id: 'step-2', reason: 'stop', tokens: { input: 40 } },
+          ],
+        }] });
+        vi.mocked(spawnSync).mockReturnValueOnce({ stdout } as ReturnType<typeof spawnSync>);
+        emitCliExit(0);
+        expect(inputs).toEqual([30, 40]);
+      });
+
       it('should emit complete with error status on error message', async () => {
         // Arrange
         const adapter = new OpenCodeAdapter();
@@ -704,11 +731,16 @@ describe('OpenCode Adapter Module', () => {
         adapter.on('progress', progress);
         const config = {
           taskId: 'existing-build-task', prompt: 'Explain this project', sessionId: 'legacy-session',
-          systemPromptAppend: 'Recent conversation:\nuser: Preserve the calculator features.',
+          resumeSystemPromptAppend: 'Agent instructions',
+          systemPromptAppend: 'Agent instructions\n\nRecent conversation:\nuser: Preserve the calculator features.',
           workingDirectory: '/calculator', agentId: 'builder', buildMode: true,
           buildWorkspaceRelativePath: 'calculator', attachedFiles: ['/reference.txt'],
         };
+        const { generateOpenCodeConfig } = await import('@main/opencode/config-generator');
         await adapter.startTask(config);
+        expect(generateOpenCodeConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+          systemPromptAppend: config.resumeSystemPromptAppend,
+        }));
         const start = vi.spyOn(adapter, 'startTask');
         mockPtySpawn.mockImplementationOnce(() => {
           mockPtyInstance = new MockPty();
@@ -717,6 +749,9 @@ describe('OpenCode Adapter Module', () => {
         emitCliExit(0);
         await vi.waitFor(() => expect(mockPtySpawn).toHaveBeenCalledTimes(2));
         expect(start).toHaveBeenCalledExactlyOnceWith({ ...config, sessionId: undefined });
+        expect(generateOpenCodeConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+          systemPromptAppend: config.systemPromptAppend,
+        }));
         expect(progress).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('saved conversation context') }));
         expect(complete).not.toHaveBeenCalled();
         if (!emptyRecovery) {

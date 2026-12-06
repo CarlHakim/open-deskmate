@@ -130,42 +130,42 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'get_runtime_status',
       description:
-        'Inspect the current Build runtime status, workspace, preview URL, health, and recommended next action. Start here before smoke testing.',
+        'Check workspace, preview URL, runtime health and next action before smoke testing.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
       name: 'start_runtime',
       description:
-        'Start the selected Build preset runtime for the active workspace. Use this before browser/screenshot testing when runtime is stopped. Pass forceRestart=true only when a clean restart is needed.',
+        'Start the workspace preset if stopped before browser or screenshot tests.',
       inputSchema: {
         type: 'object',
         properties: {
-          forceRestart: { type: 'boolean', description: 'Restart even if a runtime process already exists.' },
+          forceRestart: { type: 'boolean', description: 'Only for a clean restart.' },
         },
       },
     },
     {
       name: 'restart_runtime',
       description:
-        'Restart the current Build runtime after a code fix or when the preview appears stale.',
+        'Restart after fixes or a stale preview.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
       name: 'get_runtime_logs',
       description:
-        'Read recent Build runtime logs. Use after start/restart and when preview or UI tests fail.',
+        'Read runtime logs after startup or preview errors.',
       inputSchema: {
         type: 'object',
         properties: {
-          cursor: { type: 'number', description: 'Optional log cursor from a previous call.' },
-          limit: { type: 'number', description: 'Maximum log rows to return, capped by the app.' },
+          cursor: { type: 'number', description: 'Previous nextCursor.' },
+          limit: { type: 'number', description: 'Max rows.' },
         },
       },
     },
     {
       name: 'get_terminal_snapshot',
       description:
-        'Read the active Build terminal sessions and recent terminal output. Use this for commands or errors visible in the Terminal panel.',
+        'Read terminal sessions and recent active terminal output.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -176,31 +176,31 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'capture_preview_screenshot',
       description:
-        'Capture the currently visible runtime preview as a PNG file. Returns the saved file path and image dimensions.',
+        'Capture the visible preview. Returns PNG path and dimensions.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
       name: 'capture_full_page_preview',
       description:
-        'Capture the full local runtime preview page, including below-the-fold content when possible. Returns the saved PNG path, dimensions, and clipping status.',
+        'Capture the full preview. Returns PNG path, dimensions and clipping status.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
       name: 'get_page_snapshot',
       description:
-        'Inspect the local runtime preview page structure. Returns title, URL, visible interactive controls, labels, selectors, and console errors.',
+        'Inspect preview title, URL, visible controls, labels, selectors and console errors.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
       name: 'run_ui_interaction_test',
       description:
-        'Run safe UI smoke-test actions against the runtime preview: click controls, type into fields, press keyboard shortcuts, wait, and check visible text. Captures before/after screenshots, matched element evidence, ambiguity candidates, and console errors. Prefer role+exact label or selectors from get_page_snapshot for short labels such as + or 0.',
+        'Smoke test the preview. Returns screenshots before and after, matches, ambiguous candidates and console errors.',
       inputSchema: {
         type: 'object',
         properties: {
           actions: {
             type: 'array',
-            description: 'Ordered actions. Use get_page_snapshot first to choose selectors, roles, labels, or visible text. For short labels, pass exact=true and role when possible. If a result says ambiguous, retry with selector or nth.',
+            description: 'Use get_page_snapshot first. Match short labels by role and exact text. Resolve ambiguity with selector or nth.',
             items: {
               type: 'object',
               properties: {
@@ -208,11 +208,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
                 selector: { type: 'string' },
                 text: { type: 'string' },
                 label: { type: 'string' },
-                role: { type: 'string', description: 'Expected role such as button, link, textbox, checkbox, tab, or switch.' },
-                exact: { type: 'boolean', description: 'Require exact label/text matching. Short labels default to exact unless exact=false is explicitly passed.' },
-                nth: { type: 'number', description: 'Zero-based index into matched candidates when an intentionally repeated control must be selected.' },
+                role: { type: 'string' },
+                exact: { type: 'boolean', description: 'Defaults to true for short labels.' },
+                nth: { type: 'number', description: 'Zero-based match index.' },
                 value: { type: 'string' },
-                key: { type: 'string', description: 'Key to press for press_key, such as p, Enter, Escape, ArrowLeft, or v.' },
+                key: { type: 'string', description: 'E.g. Enter or ArrowLeft.' },
                 modifiers: {
                   type: 'array',
                   items: { type: 'string', enum: ['Control', 'Ctrl', 'Meta', 'Command', 'Cmd', 'Shift', 'Alt'] },
@@ -229,10 +229,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'run_quality_checks',
       description:
-        'Run configured Build quality checks such as typecheck, lint, tests, build, runtime health, and preview. Use after code changes or smoke-test failures.',
+        'Run selected Build checks. Set detailed for raw output and timings.',
       inputSchema: {
         type: 'object',
         properties: {
+          detailed: { type: 'boolean' },
           kinds: {
             type: 'array',
             items: { type: 'string', enum: ['typecheck', 'lint', 'test', 'build', 'runtime-health', 'preview'] },
@@ -243,8 +244,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'get_git_summary',
       description:
-        'Inspect the active Build workspace Git state, current branch, sync status, and changed files. Use before summarizing changed files.',
-      inputSchema: { type: 'object', properties: {} },
+        'Inspect branch, local sync and files in git status --short format. Set detailed for per-file line counts and metadata.',
+      inputSchema: { type: 'object', properties: { detailed: { type: 'boolean' } } },
     },
   ],
 }));

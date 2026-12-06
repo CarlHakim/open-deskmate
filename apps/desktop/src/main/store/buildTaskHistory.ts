@@ -1,4 +1,5 @@
 import Store from 'electron-store';
+import { getTaskTokenTotals } from '../services/usage-summary';
 import { randomUUID } from 'crypto';
 import type {
   BuildTaskHistoryListInput,
@@ -70,12 +71,26 @@ function statusRank(status: BuildTaskSession['lifecycleStatus']): number {
   }
 }
 
-function toListItem(session: BuildTaskSession): BuildTaskSessionListItem {
+function toListItem(session: BuildTaskSession, totals: ReturnType<typeof getTaskTokenTotals>): BuildTaskSessionListItem {
   const runs = session.runs || [];
   const latestRun = runs[runs.length - 1];
+  const countedTaskIds = new Set<string>();
+  let cachedInputTokens = 0;
+  let includesEstimatedTokens = false;
   const tokenTotal = runs.reduce((sum, run) => {
+    // Follow-ups create new runs but may reuse a task ID. Its total already
+    // includes every recorded turn and tool step for that task.
+    const recorded = run.taskId && totals.get(run.taskId);
+    if (recorded && run.taskId) {
+      if (countedTaskIds.has(run.taskId)) return sum;
+      countedTaskIds.add(run.taskId);
+      cachedInputTokens += recorded.cached;
+      includesEstimatedTokens ||= recorded.estimated;
+      return sum + recorded.total;
+    }
     const usage = run.tokenUsage;
     if (!usage) return sum;
+    includesEstimatedTokens = true;
     if (typeof usage.totalTokens === 'number' && Number.isFinite(usage.totalTokens)) {
       return sum + Math.max(0, Math.floor(usage.totalTokens));
     }
@@ -91,6 +106,8 @@ function toListItem(session: BuildTaskSession): BuildTaskSessionListItem {
     lifecycleStatus: session.lifecycleStatus,
     pinned: session.pinned === true,
     tokenTotal: tokenTotal > 0 ? tokenTotal : undefined,
+    cachedInputTokens,
+    includesEstimatedTokens,
     workspaceRelativePath: session.execution.workspaceRelativePath,
     selectedPresetId: session.execution.selectedPresetId ?? null,
     usageProjectId: session.execution.usageProjectId ?? null,
@@ -184,10 +201,11 @@ export function listBuildTaskSessions(input: BuildTaskHistoryListInput): BuildTa
       if (byActivity !== 0) return byActivity;
       return statusRank(a.lifecycleStatus) - statusRank(b.lifecycleStatus);
     })
-    .slice(0, limit)
-    .map(toListItem);
+    .slice(0, limit);
 
-  return { sessions };
+  if (!sessions.length) return { sessions: [] };
+  const totals = getTaskTokenTotals();
+  return { sessions: sessions.map((session) => toListItem(session, totals)) };
 }
 
 export function getBuildTaskSession(sessionId: string): BuildTaskSession | null {

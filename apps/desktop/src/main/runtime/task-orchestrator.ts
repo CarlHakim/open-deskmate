@@ -29,7 +29,7 @@ import { preparePayloadForSend } from '../services/context/prepare-payload';
 import { isMiniMaxHistoricalImageSessionResetReason } from '../services/context/image-history-policy';
 import { appendSessionLogMessage } from '../services/context/session-log';
 import { clearTaskFilePermissionPolicy } from '../permission-api';
-import { detectTaskNeedsBrowser, getRuntimeSpeedMode } from '../services/task-intent';
+import { getRuntimeSpeedMode } from '../services/task-intent';
 import { runRuntimeHooks } from '../hooks/hook-runner';
 import { getAgentEngineSessionId, hasActiveAgentEngineTask, interruptAgentEngineTask } from './agent-engine';
 import {
@@ -248,6 +248,7 @@ export async function dispatchTask(
     toolsetOverrideIds: patchedConfig.toolsetOverrideIds,
     deferredToolDiscoveryOverride: patchedConfig.deferredToolDiscoveryOverride,
     requireApiKey: true,
+    requiresBrowser: patchedConfig.requiresBrowser,
     buildMode: patchedConfig.buildMode === true,
   });
   trackTaskSkillRun(taskId, {
@@ -264,11 +265,7 @@ export async function dispatchTask(
     systemPromptAppend: prepared.systemPromptAppend,
     toolsetOverrideIds: patchedConfig.toolsetOverrideIds,
     deferredToolDiscoveryOverride: patchedConfig.deferredToolDiscoveryOverride,
-    requiresBrowser: detectTaskNeedsBrowser({
-      prompt: effectivePrompt,
-      systemPromptAppend: prepared.systemPromptAppend,
-      requiresBrowser: patchedConfig.requiresBrowser,
-    }),
+    requiresBrowser: prepared.requiresBrowser,
     speedMode: getRuntimeSpeedMode(patchedConfig),
   };
 

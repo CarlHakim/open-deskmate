@@ -20,7 +20,12 @@ export function detectTaskNeedsBrowser(config: Pick<TaskConfig, 'prompt' | 'syst
   // Always inspect the user prompt. The system prompt is inspected only for
   // explicit selected-skill hints, not generic browser words, so the built-in
   // browser manual does not force every task to start dev-browser.
-  const text = `${config.prompt ?? ''}`.trim();
+  const prompt = (config.prompt ?? '').trim();
+  // Build appends workspace and preset names to every goal. A folder called
+  // "website" or "playwright" should not load the browser manual on every turn.
+  const workspaceOffset = prompt.startsWith('Build Mode goal:') ? prompt.lastIndexOf('\n\nWorkspace:') : -1;
+  const text = workspaceOffset >= 0 ? prompt.slice(0, workspaceOffset) : prompt;
+  if (workspaceOffset >= 0 && /https?:\/\/|\b(localhost|preview)\b/i.test(text)) return true;
   const append = `${config.systemPromptAppend ?? ''}`.trim();
   if (!text && !append) return false;
   return BROWSER_KEYWORDS.test(text) || IMAGE_SEARCH_KEYWORDS.test(text) || BROWSER_SKILL_HINT.test(append);

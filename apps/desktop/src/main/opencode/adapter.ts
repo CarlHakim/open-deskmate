@@ -23,6 +23,7 @@ import type {
   TaskMessage,
   TaskResult,
   OpenCodeMessage,
+  OpenCodeStepFinishMessage,
   PermissionRequest,
 } from '@accomplish/shared';
 
@@ -207,6 +208,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   private hasCompleted: boolean = false;
   private pendingComplete: TaskResult | null = null;
   private lastStepFinishReason: string | null = null;
+  private readonly reportedSteps = new Set<string>();
   private sawAssistantText: boolean = false;
   private sawAssistantTextAfterLastToolFinish: boolean = false;
   private completeTimer: NodeJS.Timeout | null = null;
@@ -259,6 +261,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     this.streamParser.reset();
     this.hasCompleted = false;
     this.lastStepFinishReason = null;
+    this.reportedSteps.clear();
     this.sawAssistantTextAfterLastToolFinish = false;
     this.sawAssistantText = false;
     this.wasInterrupted = false;
@@ -283,14 +286,18 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
 
     // Generate OpenCode config file with MCP settings and agent
     console.log('[OpenCode CLI] Generating OpenCode config with MCP settings and agent...');
+    const speedMode = getRuntimeSpeedMode(config);
     const configPath = await generateOpenCodeConfig({
       agentId: config.agentId,
       taskId,
-      systemPromptAppend: config.systemPromptAppend,
+      systemPromptAppend: config.sessionId
+        ? config.resumeSystemPromptAppend ?? config.systemPromptAppend
+        : config.systemPromptAppend,
       toolsetOverrideIds: config.toolsetOverrideIds,
       deferredToolDiscoveryOverride: config.deferredToolDiscoveryOverride,
       includeBrowserSkill: config.requiresBrowser === true,
       buildMode: config.buildMode === true,
+      speedMode,
       buildWorkspaceRelativePath: config.buildWorkspaceRelativePath,
     });
     this.currentConfigPath = configPath;
@@ -306,6 +313,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
 
     // Build environment with API keys
     const env = await this.buildEnvironment(config);
+    env.OPENDESKMATE_BUILD_REQUEST = config.buildMode ? '1' : '0';
+    env.OPENDESKMATE_BUILD_TOKEN_BUDGET = String({ fast: 250_000, balanced: 500_000, deep: 1_000_000 }[speedMode]);
 
     const allArgs = [...baseArgs, ...cliArgs];
     const cmdMsg = `Command: ${command}`;
@@ -1197,7 +1206,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       case 'step_finish':
         // Forward step_finish so the app can reconcile provider-reported usage (tokens) even
         // though it isn't shown as a chat message.
-        this.emit('message', message);
+        if (!this.forwardStepFinish(message)) break;
         this.lastStepFinishReason = message.part.reason;
         // Only complete if reason is 'stop' or 'end_turn' (final completion)
         // 'tool_use'/'tool-calls' means there are more steps coming
@@ -1257,6 +1266,14 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     this.emit('permission-request', permissionRequest);
   }
 
+  private forwardStepFinish(message: OpenCodeStepFinishMessage): boolean {
+    const id = message.part.id;
+    if (id && this.reportedSteps.has(id)) return false;
+    if (id) this.reportedSteps.add(id);
+    this.emit('message', message);
+    return true;
+  }
+
   private recoverFinalAssistantMessageFromExport(): boolean {
     const sessionId = this.currentSessionId || this.requestedSessionId;
     if (!sessionId) {
@@ -1304,6 +1321,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
             type?: string;
             text?: string;
             reason?: string;
+            tokens?: OpenCodeStepFinishMessage['part']['tokens'];
+            cost?: number;
           }>;
         }>;
       };
@@ -1354,6 +1373,23 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
           textLength: textPart.text.length,
         });
         this.handleMessage(synthetic);
+        // The CLI can exit before forwarding its final step. Reuse this export
+        // without scheduling another completion or counting an earlier turn.
+        if (finish.id && finish.tokens && createdAt && this.currentTaskStartedAtMs && createdAt >= this.currentTaskStartedAtMs) {
+          this.forwardStepFinish({
+            type: 'step_finish',
+            sessionID: sessionId,
+            part: {
+              type: 'step-finish',
+              id: finish.id,
+              messageID: messageId,
+              sessionID: sessionId,
+              reason: finish.reason,
+              tokens: finish.tokens,
+              cost: finish.cost,
+            },
+          });
+        }
         this.lastStepFinishReason = finish.reason;
         return true;
       }

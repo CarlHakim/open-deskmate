@@ -988,10 +988,22 @@ function ensureUniquePath(filePath: string): string {
   }
 }
 
-export function buildMemoryPrompt(agentId?: string): string {
-  let state: ReturnType<typeof getMemoryState>;
+function buildWorkspaceFromPrompt(prompt: string): string | undefined {
+  // Match the workspace field appended by Build, not a mention of another
+  // project's path in the user's goal or the conversation notes.
+  if (!prompt.startsWith('Build Mode goal:')) return undefined;
+  const marker = '\n\nWorkspace: ';
+  const start = prompt.lastIndexOf(marker);
+  return start < 0 ? undefined : prompt.slice(start + marker.length).split('\n', 1)[0].trim();
+}
+
+export function buildMemoryPrompt(agentId?: string, build?: { prompt: string; taskId?: string }): string {
+  // Avoid getMemoryState here: its UI index reads every historical file,
+  // even though prompts need only a few recent entries.
+  let paths: ReturnType<typeof resolvePaths>;
   try {
-    state = getMemoryState(agentId);
+    paths = resolvePaths(agentId);
+    ensureDir(paths.memoryDir);
   } catch {
     return '';
   }
@@ -1005,12 +1017,12 @@ export function buildMemoryPrompt(agentId?: string): string {
     recentDateSet.add(formatUtcDate(addDays(now, -i)));
   }
   const recentDates = Array.from(recentDateSet);
-  const userMemory = truncate(state.user.content.trim(), 4000);
-  const longTerm = truncate(state.longTerm.content.trim(), 4000);
-  const todayContent = truncate(readTextIfExists(state.daily.path).trim(), 2500);
-  const yesterdayPath = path.join(path.dirname(state.daily.path), `${yesterday}.md`);
+  const userMemory = truncate(readTextIfExists(paths.userPath).trim(), 4000);
+  const longTerm = truncate(readTextIfExists(paths.longTermPath).trim(), 4000);
+  const todayContent = truncate(readTextIfExists(path.join(paths.memoryDir, `${today}.md`)).trim(), 2500);
+  const yesterdayPath = path.join(paths.memoryDir, `${yesterday}.md`);
   const yesterdayContent = truncate(readTextIfExists(yesterdayPath).trim(), 2500);
-  const recentSnapshots = listRecentSnapshotFiles(path.dirname(state.daily.path), recentDates, 20);
+  const recentSnapshots = listRecentSnapshotFiles(paths.memoryDir, recentDates, 20);
 
   const blocks: string[] = [];
   if (userMemory) {
@@ -1025,14 +1037,29 @@ export function buildMemoryPrompt(agentId?: string): string {
   if (yesterdayContent) {
     blocks.push(`memory/${yesterday}.md\n${yesterdayContent}`);
   }
-  if (recentSnapshots.length > 0) {
-    for (const fileName of recentSnapshots) {
-      const filePath = path.join(path.dirname(state.daily.path), fileName);
-      const content = truncate(readTextIfExists(filePath).trim(), 1500);
-      if (!content) continue;
-      blocks.push(`memory/${fileName}\n${content}`);
+  const workspace = build && buildWorkspaceFromPrompt(build.prompt);
+  let latestProject: { stamp: string; block: string; explicit: boolean } | undefined;
+  for (const fileName of recentSnapshots) {
+    const content = readTextIfExists(path.join(paths.memoryDir, fileName)).trim();
+    if (!content) continue;
+    const block = `memory/${fileName}\n${truncate(content, 1500)}`;
+    const stamp = build && content.match(/^# Session: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC/)?.[1];
+    const taskId = stamp && parseSnapshotMetadata(content).taskId;
+    // Keep Chat, curated notes, and explicitly named snapshots intact.
+    if (!build || !stamp || !taskId) {
+      blocks.push(block);
+      continue;
+    }
+    const explicit = build.prompt.includes(fileName);
+    if (explicit) blocks.push(block);
+    if (!workspace || taskId === build.taskId || (latestProject && latestProject.stamp >= stamp)) continue;
+    const prompt = content.replace(/\r\n/g, '\n').split('\n## Conversation Notes\n', 1)[0]
+      .split('\n## Prompt\n')[1]?.trim();
+    if (prompt && buildWorkspaceFromPrompt(prompt) === workspace) {
+      latestProject = { stamp, block, explicit };
     }
   }
+  if (latestProject && !latestProject.explicit) blocks.push(latestProject.block);
 
   if (blocks.length === 0) return '';
   return [
@@ -1069,7 +1096,9 @@ export async function saveSessionMemorySnapshot(
   const now = new Date();
   const dateStr = formatUtcDate(now);
   const timeStr = formatUtcTime(now);
-  let slug = pickSessionSlug(task);
+  // Build already has a local title. Avoid sending a transcript just to
+  // name a snapshot, or leaking prompt text into the filename.
+  let slug = task.buildMode ? `build-${slugify(task.id) || 'session'}` : pickSessionSlug(task);
 
   let sessionContent =
     (task.sessionFilePath && getRecentSessionContentFromFile(task.sessionFilePath)) || null;
@@ -1080,7 +1109,7 @@ export async function saveSessionMemorySnapshot(
   const safePrompt = sanitizeMemorySourceText(task.prompt || '', 4000);
 
   try {
-    if (sessionContent) {
+    if (sessionContent && !task.buildMode) {
       const summary = await generateTaskSummary(sessionContent, agentId);
       const candidate = slugify(summary);
       if (candidate) {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { AgentCharacterButton } from '../agents/AgentCharacterCard';
-import { CheckCircle2, Circle, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { Activity, CheckCircle2, Circle, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import type { TaskActivityEvent, TaskMessage, TaskStatus } from '@accomplish/shared';
 import { AgentAvatarIcon } from '../layout/AgentAvatarPicker';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../ui/dialog';
@@ -38,10 +38,12 @@ export function AnswerHighlight({ messageId, children }: { messageId: string; ch
   return <div className={highlighted && enabled ? 'task-result-highlight rounded-xl' : undefined}>{children}</div>;
 }
 
-export function TaskJourney({ taskId, status, messages, activity = EMPTY_ACTIVITY, agent, onOpenMessage }: {
+export function TaskJourney({ taskId, status, messages, activity = EMPTY_ACTIVITY, agent, onOpenMessage, compact, liveActivity }: {
   taskId: string; status?: TaskStatus; messages: TaskMessage[]; activity?: TaskActivityEvent[];
   agent?: { name?: string; avatar?: string; avatarColor?: string; avatarImageDataUrl?: string };
   onOpenMessage?: (id: string) => void;
+  compact?: boolean;
+  liveActivity?: { label: string; details: ReactNode };
 }) {
   const journey = useMemo(() => buildTaskJourney(messages, activity, status), [messages, activity, status]);
   const [selected, setSelected] = useState<JourneyStage | null>(null);
@@ -75,14 +77,16 @@ export function TaskJourney({ taskId, status, messages, activity = EMPTY_ACTIVIT
   }, [taskId, status, journey.needsGuidance, answerId]);
 
   const stages = journey.entries.some(entry => entry.stage === 'Working') ? [...journeyStages, 'Working' as const] : journeyStages;
-  return <section aria-label="Task journey" className="shrink-0 rounded-lg border border-border/60 bg-card/80 px-2 py-1.5 text-xs">
+  const needsAttention = journey.label === 'Needs attention' || journey.needsGuidance || status === 'waiting_permission';
+  const activityLabel = needsAttention ? journey.label : liveActivity?.label || journey.label;
+  const journeyPanel = <section aria-label="Task journey" className="shrink-0 rounded-lg border border-border/60 bg-card/80 px-2 py-1.5 text-xs">
     <div className="flex items-center gap-2">
       <span className={moment && celebrations && mode !== 'calm' ? 'task-completion-avatar' : ''}>
         <AgentCharacterButton aria-label={`Open agent card for ${agent?.name || 'Agent'}`}>
           <AgentAvatarIcon avatar={agent?.avatar} color={agent?.avatarColor} imageDataUrl={agent?.avatarImageDataUrl} className="h-6 w-6" />
         </AgentCharacterButton>
       </span>
-      <span role="status" className={journey.label === 'Needs attention' || journey.needsGuidance || status === 'waiting_permission' ? 'font-medium text-amber-600 dark:text-amber-400' : 'font-medium'}>{journey.label}</span>
+      <span role={compact ? undefined : 'status'} className={needsAttention ? 'font-medium text-amber-600 dark:text-amber-400' : 'font-medium'}>{journey.label}</span>
       {moment && mode === 'playful' && celebrations && <Sparkles aria-hidden="true" className="task-completion-sparkle h-4 w-4 text-primary" />}
       <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
         <PopoverTrigger asChild><button type="button" className="ml-auto rounded p-1 hover:bg-accent" aria-label="Interaction appearance" title="Calm, Balanced or Playful"><SlidersHorizontal className="h-3.5 w-3.5" /></button></PopoverTrigger>
@@ -101,6 +105,24 @@ export function TaskJourney({ taskId, status, messages, activity = EMPTY_ACTIVIT
         </button>;
       })}
     </nav>
+  </section>;
+
+  return <>
+    {compact ? <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" title={activityLabel}
+          aria-label={`Task activity, ${activityLabel}`}
+          className="inline-flex h-7 max-w-[9rem] min-w-0 items-center gap-1.5 rounded-md border border-border/70 px-1.5 text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <Activity aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${needsAttention ? 'text-amber-600 dark:text-amber-400' : isActive(status) || moment ? 'text-primary' : 'text-muted-foreground'}`} />
+          <span role="status" className="truncate">{activityLabel}</span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" aria-label="Task activity" className="max-h-[var(--radix-popover-content-available-height)] w-[min(26rem,calc(100vw-2rem))] space-y-2 overflow-y-auto p-2"
+        onInteractOutside={event => { if (selected || settingsOpen) event.preventDefault(); }}>
+        {journeyPanel}
+        {liveActivity?.details}
+      </PopoverContent>
+    </Popover> : journeyPanel}
     <Dialog open={selected !== null} onOpenChange={open => { if (!open) setSelected(null); }}>
       <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-lg"
         onPointerDown={event => { if (event.target === event.currentTarget) setSelected(null); }}
@@ -114,6 +136,6 @@ export function TaskJourney({ taskId, status, messages, activity = EMPTY_ACTIVIT
         </article>)}
       </DialogContent>
     </Dialog>
-  </section>;
+  </>;
 }
 const EMPTY_ACTIVITY: TaskActivityEvent[] = [];

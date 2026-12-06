@@ -87,6 +87,8 @@ export interface BuildTaskSessionListItem {
   lifecycleStatus: BuildSessionLifecycleStatus;
   pinned?: boolean;
   tokenTotal?: number;
+  cachedInputTokens?: number;
+  includesEstimatedTokens?: boolean;
   workspaceRelativePath?: string;
   selectedPresetId?: string | null;
   usageProjectId?: string | null;
