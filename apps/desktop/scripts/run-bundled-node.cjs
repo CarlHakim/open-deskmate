@@ -11,7 +11,7 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-const NODE_VERSION = '22.23.2';
+const NODE_VERSION = '22.23.5';
 
 function resolveBundledNodeBin() {
   const platform = process.platform;
