@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { TaskMessage } from '@accomplish/shared';
 import { AnswerActions, AnswerActionsProvider, makeAnswerFollowUp, makeReusableApproach } from '@/components/chat/AnswerActions';
 import { useAnswerFeedbackStore } from '@/stores/answerFeedbackStore';
 import { useSavedPromptsStore } from '@/stores/savedPromptsStore';
 
-const api = vi.hoisted(() => ({ upsertSavedPrompt: vi.fn() }));
+const api = vi.hoisted(() => ({ upsertSavedPrompt: vi.fn(), listUsageProjects: vi.fn(async () => []) }));
 vi.mock('@/lib/accomplish', () => ({ getAccomplish: () => api }));
 const messages: TaskMessage[] = [
   { id: 'u', type: 'user', content: 'Cost a picnic', timestamp: '2026-09-05T12:00:00Z' },
@@ -18,6 +18,10 @@ const view = (options: { taskId?: string; incognito?: boolean; canDraft?: boolea
   <AnswerActionsProvider taskId="task" messages={messages} canDraft mode="chat" onDraft={draft} {...options}>
     <AnswerActions messageId="a" content={messages[1].content} />
     <AnswerActions messageId="unowned-child" content="Child answer" />
+  </AnswerActionsProvider>;
+const buildView = (canDraft = true) =>
+  <AnswerActionsProvider taskId="task" buildSessionId="build-session" messages={messages} canDraft={canDraft} mode="build" onDraft={draft}>
+    <AnswerActions compact messageId="a" content={messages[1].content} />
   </AnswerActionsProvider>;
 
 beforeEach(() => {
@@ -57,6 +61,67 @@ it('drafts follow-ups for the selected older answer and respects busy state', ()
   rendered.rerender(view({ canDraft: false }));
   expect(screen.getByRole('button', { name: 'Explain more' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Try another direction' })).toBeDisabled();
+});
+
+it('keeps all five buttons visible in Chat Mode', () => {
+  render(view());
+  expect(within(screen.getByRole('group', { name: 'Answer actions' })).getAllByRole('button').map(button => button.textContent))
+    .toEqual(['Useful', 'Explain more', 'Try another direction', 'Save this approach', 'Save to scrapbook']);
+});
+
+it('keeps Build answer actions in a compact row with a floating keyboard-accessible menu', async () => {
+  render(buildView());
+  const row = screen.getByRole('group', { name: 'Answer actions' });
+  const trigger = within(row).getByRole('button', { name: 'More answer actions' });
+  expect(within(row).getAllByRole('button')).toHaveLength(3);
+  fireEvent.click(within(row).getByRole('button', { name: 'Useful' }));
+  expect(within(row).getByRole('button', { name: 'Useful' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(within(row).getByRole('button', { name: 'Explain more' }));
+  expect(draft).toHaveBeenLastCalledWith(expect.stringContaining('Explain this answer'));
+  expect(screen.queryByRole('menu')).toBeNull();
+
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  const menu = screen.getByRole('menu');
+  expect(row).not.toContainElement(menu);
+  expect(within(menu).getAllByRole('menuitem').map(item => item.textContent))
+    .toEqual(['Try another direction', 'Save this approach', 'Save to scrapbook']);
+  expect(within(menu).getByRole('menuitem', { name: 'Try another direction' }))
+    .toHaveAttribute('title', expect.stringContaining('to your draft'));
+  expect(within(menu).getByRole('menuitem', { name: 'Save this approach' }))
+    .toHaveAttribute('title', expect.stringContaining('prompt library'));
+  expect(within(menu).getByRole('menuitem', { name: 'Save to scrapbook' }))
+    .toHaveAttribute('title', expect.stringContaining('project scrapbook'));
+  fireEvent.keyDown(menu, { key: 'Escape' });
+  await waitFor(() => expect(trigger).toHaveFocus());
+
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Try another direction' }));
+  await waitFor(() => expect(draft).toHaveBeenLastCalledWith(expect.stringContaining('different approach')));
+  expect(screen.queryByRole('menu')).toBeNull();
+});
+
+it('keeps both save dialogs available in Build while the agent is busy', async () => {
+  render(buildView(false));
+  const trigger = screen.getByRole('button', { name: 'More answer actions' });
+  expect(screen.getByRole('button', { name: 'Explain more' })).toBeDisabled();
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  const alternative = screen.getByRole('menuitem', { name: 'Try another direction' });
+  expect(alternative).toHaveAttribute('aria-disabled', 'true');
+  expect(alternative).toHaveAttribute('title', expect.stringContaining('once the current task stops running'));
+  fireEvent.click(alternative);
+  expect(draft).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Save this approach' }));
+  const save = await screen.findByRole('dialog', { name: 'Save this approach' });
+  expect(within(save).getByLabelText('Reusable prompt')).toHaveValue(makeReusableApproach(messages[1].content, messages[0].content));
+  expect(screen.queryByRole('menu')).toBeNull();
+  fireEvent.click(within(save).getByRole('button', { name: 'Cancel' }));
+
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Save to scrapbook' }));
+  const scrapbook = await screen.findByRole('dialog', { name: 'Save to scrapbook' });
+  expect(within(scrapbook).getByLabelText('Saved content')).toHaveValue(messages[1].content);
+  await waitFor(() => expect(within(scrapbook).getByLabelText('Scrapbook project')).toBeEnabled());
 });
 
 it('finds a same-time request even when Build restores the answer first', () => {

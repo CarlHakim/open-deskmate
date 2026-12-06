@@ -1,9 +1,10 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TaskMessage } from '@accomplish/shared';
-import { BookImage, BookmarkPlus, MessageSquarePlus, Shuffle, ThumbsUp } from 'lucide-react';
+import { BookImage, BookmarkPlus, Ellipsis, MessageSquarePlus, Shuffle, ThumbsUp } from 'lucide-react';
 import { ScrapbookSaveDialog, type ScrapbookSeed } from '../usage/ScrapbookSaveDialog';
 import { useUsageProjectStore } from '../../stores/usageProjectStore';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { useAnswerFeedbackStore } from '../../stores/answerFeedbackStore';
 import { useSavedPromptsStore } from '../../stores/savedPromptsStore';
 import { DEFAULT_PROMPT_CATEGORIES } from '../../lib/prompt-categories';
@@ -115,18 +116,68 @@ export function AnswerActionsProvider({ children, taskId, messages, canDraft, in
   </Context.Provider>;
 }
 
-export function AnswerActions({ messageId, content }: { messageId: string; content: string }) {
+const compactButtonClass = 'inline-flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[11px] hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50';
+
+function MoreAnswerActions({ canDraft, onAction }: {
+  canDraft: boolean;
+  onAction: (action: Exclude<Action, 'explain'>) => void;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const selectedAction = useRef<Exclude<Action, 'explain'> | null>(null);
+  return (
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <button ref={trigger} type="button" aria-label="More answer actions" title="More answer actions"
+          className={`${compactButtonClass} w-7 shrink-0 justify-center bg-muted/50 px-0 data-[state=open]:bg-primary/15 data-[state=open]:text-primary`}>
+          <Ellipsis className="size-4" aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent collisionPadding={8} hideWhenDetached onCloseAutoFocus={event => {
+        const action = selectedAction.current;
+        selectedAction.current = null;
+        if (!action || !trigger.current?.isConnected) return;
+        // Let the menu close and restore focus before opening a save dialog.
+        event.preventDefault();
+        trigger.current.focus({ preventScroll: true });
+        onAction(action);
+      }}>
+        <DropdownMenuItem
+          disabled={!canDraft}
+          className="data-[disabled]:pointer-events-auto"
+          title={canDraft ? 'Add a request for an alternative to your draft. Send it to run the agent.' : 'You can draft an alternative once the current task stops running'}
+          onSelect={() => { selectedAction.current = 'alternative'; }}
+        >
+          <Shuffle aria-hidden="true" />Try another direction
+        </DropdownMenuItem>
+        <DropdownMenuItem title="Save this approach as a reusable prompt in your prompt library"
+          onSelect={() => { selectedAction.current = 'save'; }}>
+          <BookmarkPlus aria-hidden="true" />Save this approach
+        </DropdownMenuItem>
+        <DropdownMenuItem title="Save this answer to a project scrapbook"
+          onSelect={() => { selectedAction.current = 'scrapbook'; }}>
+          <BookImage aria-hidden="true" />Save to scrapbook
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export function AnswerActions({ messageId, content, compact = false }: { messageId: string; content: string; compact?: boolean }) {
   const context = useContext(Context);
   const key = `${context?.taskId}:${messageId}`;
   const useful = useAnswerFeedbackStore(state => Boolean((context?.incognito ? state.sessionUseful : state.useful)[key]));
   const toggle = useAnswerFeedbackStore(state => state.toggle);
   if (!context?.taskId || !context.messageIds.has(messageId) || !content.trim()) return null;
-  const buttonClass = 'inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2 py-1.5 text-[11px] hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed';
-  return <div role="group" aria-label="Answer actions" className="not-prose mt-3 flex flex-wrap gap-1.5 border-t border-border/40 pt-2 text-foreground">
+  const buttonClass = compact ? compactButtonClass : 'inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2 py-1.5 text-[11px] hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed';
+  return <div role="group" aria-label="Answer actions" className={compact
+    ? 'not-prose mt-1 flex items-center gap-0.5 whitespace-nowrap text-foreground'
+    : 'not-prose mt-3 flex flex-wrap gap-1.5 border-t border-border/40 pt-2 text-foreground'}>
     <button type="button" className={`${buttonClass} ${useful ? 'border-primary/40 bg-primary/10 text-primary' : ''}`} aria-pressed={useful} title={context.incognito ? 'Your helpful mark, kept only for this app session' : 'Mark this answer as helpful on this device; click again to remove'} onClick={() => toggle(key, context.incognito)}><ThumbsUp className="h-3 w-3" />Useful</button>
     <button type="button" className={buttonClass} disabled={!context.canDraft} title="Add an explanation request to your draft; send it to run the agent" onClick={() => context.act('explain', messageId, content)}><MessageSquarePlus className="h-3 w-3" />Explain more</button>
-    <button type="button" className={buttonClass} disabled={!context.canDraft} title="Add a request for an alternative to your draft; send it to run the agent" onClick={() => context.act('alternative', messageId, content)}><Shuffle className="h-3 w-3" />Try another direction</button>
-    <button type="button" className={buttonClass} onClick={() => context.act('save', messageId, content)}><BookmarkPlus className="h-3 w-3" />Save this approach</button>
-    <button type="button" className={buttonClass} onClick={() => context.act('scrapbook', messageId, content)}><BookImage className="h-3 w-3" />Save to scrapbook</button>
+    {compact ? <MoreAnswerActions canDraft={context.canDraft} onAction={action => context.act(action, messageId, content)} /> : <>
+      <button type="button" className={buttonClass} disabled={!context.canDraft} title="Add a request for an alternative to your draft; send it to run the agent" onClick={() => context.act('alternative', messageId, content)}><Shuffle className="h-3 w-3" />Try another direction</button>
+      <button type="button" className={buttonClass} onClick={() => context.act('save', messageId, content)}><BookmarkPlus className="h-3 w-3" />Save this approach</button>
+      <button type="button" className={buttonClass} onClick={() => context.act('scrapbook', messageId, content)}><BookImage className="h-3 w-3" />Save to scrapbook</button>
+    </>}
   </div>;
 }

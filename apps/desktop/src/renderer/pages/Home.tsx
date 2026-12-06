@@ -473,6 +473,7 @@ export default function HomePage() {
           style={chatBackgroundStyle}
         >
           <ChatBackgroundSwitcher
+            agentId={activeAgentId}
             selectedId={agentChatBackgroundId}
             onSelect={handleSelectAgentChatBackground}
             appearance={effectiveAgentAppearance}

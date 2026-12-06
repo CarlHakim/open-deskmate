@@ -1,3 +1,6 @@
+import { ActivityBubbleDisclosure } from '@/components/chat/ActivityBubbleControls';
+import { useActivityBubbleView } from '@/hooks/useActivityBubbleView';
+import { splitAssistantReasoningContent } from '@/lib/assistant-reasoning';
 import { AnswerActions, AnswerActionsProvider } from '../components/chat/AnswerActions';
 import { focusSceneBackground } from '../components/chat/FocusScene';
 import { useFocusSceneStore } from '../stores/focusSceneStore';
@@ -1295,67 +1298,6 @@ interface ParsedPlanItem {
   priority?: string;
 }
 
-interface AssistantReasoningParts {
-  reasoning: string;
-  answer: string;
-  hasReasoning: boolean;
-}
-
-function splitAssistantReasoningContent(content: string): AssistantReasoningParts {
-  const source = String(content || '');
-  const answerParts: string[] = [];
-  const reasoningParts: string[] = [];
-  const reasoningTagPattern = 'think|thinks|thinking|reasoning';
-  const openTagPattern = new RegExp(`<(${reasoningTagPattern})>`, 'gi');
-  const closeTagPattern = new RegExp(`</(?:${reasoningTagPattern})>`, 'i');
-  let cursor = 0;
-
-  while (cursor < source.length) {
-    openTagPattern.lastIndex = cursor;
-    const openMatch = openTagPattern.exec(source);
-    const orphanCloseMatch = closeTagPattern.exec(source.slice(cursor));
-    if (orphanCloseMatch && (!openMatch || cursor + orphanCloseMatch.index < openMatch.index)) {
-      const closeStart = cursor + orphanCloseMatch.index;
-      const closeEnd = closeStart + orphanCloseMatch[0].length;
-      const reasoning = source.slice(cursor, closeStart);
-      if (reasoning.trim()) reasoningParts.push(reasoning.trim());
-      cursor = closeEnd;
-      continue;
-    }
-
-    if (!openMatch) break;
-
-    const before = source.slice(cursor, openMatch.index);
-    if (before.trim()) answerParts.push(before.trim());
-
-    const reasoningStart = openTagPattern.lastIndex;
-    const closeMatch = closeTagPattern.exec(source.slice(reasoningStart));
-
-    if (!closeMatch) {
-      const fallbackReasoning = source.slice(reasoningStart);
-      if (fallbackReasoning.trim()) reasoningParts.push(fallbackReasoning.trim());
-      cursor = source.length;
-      break;
-    }
-
-    const closeStart = reasoningStart + closeMatch.index;
-    const closeEnd = closeStart + closeMatch[0].length;
-    const reasoning = source.slice(reasoningStart, closeStart);
-    if (reasoning.trim()) reasoningParts.push(reasoning.trim());
-    cursor = closeEnd;
-  }
-
-  const after = source.slice(cursor);
-  if (after.trim()) answerParts.push(after.trim());
-
-  const reasoning = reasoningParts.join('\n\n').trim();
-  return {
-    reasoning,
-    answer: answerParts.join('\n\n').trim(),
-    hasReasoning: reasoning.length > 0,
-  };
-}
-
 function getAssistantAnswerContent(content: string): string {
   const parts = splitAssistantReasoningContent(content);
   return parts.hasReasoning ? parts.answer : String(content || '');
@@ -2212,7 +2154,7 @@ export default function ExecutionPage() {
     && ['completed', 'failed', 'cancelled', 'interrupted'].includes(currentTask.status)
     && currentTask.messages.length > 0
   );
-  const visibleTaskMessages = useMemo(() => {
+  const chatMessages = useMemo(() => {
     const messages = currentTask?.messages ?? [];
     const lastMessage = messages[messages.length - 1];
     const isLastMessageBashTool = lastMessage?.type === 'tool' && lastMessage?.toolName?.toLowerCase() === 'bash';
@@ -2225,6 +2167,13 @@ export default function ExecutionPage() {
       return taskIsComplete && isLastMessageBashTool && index === messages.length - 1;
     });
   }, [currentTask?.messages, currentTask?.status]);
+  const {
+    messages: visibleTaskMessages, disclosures: activityDisclosures, hiddenMessages,
+    hiddenReasoning, visibility: activityVisibility, toggleTurn: toggleActivityTurn, findMessageIndex: findChatMessageIndex,
+  } = useActivityBubbleView({
+    mode: 'chat', agentId: taskAgentId, conversationId: currentTask?.id, messages: chatMessages,
+    working: Boolean(currentTask && !['completed', 'failed', 'cancelled', 'interrupted'].includes(currentTask.status)),
+  });
   const recentTaskActivity = useMemo(
     () => (currentTask?.activity ?? []).slice(-CHAT_NAVIGATOR_ACTIVITY_ENTRY_LIMIT),
     [currentTask?.activity]
@@ -2266,6 +2215,10 @@ export default function ExecutionPage() {
     visibleTaskMessages.forEach((message, index) => {
       messageIndexById.set(message.id, index);
     });
+    for (const [messageId, anchorId] of hiddenMessages) {
+      const index = messageIndexById.get(anchorId);
+      if (index !== undefined) messageIndexById.set(messageId, index);
+    }
 
     const findMessageIndexAtOrAfter = (timestampMs: number): number => {
       if (!Number.isFinite(timestampMs) || messageTimes.length === 0) return -1;
@@ -2424,7 +2377,7 @@ export default function ExecutionPage() {
         const bTime = new Date(b.timestamp || '').getTime();
         return (Number.isFinite(aTime) ? aTime : 0) - (Number.isFinite(bTime) ? bTime : 0);
       });
-  }, [conversationMapExtras, recentTaskActivity, visibleTaskMessages]);
+  }, [conversationMapExtras, hiddenMessages, recentTaskActivity, visibleTaskMessages]);
   useEffect(() => {
     if (promptNavigatorEntries.length === 0) {
       setActivePromptNavigatorId(null);
@@ -2481,10 +2434,11 @@ export default function ExecutionPage() {
   }, [handlePromptNavigatorJump]);
   const lastVisibleAssistantIndex = useMemo(() => {
     for (let index = visibleTaskMessages.length - 1; index >= 0; index -= 1) {
-      if (visibleTaskMessages[index]?.type === 'assistant') return index;
+      const message = visibleTaskMessages[index];
+      if (message?.type === 'assistant' && !hiddenMessages.has(message.id)) return index;
     }
     return -1;
-  }, [visibleTaskMessages]);
+  }, [visibleTaskMessages, hiddenMessages]);
   const executionSlashCommands = useMemo<SlashCommandDefinition[]>(() => {
     return createAppSlashCommands({
       navigate,
@@ -3820,12 +3774,12 @@ export default function ExecutionPage() {
   }, [openAnswerSaveDialog]);
 
   const getLatestAssistantMessageForAction = useCallback(() => {
-    for (let index = visibleTaskMessages.length - 1; index >= 0; index -= 1) {
-      const message = visibleTaskMessages[index];
+    for (let index = chatMessages.length - 1; index >= 0; index -= 1) {
+      const message = chatMessages[index];
       if (message?.type === 'assistant') return message;
     }
     return null;
-  }, [visibleTaskMessages]);
+  }, [chatMessages]);
 
   const savePendingAnswer = useCallback(async () => {
     if (!answerSavePending || !currentTask) return;
@@ -4648,7 +4602,7 @@ export default function ExecutionPage() {
       onOpenRun={run => void loadSubagentDetail(run)}
       onGuideParent={canInlinePrompt ? () => followUpBarRef.current?.focus() : undefined}
       onOpenMessage={id => {
-        const index = visibleTaskMessages.findIndex(message => message.id === id);
+        const index = findChatMessageIndex(id);
         if (index >= 0) messagesVirtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'auto' });
       }}>
     <AnswerActionsProvider taskId={currentTask.id} messages={currentTask.messages} canDraft={isComplete && canInlinePrompt && !isLoading}
@@ -4661,7 +4615,7 @@ export default function ExecutionPage() {
       <div className="shrink-0 px-3 py-2 sm:px-6">
         <TaskJourney key={currentTask.id} taskId={currentTask.id} status={currentTask.status} messages={currentTask.messages} activity={currentTask.activity} agent={taskAgent}
           onOpenMessage={id => {
-            const index = visibleTaskMessages.findIndex(message => message.id === id);
+            const index = findChatMessageIndex(id);
             if (index >= 0) messagesVirtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'auto' });
           }} />
       </div>
@@ -4836,6 +4790,7 @@ export default function ExecutionPage() {
           style={effectiveChatBackground ? effectiveChatBackgroundStyle : undefined}
         >
           <ChatBackgroundSwitcher
+            agentId={taskAgentId}
             selectedId={agentChatBackgroundId}
             onSelect={handleSelectAgentChatBackground}
             appearance={effectiveAgentAppearance}
@@ -4867,6 +4822,7 @@ export default function ExecutionPage() {
           onTouchStartCapture={handleMessageTouchStartCapture}
         >
           <ChatBackgroundSwitcher
+            agentId={taskAgentId}
             selectedId={agentChatBackgroundId}
             onSelect={handleSelectAgentChatBackground}
             appearance={effectiveAgentAppearance}
@@ -4887,6 +4843,7 @@ export default function ExecutionPage() {
             atBottomStateChange={handleMessagesAtBottomChange}
             rangeChanged={handlePromptNavigatorRangeChanged}
             itemContent={(index, message) => {
+              const disclosure = activityDisclosures.get(message.id);
               const isLastMessage = index === visibleTaskMessages.length - 1;
               const relayedSubagentMeta = getRelayedSubagentCompletionMeta(message);
               const relayedSubagentAgent = relayedSubagentMeta
@@ -4895,8 +4852,10 @@ export default function ExecutionPage() {
               return (
                 <div className={cn('px-6', index === 0 ? 'pt-6' : 'pt-2', isLastMessage ? 'pb-5' : 'pb-2')}>
                   <div className="focus-content-width mx-auto max-w-5xl">
-                    <MessageBubble
+                    {disclosure && <ActivityBubbleDisclosure disclosure={disclosure} onToggle={toggleActivityTurn} />}
+                    {!hiddenMessages.has(message.id) && <MessageBubble
                       message={message}
+                      hideReasoning={hiddenReasoning.has(message.id)}
                       onSavePrompt={handleSavePrompt}
                       onSaveAnswerAsProjectNote={handleSaveAnswerAsProjectNote}
                       onSaveAnswerAsRtf={handleSaveAnswerAsRtf}
@@ -4926,7 +4885,7 @@ export default function ExecutionPage() {
                       onSaveSourceToWorkboard={openSourceLinkSaveDialog}
                       onAttachAssetToWorkboard={handleAttachAssetToWorkboard}
                       debugMode={debugModeEnabled}
-                    />
+                    />}
                   </div>
                 </div>
               );
@@ -4976,6 +4935,7 @@ export default function ExecutionPage() {
           onTouchStartCapture={handleMessageTouchStartCapture}
         >
           <ChatBackgroundSwitcher
+            agentId={taskAgentId}
             selectedId={agentChatBackgroundId}
             onSelect={handleSelectAgentChatBackground}
             appearance={effectiveAgentAppearance}
@@ -5000,6 +4960,7 @@ export default function ExecutionPage() {
             atBottomStateChange={handleMessagesAtBottomChange}
             rangeChanged={handlePromptNavigatorRangeChanged}
             itemContent={(index, message) => {
+              const disclosure = activityDisclosures.get(message.id);
               const isLastMessage = index === visibleTaskMessages.length - 1;
               const isLastAssistantMessage =
                 message.type === 'assistant' && isLastMessage;
@@ -5017,8 +4978,10 @@ export default function ExecutionPage() {
               return (
                 <div className={cn('px-6', index === 0 ? 'pt-6' : 'pt-2', isLastMessage ? 'pb-5' : 'pb-2')}>
                   <div className="focus-content-width mx-auto max-w-5xl">
-                    <MessageBubble
+                    {disclosure && <ActivityBubbleDisclosure disclosure={disclosure} onToggle={toggleActivityTurn} />}
+                    {!hiddenMessages.has(message.id) && <MessageBubble
                       message={message}
+                      hideReasoning={hiddenReasoning.has(message.id)}
                       shouldStream={isLastAssistantMessage && currentTask.status === 'running'}
                       isLastMessage={isLastMessage}
                       isRunning={currentTask.status === 'running'}
@@ -5055,7 +5018,7 @@ export default function ExecutionPage() {
                       onSaveSourceToWorkboard={openSourceLinkSaveDialog}
                       onAttachAssetToWorkboard={handleAttachAssetToWorkboard}
                       debugMode={debugModeEnabled}
-                    />
+                    />}
                   </div>
                 </div>
               );
@@ -5065,7 +5028,7 @@ export default function ExecutionPage() {
               if (isNearBottomRef.current && !isAutoFollowSuppressed()) scheduleScrollToBottom('auto');
             }}
             context={{
-              showThinking: currentTask.status === 'running' && !permissionRequest,
+              showThinking: activityVisibility !== 'never' && currentTask.status === 'running' && !permissionRequest,
               indicator: {
                 presence: agentPresence,
                 activitySteps: agentToolActivitySteps,
@@ -6135,6 +6098,7 @@ export default function ExecutionPage() {
 }
 
 interface MessageBubbleProps {
+  hideReasoning?: boolean;
   message: TaskMessage;
   shouldStream?: boolean;
   isLastMessage?: boolean;
@@ -6208,7 +6172,7 @@ function areSavedNoteAssetsEqual(a?: SavedNoteAsset[], b?: SavedNoteAsset[]): bo
 }
 
 // Memoized MessageBubble to prevent unnecessary re-renders and markdown re-parsing
-const MessageBubble = memo(function MessageBubble({ message, shouldStream = false, isLastMessage = false, isRunning = false, showContinueButton = false, continueLabel, onContinue, isLoading = false, onSavePrompt, onSaveAnswerAsProjectNote, onSaveAnswerAsRtf, assistantAgentName = 'Agent', assistantRunId, assistantChildAgentId, assistantAgentRoleName, assistantAgentAvatar, assistantAgentAvatarColor, assistantAgentAvatarImageDataUrl, assistantAvatarFrame = 'none', assistantAccentColor, assistantAnswerStyle = 'balanced', relayedSubagentAgentName, relayedSubagentAgentRoleName, relayedSubagentAgentAvatar, relayedSubagentAgentAvatarColor, relayedSubagentAgentAvatarImageDataUrl, relayedSubagentAvatarFrame = 'none', relayedSubagentLabel, assistantReactions = [], savedNoteAssets = [], showAssistantAvatar = true, onToggleAssistantAvatar, onCreatePostcard, decisionPinned = false, onToggleDecisionPin, onSaveAssetAsProjectNote, onSaveSourceToWorkboard, onAttachAssetToWorkboard, debugMode = false }: MessageBubbleProps) {
+const MessageBubble = memo(function MessageBubble({ message, hideReasoning = false, shouldStream = false, isLastMessage = false, isRunning = false, showContinueButton = false, continueLabel, onContinue, isLoading = false, onSavePrompt, onSaveAnswerAsProjectNote, onSaveAnswerAsRtf, assistantAgentName = 'Agent', assistantRunId, assistantChildAgentId, assistantAgentRoleName, assistantAgentAvatar, assistantAgentAvatarColor, assistantAgentAvatarImageDataUrl, assistantAvatarFrame = 'none', assistantAccentColor, assistantAnswerStyle = 'balanced', relayedSubagentAgentName, relayedSubagentAgentRoleName, relayedSubagentAgentAvatar, relayedSubagentAgentAvatarColor, relayedSubagentAgentAvatarImageDataUrl, relayedSubagentAvatarFrame = 'none', relayedSubagentLabel, assistantReactions = [], savedNoteAssets = [], showAssistantAvatar = true, onToggleAssistantAvatar, onCreatePostcard, decisionPinned = false, onToggleDecisionPin, onSaveAssetAsProjectNote, onSaveSourceToWorkboard, onAttachAssetToWorkboard, debugMode = false }: MessageBubbleProps) {
   const [streamComplete, setStreamComplete] = useState(!shouldStream);
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -7275,7 +7239,7 @@ const MessageBubble = memo(function MessageBubble({ message, shouldStream = fals
     const hasAnswer = answer.trim().length > 0;
     return (
       <>
-        {parts.hasReasoning && renderAssistantReasoningBubble(parts.reasoning, !hasAnswer)}
+        {parts.hasReasoning && !hideReasoning && renderAssistantReasoningBubble(parts.reasoning, !hasAnswer)}
         {hasAnswer && renderAssistantAnswerBubble(answer, planItems)}
       </>
     );
@@ -7697,6 +7661,7 @@ const MessageBubble = memo(function MessageBubble({ message, shouldStream = fals
   && prev.message.timestamp === next.message.timestamp
   && prev.message.toolName === next.message.toolName
   && prev.message.toolInput === next.message.toolInput
+  && prev.hideReasoning === next.hideReasoning
   && prev.shouldStream === next.shouldStream
   && prev.isLastMessage === next.isLastMessage
   && prev.isRunning === next.isRunning

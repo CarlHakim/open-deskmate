@@ -1,3 +1,6 @@
+import { ActivityBubbleDisclosure, BuildActivityBubbleMenu } from '@/components/chat/ActivityBubbleControls';
+import { useActivityBubbleView } from '@/hooks/useActivityBubbleView';
+import { splitAssistantReasoningContent } from '@/lib/assistant-reasoning';
 import { preserveEquivalentSubagentRunReferences, preserveEquivalentSubagentTreeReferences } from '../lib/subagent-presentation';
 import { AnswerActions, AnswerActionsProvider } from '../components/chat/AnswerActions';
 import { focusSceneBackground } from '../components/chat/FocusScene';
@@ -3236,67 +3239,6 @@ interface ParsedPlanItem {
   priority?: string;
 }
 
-interface AssistantReasoningParts {
-  reasoning: string;
-  answer: string;
-  hasReasoning: boolean;
-}
-
-function splitAssistantReasoningContent(content: string): AssistantReasoningParts {
-  const source = String(content || '');
-  const answerParts: string[] = [];
-  const reasoningParts: string[] = [];
-  const reasoningTagPattern = 'think|thinks|thinking|reasoning';
-  const openTagPattern = new RegExp(`<(${reasoningTagPattern})>`, 'gi');
-  const closeTagPattern = new RegExp(`</(?:${reasoningTagPattern})>`, 'i');
-  let cursor = 0;
-
-  while (cursor < source.length) {
-    openTagPattern.lastIndex = cursor;
-    const openMatch = openTagPattern.exec(source);
-    const orphanCloseMatch = closeTagPattern.exec(source.slice(cursor));
-    if (orphanCloseMatch && (!openMatch || cursor + orphanCloseMatch.index < openMatch.index)) {
-      const closeStart = cursor + orphanCloseMatch.index;
-      const closeEnd = closeStart + orphanCloseMatch[0].length;
-      const reasoning = source.slice(cursor, closeStart);
-      if (reasoning.trim()) reasoningParts.push(reasoning.trim());
-      cursor = closeEnd;
-      continue;
-    }
-
-    if (!openMatch) break;
-
-    const before = source.slice(cursor, openMatch.index);
-    if (before.trim()) answerParts.push(before.trim());
-
-    const reasoningStart = openTagPattern.lastIndex;
-    const closeMatch = closeTagPattern.exec(source.slice(reasoningStart));
-
-    if (!closeMatch) {
-      const fallbackReasoning = source.slice(reasoningStart);
-      if (fallbackReasoning.trim()) reasoningParts.push(fallbackReasoning.trim());
-      cursor = source.length;
-      break;
-    }
-
-    const closeStart = reasoningStart + closeMatch.index;
-    const closeEnd = closeStart + closeMatch[0].length;
-    const reasoning = source.slice(reasoningStart, closeStart);
-    if (reasoning.trim()) reasoningParts.push(reasoning.trim());
-    cursor = closeEnd;
-  }
-
-  const after = source.slice(cursor);
-  if (after.trim()) answerParts.push(after.trim());
-
-  const reasoning = reasoningParts.join('\n\n').trim();
-  return {
-    reasoning,
-    answer: answerParts.join('\n\n').trim(),
-    hasReasoning: reasoning.length > 0,
-  };
-}
-
 function parsePlanItemsFromAssistantContent(content: string): ParsedPlanItem[] | null {
   const raw = String(content || '').trim();
   if (!raw) return null;
@@ -3362,6 +3304,7 @@ function getEditorLanguageExtensions(filePath: string | null | undefined): Exten
 
 type BuildAssistantMessageItemProps = {
   message: TaskMessage;
+  hideReasoning?: boolean;
   messageVersion: string;
   copied: boolean;
   expandedToolMessage: boolean;
@@ -3388,6 +3331,7 @@ type BuildRuntimeLogRowProps = {
 
 const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
   message,
+  hideReasoning = false,
   copied,
   expandedToolMessage,
   savingProjectNote,
@@ -3624,7 +3568,7 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
         </div>
       ) : null}
       {renderPlanOrMarkdown(content, items, attachContentRef, muted)}
-      {isAssistantMessage && !muted && <AnswerActions messageId={message.id} content={content} />}
+      {isAssistantMessage && !muted && <AnswerActions compact messageId={message.id} content={content} />}
     </div>
   );
 
@@ -3745,7 +3689,7 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
     return (
       <>
         <div className="space-y-1.5">
-          {renderCard('Reasoning', assistantReasoningContent, null, !hasAssistantAnswer, true, !hasAssistantAnswer)}
+          {!hideReasoning && renderCard('Reasoning', assistantReasoningContent, null, !hasAssistantAnswer, true, !hasAssistantAnswer)}
           {hasAssistantAnswer ? renderCard('Answer', assistantAnswerContent, planItems, true) : null}
         </div>
         {renderAnswerPopoutDialog()}
@@ -3766,6 +3710,7 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
   );
 }, (prev, next) => (
   prev.message === next.message
+  && prev.hideReasoning === next.hideReasoning
   && prev.messageVersion === next.messageVersion
   && prev.copied === next.copied
   && prev.expandedToolMessage === next.expandedToolMessage
@@ -4452,12 +4397,19 @@ export default function BuildPage() {
     void loadUsageProjects(true);
   }, [loadUsageProjects]);
 
-  const assistantMessages = useMemo(() => collectAssistantMessages(aiMessages), [aiMessages]);
+  const buildPanelMessages = useMemo(() => collectAssistantMessages(aiMessages), [aiMessages]);
+  const {
+    messages: assistantMessages, disclosures: activityDisclosures, hiddenMessages,
+    hiddenReasoning, toggleTurn: toggleActivityTurn, findMessageIndex: findBuildMessageIndex,
+  } = useActivityBubbleView({
+    mode: 'build', agentId: activeAgentId, conversationId: activeHistorySessionId, messages: buildPanelMessages,
+    working: aiBusy || autoRepairBusy,
+  });
   const buildToolStateMessages = useMemo(
-    () => assistantMessages.length > BUILD_TOOL_STATE_MESSAGE_SCAN_LIMIT
-      ? assistantMessages.slice(-BUILD_TOOL_STATE_MESSAGE_SCAN_LIMIT)
-      : assistantMessages,
-    [assistantMessages]
+    () => buildPanelMessages.length > BUILD_TOOL_STATE_MESSAGE_SCAN_LIMIT
+      ? buildPanelMessages.slice(-BUILD_TOOL_STATE_MESSAGE_SCAN_LIMIT)
+      : buildPanelMessages,
+    [buildPanelMessages]
   );
   const buildAgentPresence = useMemo(
     () => getLatestToolPresenceFromMessages(buildToolStateMessages, aiBusy ? 'running' : undefined, false),
@@ -12568,7 +12520,7 @@ export default function BuildPage() {
       onOpenRun={run => void loadSubagentDetail(run)}
       onGuideParent={() => buildPageRef.current?.querySelector<HTMLTextAreaElement>('[aria-label="Build prompt"]')?.focus()}
       onOpenMessage={id => {
-        const index = assistantMessages.findIndex(message => message.id === id);
+        const index = findBuildMessageIndex(id);
         if (index >= 0) assistantMessagesVirtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'auto' });
       }}>
     <AnswerActionsProvider taskId={subagentParentTaskId || ''} messages={aiMessages} canDraft={!aiBusy && !autoRepairBusy}
@@ -15656,6 +15608,7 @@ export default function BuildPage() {
                       <span className="sr-only">Editing {activeEditorTab.node.relativePath}</span>
                     </span>
                   ) : null}
+                <BuildActivityBubbleMenu agentId={activeAgentId} />
                 <Button type="button" size="icon" variant="ghost" className="size-7 shrink-0" aria-label="New task" title="New task"
                   onClick={() => {
                     handleStartNewHistorySession();
@@ -15794,7 +15747,7 @@ export default function BuildPage() {
                   />,
                 } : undefined}
                 onOpenMessage={id => {
-                  const index = assistantMessages.findIndex(message => message.id === id);
+                  const index = findBuildMessageIndex(id);
                   if (index >= 0) assistantMessagesVirtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'auto' });
                 }} />}
               {subagentParentTaskId && subagentRuns.length > 0 ? (
@@ -15833,7 +15786,9 @@ export default function BuildPage() {
               <div role="region" aria-label="Build conversation" className="relative min-h-0 flex-1 overflow-hidden bg-background/25">
                     {assistantMessages.length === 0 ? (
                       <div className="grid h-full place-items-center p-4 text-center text-sm text-muted-foreground">
-                        {aiBusy ? 'Waiting for the first message…' : 'Start a build task to begin the conversation.'}
+                        {aiBusy ? 'Waiting for the first message…' : buildPanelMessages.length > 0
+                          ? 'No prompts or answers to show.'
+                          : 'Start a build task to begin the conversation.'}
                       </div>
                     ) : (
                       <Virtuoso
@@ -15852,6 +15807,7 @@ export default function BuildPage() {
                         }}
                         rangeChanged={handleBuildPromptNavigatorRangeChanged}
                         itemContent={(index, message) => {
+                          const disclosure = activityDisclosures.get(message.id);
                           const changedFilesPayload = parseBuildChangedFilesSummaryMessage(message);
                           const relayedSubagentMeta = getRelayedSubagentCompletionMeta(message);
                           const relayedSubagentAgent = relayedSubagentMeta
@@ -15859,7 +15815,8 @@ export default function BuildPage() {
                             : undefined;
                           return (
                             <div className={cn('px-3', index === 0 ? 'pt-3' : 'pt-0.5', index === assistantMessages.length - 1 ? 'pb-3' : 'pb-1.5')}>
-                              {changedFilesPayload ? (
+                              {disclosure && <ActivityBubbleDisclosure disclosure={disclosure} onToggle={toggleActivityTurn} />}
+                              {!hiddenMessages.has(message.id) && (changedFilesPayload ? (
                                 <BuildChangedFilesSummaryCard
                                   summary={changedFilesPayload.summary}
                                   canUndo={Boolean(
@@ -15874,6 +15831,7 @@ export default function BuildPage() {
                               ) : (
                                 <BuildAssistantMessageItem
                                   message={message}
+                                  hideReasoning={hiddenReasoning.has(message.id)}
                                   messageVersion={getTaskMessageRenderVersion(message)}
                                   copied={copiedAssistantMessageId === message.id}
                                   expandedToolMessage={Boolean(expandedToolMessageIds[message.id])}
@@ -15893,7 +15851,7 @@ export default function BuildPage() {
                                   onToggleToolMessage={toggleToolMessageExpanded}
                                   onContentRef={handleAssistantMessageContentRef}
                                 />
-                              )}
+                              ))}
                             </div>
                           );
                         }}

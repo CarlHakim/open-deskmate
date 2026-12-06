@@ -200,6 +200,59 @@ describe('Execution Page Integration', () => {
   });
 
   describe('rendering with active task', () => {
+    it('can collapse and reopen activity without hiding the prompt or answer', async () => {
+      mockStoreState.currentTask = {
+        ...createMockTask('task-123', 'Review the dashboard', 'completed', [
+          createMockMessage('prompt', 'user', 'Review the dashboard'),
+          createMockMessage('system', 'system', 'Preview started'),
+          createMockMessage('reply', 'assistant', '<think>Checking the dashboard</think>Dashboard is ready.'),
+        ]),
+        agentId: 'activity-test-agent',
+      };
+      renderWithRouter();
+      expect(await screen.findByText('Preview started')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: "Choose this agent's chat appearance" }));
+      const setting = await screen.findByRole('combobox', { name: 'Activity bubbles' });
+      fireEvent.change(setting, { target: { value: 'while-working' } });
+      expect(screen.queryByText('Preview started')).toBeNull();
+      expect(screen.queryByText('Checking the dashboard')).toBeNull();
+      expect(screen.getByText('Review the dashboard', { selector: 'p' })).toBeInTheDocument();
+      expect(screen.getByText('Dashboard is ready.')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show activity (2)' }));
+      expect(screen.getByText('Preview started')).toBeInTheDocument();
+      expect(screen.getByText('Checking the dashboard')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Hide activity (2)' }));
+      expect(screen.queryByText('Checking the dashboard')).toBeNull();
+
+      const appearance = screen.getByRole('button', { name: "Choose this agent's chat appearance" });
+      if (appearance.getAttribute('aria-expanded') === 'false') fireEvent.click(appearance);
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Activity bubbles' }), { target: { value: 'never' } });
+      expect(screen.queryByRole('button', { name: 'Show activity (2)' })).toBeNull();
+      expect(screen.queryByText('Preview started')).toBeNull();
+      expect(screen.getByText('Review the dashboard', { selector: 'p' })).toBeInTheDocument();
+      expect(screen.getByText('Dashboard is ready.')).toBeInTheDocument();
+    });
+
+    it('can hide live activity and the thinking bubble while a task is running', async () => {
+      mockStoreState.currentTask = {
+        ...createMockTask('task-123', 'Check the preview', 'running', [
+          createMockMessage('prompt', 'user', 'Check the preview'),
+          createMockMessage('system', 'system', 'Checking the runtime'),
+        ]),
+        agentId: 'live-activity-test-agent',
+      };
+      renderWithRouter();
+      expect(await screen.findByTestId('execution-thinking-indicator')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: "Choose this agent's chat appearance" }));
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Activity bubbles' }), { target: { value: 'never' } });
+      await waitFor(() => expect(screen.queryByTestId('execution-thinking-indicator')).toBeNull());
+      expect(screen.queryByText('Checking the runtime')).toBeNull();
+      expect(screen.getByText('Check the preview', { selector: 'p' })).toBeInTheDocument();
+    });
+
     it('should call loadTaskById on mount', () => {
       // Arrange
       mockStoreState.currentTask = createMockTask('task-123');

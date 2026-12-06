@@ -18,6 +18,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { APP_COMMAND_EVENTS } from '@/lib/app-commands';
 import { AgentAvatarIcon } from '@/components/layout/AgentAvatarPicker';
 import { isAgentCharacterAvatar } from '@/lib/agent-character-gallery';
+import { ChatActivityBubbleSetting } from './ActivityBubbleControls';
 
 const AGENT_AVATAR_FRAME_OPTIONS = ['none', 'soft', 'circle', 'badge'] as const;
 const AGENT_ANSWER_STYLE_OPTIONS = ['balanced', 'concise', 'detailed', 'playful'] as const;
@@ -149,6 +150,7 @@ type ChatBackgroundSwitcherProps = {
   agentAvatar?: string;
   agentAvatarColor?: string;
   agentAvatarImageDataUrl?: string;
+  agentId?: string;
   className?: string;
 };
 
@@ -160,6 +162,7 @@ export default function ChatBackgroundSwitcher({
   agentAvatar,
   agentAvatarColor,
   agentAvatarImageDataUrl,
+  agentId,
   className,
 }: ChatBackgroundSwitcherProps) {
   const normalizedSelectedId = normalizeChatBackgroundId(selectedId);
@@ -217,6 +220,7 @@ export default function ChatBackgroundSwitcher({
             </p>
           </div>
           <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
+            <ChatActivityBubbleSetting agentId={agentId} />
             <section className="space-y-2">
               <InfoHeading
                 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
