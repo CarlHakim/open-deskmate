@@ -102,13 +102,11 @@ vi.mock('@radix-ui/react-dialog', () => ({
 // Need to import after mocks are set up
 import SettingsDialog from '@/components/layout/SettingsDialog';
 
-function renderSettings(dialog: React.ReactElement, section: 'Developer' | 'About' | 'Model & API settings' = 'Model & API settings') {
-  const result = render(dialog);
-  if (screen.queryByRole('navigation', { name: 'Settings sections' })) {
-    const navigation = screen.getByRole('navigation', { name: 'Settings sections' });
-    fireEvent.click(within(navigation).getByRole('button', { name: new RegExp(`^${section}`) }));
-  }
-  return result;
+function renderSettings(
+  dialog: React.ReactElement<React.ComponentProps<typeof SettingsDialog>>,
+  section: 'Developer' | 'About' | 'Model & API settings' = 'Model & API settings',
+) {
+  return render(<SettingsDialog {...dialog.props} initialSectionQuery={section} />);
 }
 
 describe('SettingsDialog Integration', () => {
@@ -119,7 +117,6 @@ describe('SettingsDialog Integration', () => {
   };
 
   beforeEach(() => {
-    localStorage.setItem('opendeskmate-settings-mode', 'advanced');
     vi.clearAllMocks();
     // Default mock implementations
     mockGetApiKeys.mockResolvedValue([]);
@@ -208,9 +205,9 @@ describe('SettingsDialog Integration', () => {
       // Assert
       await waitFor(() => {
         expect(screen.getByRole('button', { name: 'Anthropic', exact: true })).toBeInTheDocument();
-        expect(screen.getByText('OpenAI')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'OpenAI', exact: true })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Google AI', exact: true })).toBeInTheDocument();
-        expect(screen.getByText('xAI (Grok)')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'xAI (Grok)', exact: true })).toBeInTheDocument();
       });
     });
 
@@ -713,7 +710,7 @@ describe('SettingsDialog Integration', () => {
       });
     });
 
-    it('should disable models without API keys', async () => {
+    it('should label models without API keys', async () => {
       // Arrange - No Google AI API key
       const savedKeys: ApiKeyConfig[] = [
         { id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' },

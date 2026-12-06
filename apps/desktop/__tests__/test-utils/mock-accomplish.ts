@@ -10,6 +10,8 @@ export function createMockAccomplish<T extends AnyRecord>(base: T): T {
     getAppSettings: vi.fn().mockResolvedValue({ workspaceRoot: null }),
     listExecutionProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
     getMemoryState: vi.fn().mockResolvedValue(null),
+    listMemoryChanges: vi.fn().mockResolvedValue({ changes: [] }),
+    listSubagents: vi.fn().mockResolvedValue({ runs: [] }),
   };
   return new Proxy(base, {
     get(target, prop) {
