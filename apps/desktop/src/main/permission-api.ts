@@ -234,7 +234,7 @@ function broadcastPermissionRequest(permissionRequest: PermissionRequest): void 
 /**
  * Create and start the HTTP server for permission requests
  */
-export function startPermissionApiServer(): http.Server {
+export function startPermissionApiServer(port = PERMISSION_API_PORT): http.Server {
   const server = http.createServer(async (req, res) => {
     // CORS headers for local requests
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -378,13 +378,13 @@ export function startPermissionApiServer(): http.Server {
     }
   });
 
-  server.listen(PERMISSION_API_PORT, '127.0.0.1', () => {
-    console.log(`[Permission API] Server listening on port ${PERMISSION_API_PORT}`);
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`[Permission API] Server listening on port ${port || (server.address() as import('net').AddressInfo).port}`);
   });
 
   server.on('error', (error: NodeJS.ErrnoException) => {
     if (error.code === 'EADDRINUSE') {
-      console.warn(`[Permission API] Port ${PERMISSION_API_PORT} already in use, skipping server start`);
+      console.warn(`[Permission API] Port ${port} already in use, skipping server start`);
     } else {
       console.error('[Permission API] Server error:', error);
     }

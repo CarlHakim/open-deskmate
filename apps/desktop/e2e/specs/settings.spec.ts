@@ -123,6 +123,7 @@ test.describe('Settings Dialog', () => {
     // Open settings dialog
     await settingsPage.navigateToSettings();
 
+    await settingsPage.openDeveloperSection();
     // Scroll to debug toggle
     await settingsPage.debugModeToggle.scrollIntoViewIfNeeded();
 
@@ -151,6 +152,7 @@ test.describe('Settings Dialog', () => {
     // Open settings dialog
     await settingsPage.navigateToSettings();
 
+    await settingsPage.openDeveloperSection();
     // Scroll to debug toggle
     await settingsPage.debugModeToggle.scrollIntoViewIfNeeded();
 

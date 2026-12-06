@@ -4533,7 +4533,9 @@ export default function ExecutionPage() {
           >
             {currentTask.prompt}
           </h1>
-          <TaskStatusBadge status={currentTask.status} />
+          <div role="status" data-testid="execution-status-badge">
+            <TaskStatusBadge status={currentTask.status} />
+          </div>
           {topBarModelBadgeLabel && (
             <span
               data-testid="execution-model-badge"

@@ -13,6 +13,8 @@
  */
 
 import http from 'http';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Mock electron before importing the module
@@ -138,13 +140,14 @@ describe('Permission API Integration', () => {
         resolveTaskWorkspaceRoot: () => workspaceRoot,
       });
 
-      const server = startPermissionApiServer();
+      const server = startPermissionApiServer(0);
+      await once(server, 'listening');
       try {
         const result = await new Promise<{ statusCode: number; body: Record<string, unknown> }>((resolve, reject) => {
           const req = http.request(
             {
               hostname: '127.0.0.1',
-              port: PERMISSION_API_PORT,
+              port: (server.address() as AddressInfo).port,
               path: '/permission',
               method: 'POST',
               headers: {

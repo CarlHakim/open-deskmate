@@ -6,7 +6,8 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { render } from '../render-with-theme';
 import React from 'react';
 import TaskInputBar, { type TaskInputBarHandle } from '@/components/landing/TaskInputBar';
 import { createMockAccomplish } from '../../../test-utils/mock-accomplish';
@@ -183,7 +184,7 @@ describe('TaskInputBar Integration', () => {
       const submitButton = screen.getByTestId('task-input-submit');
       fireEvent.click(submitButton);
 
-      expect(onSubmit).toHaveBeenCalledWith('My task', undefined, undefined, 'normal');
+      expect(onSubmit).toHaveBeenCalledWith('My task', undefined, undefined, 'normal', null);
 
       await waitFor(() => {
         expect(textarea).toHaveValue('');
@@ -198,7 +199,7 @@ describe('TaskInputBar Integration', () => {
       fireEvent.change(textarea, { target: { value: 'My task' } });
       fireEvent.keyDown(textarea, { key: 'Enter', code: 'Enter', charCode: 13 });
 
-      expect(onSubmit).toHaveBeenCalledWith('My task', undefined, undefined, 'normal');
+      expect(onSubmit).toHaveBeenCalledWith('My task', undefined, undefined, 'normal', null);
 
       await waitFor(() => {
         expect(textarea).toHaveValue('');

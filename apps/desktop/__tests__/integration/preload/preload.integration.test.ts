@@ -147,7 +147,7 @@ describe('Preload Script Integration', () => {
     describe('Session Operations', () => {
       it('resumeSession should invoke session:resume', async () => {
         await (capturedAccomplishAPI.resumeSession as (s: string, p: string, t?: string) => Promise<unknown>)('session_123', 'Continue', 'task_456');
-        expect(mockInvoke).toHaveBeenCalledWith('session:resume', 'session_123', 'Continue', 'task_456', undefined, undefined);
+        expect(mockInvoke).toHaveBeenCalledWith('session:resume', 'session_123', 'Continue', 'task_456', undefined, undefined, undefined, undefined);
       });
     });
 

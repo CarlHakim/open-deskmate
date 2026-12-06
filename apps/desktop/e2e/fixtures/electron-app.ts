@@ -1,6 +1,8 @@
 import { test as base, _electron as electron, ElectronApplication, Page } from '@playwright/test';
 import { fileURLToPath } from 'url';
-import { dirname, resolve } from 'path';
+import { dirname, join, resolve } from 'path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { TEST_TIMEOUTS } from '../config';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -24,21 +26,25 @@ export const test = base.extend<ElectronFixtures>({
   electronApp: async ({}, use) => {
     const mainPath = resolve(__dirname, '../../dist-electron/main/index.js');
 
-    const app = await electron.launch({
-      args: [mainPath, '--e2e-skip-auth', '--e2e-mock-tasks'],
-      env: {
-        ...process.env,
-        E2E_SKIP_AUTH: '1',
-        E2E_MOCK_TASK_EVENTS: '1',
-        NODE_ENV: 'test',
-      },
-    });
-
-    await use(app);
-
-    // Close app and wait for single-instance lock release
-    await app.close();
-    await new Promise(resolve => setTimeout(resolve, TEST_TIMEOUTS.APP_RESTART));
+    const profileDir = await mkdtemp(join(tmpdir(), 'open-deskmate-e2e-'));
+    try {
+      const app = await electron.launch({
+        args: [mainPath, '--e2e-skip-auth', '--e2e-mock-tasks', `--user-data-dir=${profileDir}`],
+        env: {
+          ...process.env,
+          E2E_SKIP_AUTH: '1',
+          E2E_MOCK_TASK_EVENTS: '1',
+          NODE_ENV: 'test',
+        },
+      });
+      try {
+        await use(app);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await rm(profileDir, { recursive: true, force: true, maxRetries: 3 });
+    }
   },
 
   window: async ({ electronApp }, use) => {

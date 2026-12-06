@@ -6,7 +6,8 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { render } from '../render-with-theme';
 import { MemoryRouter } from 'react-router-dom';
 import type { Task, TaskStatus } from '@accomplish/shared';
 import { createMockAccomplish } from '../../../test-utils/mock-accomplish';
@@ -117,8 +118,8 @@ describe('Sidebar Integration', () => {
         </MemoryRouter>
       );
 
-      // Assert - sidebar should be present (280px width)
-      const sidebar = document.querySelector('.w-\\[280px\\]');
+      // Assert - sidebar should be present
+      const sidebar = document.querySelector('.sidebar-modern');
       expect(sidebar).toBeInTheDocument();
     });
 
@@ -480,7 +481,7 @@ describe('Sidebar Integration', () => {
       );
 
       // Assert - Check for border classes
-      const sidebar = document.querySelector('.w-\\[280px\\]');
+      const sidebar = document.querySelector('.sidebar-modern');
       expect(sidebar).toBeInTheDocument();
       const topBorder = sidebar?.querySelector('.border-b');
       const bottomBorder = sidebar?.querySelector('.border-t');
