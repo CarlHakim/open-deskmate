@@ -78,7 +78,7 @@ export default async function requestGuards({ client }: { client: SessionClient 
     async 'chat.params'({ sessionID }: { sessionID: string }) {
       rootSession ??= sessionID;
       if (build && used >= budget) {
-        const error = `Build paused after ${used.toLocaleString('en-US')} reported tokens including cache. Review the changes, then send a follow-up to continue.`;
+        const error = `Build paused after ${used.toLocaleString('en-US')} tokens excluding cache reads. The per-run limit is ${budget.toLocaleString('en-US')}. Review the changes, then send a follow-up to continue.`;
         // Don't await the abort inside the request it is cancelling.
         void stop(sessionID, error).catch(() => {});
         throw new Error(error);
@@ -91,8 +91,10 @@ export default async function requestGuards({ client }: { client: SessionClient 
         if (part?.type === 'step-finish' && part.tokens && !counted.has(part.id)) {
           counted.add(part.id);
           const t = part.tokens;
-          used += t.total || ((t.input || 0) + (t.output || 0) + (t.reasoning || 0)
-            + (t.cache?.read || 0) + (t.cache?.write || 0));
+          // OpenCode separates fresh input, cache reads/writes and reasoning.
+          // Only the per-run pause excludes reads. Keep usage events intact.
+          const fresh = (t.input || 0) + (t.output || 0) + (t.reasoning || 0) + (t.cache?.write || 0);
+          used += Math.max(fresh, (t.total || 0) - (t.cache?.read || 0));
         }
       }
       if (event.type !== 'session.status') return;

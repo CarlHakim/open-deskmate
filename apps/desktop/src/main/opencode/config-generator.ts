@@ -575,7 +575,6 @@ After editing use relevant run_quality_checks and verify changed files with get_
 </skill>`;
 
 interface AgentConfig {
-  steps?: number;
   description?: string;
   prompt?: string;
   mode?: 'primary' | 'subagent' | 'all';
@@ -1225,7 +1224,6 @@ export async function generateOpenCodeConfig(options?: {
   deferredToolDiscoveryOverride?: boolean;
   includeBrowserSkill?: boolean;
   buildMode?: boolean;
-  speedMode?: 'fast' | 'balanced' | 'deep';
   buildWorkspaceRelativePath?: string;
 }): Promise<string> {
   const agentContext = getAgentContext(options?.agentId);
@@ -1656,7 +1654,6 @@ export async function generateOpenCodeConfig(options?: {
 
   const pluginPath = path.join(configDir, 'request-guards.ts');
   fs.writeFileSync(pluginPath, requestGuards);
-  const buildSteps = { fast: 12, balanced: 24, deep: 48 };
   const config: OpenCodeConfig = {
     plugin: [pathToFileURL(pluginPath).href],
     ...(options?.buildMode ? { tool_output: { max_lines: 160, max_bytes: 8192 } } : {}),
@@ -1671,7 +1668,6 @@ export async function generateOpenCodeConfig(options?: {
         description: useCompactLocalOllamaPrompt ? 'Local Ollama chat assistant' : 'Browser automation assistant using dev-browser',
         prompt: systemPrompt,
         mode: 'primary',
-        ...(options?.buildMode ? { steps: buildSteps[options.speedMode ?? 'fast'] } : {}),
         ...(agentTools ? { tools: agentTools } : {}),
         ...(agentPermissionOverride ? { permission: agentPermissionOverride } : {}),
       },

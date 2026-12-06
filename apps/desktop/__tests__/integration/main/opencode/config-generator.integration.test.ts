@@ -227,13 +227,13 @@ describe('OpenCode Config Generator Integration', () => {
       const { generateOpenCodeConfig, ACCOMPLISH_AGENT_NAME } = await import('@main/opencode/config-generator');
       const build = await generateOpenCodeConfig({
         buildMode: true,
-        speedMode: 'balanced',
         includeBrowserSkill: false,
         systemPromptAppend: 'Current workspace instructions',
       });
       const chat = await generateOpenCodeConfig();
       const config = JSON.parse(fs.readFileSync(build, 'utf8'));
-      expect(config.agent[ACCOMPLISH_AGENT_NAME].steps).toBe(24);
+      // A fixed step limit disables tools even when work is progressing.
+      expect(config.agent[ACCOMPLISH_AGENT_NAME].steps).toBeUndefined();
       const prompt = config.agent[ACCOMPLISH_AGENT_NAME].prompt;
       expect(prompt).toContain('<skill name="build-runtime-tools">');
       expect(prompt).toContain('run_quality_checks');

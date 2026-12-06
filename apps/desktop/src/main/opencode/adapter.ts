@@ -297,7 +297,6 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       deferredToolDiscoveryOverride: config.deferredToolDiscoveryOverride,
       includeBrowserSkill: config.requiresBrowser === true,
       buildMode: config.buildMode === true,
-      speedMode,
       buildWorkspaceRelativePath: config.buildWorkspaceRelativePath,
     });
     this.currentConfigPath = configPath;
@@ -1073,6 +1072,9 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   }
 
   private handleMessage(message: OpenCodeMessage): void {
+    // The request guard explains a pause before OpenCode emits MessageAbortedError.
+    // Deliver only the first terminal error, but keep forwarding trailing usage.
+    if (this.hasCompleted && message.type === 'error') return;
     if (this.verboseStreamLogs) {
       console.log('[OpenCode Adapter] Handling message type:', message.type);
     }
@@ -1230,6 +1232,9 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       // Error event
       case 'error':
         this.hasCompleted = true;
+        if (this.completeTimer) clearTimeout(this.completeTimer);
+        this.completeTimer = null;
+        this.pendingComplete = null;
         this.emit('complete', {
           status: 'error',
           sessionId: this.currentSessionId || undefined,
@@ -1501,6 +1506,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       }
       // Flush any trailing JSON without a newline before marking complete.
       this.streamParser.flush();
+      if (this.hasCompleted) return;
       this.hasCompleted = true;
       this.emit('complete', result);
       this.pendingComplete = null;

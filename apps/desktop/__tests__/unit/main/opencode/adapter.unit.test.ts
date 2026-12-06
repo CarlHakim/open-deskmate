@@ -553,6 +553,20 @@ describe('OpenCode Adapter Module', () => {
         expect(completeEvents[0].error).toBe('Something went wrong');
       });
 
+      it('keeps the Build pause explanation when the CLI reports a second abort', async () => {
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
+        await adapter.startTask({ prompt: 'Test', buildMode: true });
+
+        const error = 'Build paused after reaching the token threshold.';
+        emitCliData(JSON.stringify({ type: 'error', sessionID: 'session-123', error }) + '\n');
+        emitCliData(JSON.stringify({ type: 'error', error: { name: 'MessageAbortedError' } }) + '\n');
+
+        expect(complete).toHaveBeenCalledOnce();
+        expect(complete).toHaveBeenCalledWith({ status: 'error', sessionId: 'session-123', error });
+      });
+
       it('should emit permission-request event for AskUserQuestion tool', async () => {
         // Arrange
         const adapter = new OpenCodeAdapter('test-task');

@@ -28,20 +28,39 @@ it('stops on explicit quota exhaustion once, but allows transient retries in Cha
   expect(write).toHaveBeenCalledWith(expect.stringContaining('exhausted usage quota'));
 });
 
-it('counts cached tokens and unique steps before allowing another Build request', async () => {
+it('excludes cache reads while counting fresh input, output, reasoning and cache writes once', async () => {
   const { hooks, abort } = await setup();
   vi.spyOn(process.stdout, 'write').mockReturnValue(true);
   const request = () => hooks['chat.params']({ sessionID: 'main' });
-  const step = (id: string) => hooks.event({ event: { type: 'message.part.updated', properties: {
-    part: { id, type: 'step-finish', tokens: { input: 5, output: 4, reasoning: 1, cache: { read: 50, write: 0 } } },
+  const step = (id: string, total?: number) => hooks.event({ event: { type: 'message.part.updated', properties: {
+    part: { id, type: 'step-finish', tokens: { total, input: 5, output: 4, reasoning: 1, cache: { read: 1000, write: 50 } } },
   } } });
   await request();
-  await step('one');
-  await step('one');
+  await step('one', 1060);
+  await step('one', 1060);
   await request();
   await step('two');
-  await expect(request()).rejects.toThrow('120 reported tokens');
+  await expect(request()).rejects.toThrow('120 tokens excluding cache reads');
   expect(abort).toHaveBeenCalledWith({ path: { id: 'main' } });
+});
+
+it('allows a long cached run and still enforces a reported total without a breakdown', async () => {
+  const { hooks, abort } = await setup();
+  vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  const request = () => hooks['chat.params']({ sessionID: 'main' });
+  for (let i = 0; i < 50; i++) {
+    await hooks.event({ event: { type: 'message.part.updated', properties: {
+      part: { id: String(i), type: 'step-finish', tokens: {
+        total: 10_002, input: 1, output: 1, reasoning: 0, cache: { read: 10_000, write: 0 },
+      } },
+    } } });
+    await request();
+  }
+  expect(abort).not.toHaveBeenCalled();
+  await hooks.event({ event: { type: 'message.part.updated', properties: {
+    part: { id: 'last', type: 'step-finish', tokens: { total: 20, input: 0, output: 0, reasoning: 0 } },
+  } } });
+  await expect(request()).rejects.toThrow('120 tokens excluding cache reads');
 });
 
 it.each([true, false])('defaults only unbounded Build reads (build=%s)', async build => {

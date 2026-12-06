@@ -39,6 +39,7 @@ import { getAccomplish } from '@/lib/accomplish';
 import { isAgentCharacterAvatar } from '@/lib/agent-character-gallery';
 import { APP_COMMAND_EVENTS, createAppSlashCommands } from '@/lib/app-commands';
 import { buildAiTestsInstruction } from '@/lib/build-ai-tests-instruction';
+import { getBuildUsageStop } from '@/lib/build-usage-stop';
 import {
 BUILD_RECIPE_CATEGORIES,
 BUILD_RECIPES,
@@ -4125,13 +4126,7 @@ export default function BuildPage() {
   const [aiTaskId, setAiTaskId] = useState<string | null>(null);
   const [aiMessages, setAiMessages] = useState<TaskMessage[]>([]);
   const [journeyTask, setJourneyTask] = useState<Task | null>(null);
-  // Persisted tasks keep completion details in activity instead of result.
-  const failureDetail = journeyTask?.status === 'failed'
-    ? journeyTask.result?.error ?? journeyTask.activity?.slice().reverse().find(event => event.kind === 'task_finished')?.detail
-    : undefined;
-  const usageStop = typeof failureDetail === 'string'
-    && /^(Build paused after |The model provider reported an exhausted usage quota)/.test(failureDetail)
-    ? failureDetail : null;
+  const usageStop = getBuildUsageStop(journeyTask);
   const [activeBuildPromptNavigatorId, setActiveBuildPromptNavigatorId] = useState<string | null>(null);
   const [qualityCheckRun, setQualityCheckRun] = useState<BuildQualityCheckRun | null>(null);
   const [qualityChecksBusy, setQualityChecksBusy] = useState(false);
