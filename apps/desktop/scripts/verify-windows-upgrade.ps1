@@ -51,7 +51,7 @@ function Install-Build([string]$installerPath, [switch]$firstInstall) {
 }
 
 function Test-App([string]$exe, [string]$userData, [string]$version, [string]$mode) {
-    $profileOptions = @()
+    [string[]]$profileOptions = @()
     if ($mode -ne 'portable') {
         $profileOptions = if ($hostedRunner) { @('--installed-default-profile') } else { @('--disposable-vm-default-profile') }
     }
