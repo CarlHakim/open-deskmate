@@ -201,6 +201,7 @@ async function smoke(executable, profile, expectedVersion, action, scope) {
       ...seedProvider?.env,
       E2E_MOCK_TASK_EVENTS: seedProvider ? '0' : '1',
     });
+    await seedProvider?.prepareRuntime(executable, childEnv);
     app = spawn(executable, [
       '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`,
       ...(installed ? [] : [`--user-data-dir=${profile}`]), '--e2e-skip-auth',

@@ -1,8 +1,13 @@
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { mkdir } = require('node:fs/promises');
+const { mkdir, stat } = require('node:fs/promises');
 const { createServer } = require('node:http');
-const { isAbsolute, join } = require('node:path');
+const { dirname, isAbsolute, join } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const { promisify } = require('node:util');
+
+const exec = promisify(execFile);
 
 function rejectProxyTunnel(_request, socket) {
   // Node hands CONNECT sockets to the listener. A proxy client may reset while we send the rejection.
@@ -50,6 +55,8 @@ async function createUpgradeSeedProvider(sandbox) {
       for (const [delta, finish_reason] of [[{ role: 'assistant', content: answer }, null], [{}, 'stop']]) {
         res.write('data: ' + JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }], usage }) + '\n\n');
       }
+      // Give the archived Windows PTY time to forward the completed text before its CLI exits.
+      await delay(400);
       res.end('data: [DONE]\n\n');
     } catch { res.writeHead(400).end(); }
   });
@@ -67,7 +74,8 @@ async function createUpgradeSeedProvider(sandbox) {
     E2E_MOCK_TASK_EVENTS: '0',
     OPENDESKMATE_WINDOWS_FORCE_PTY: '1', OPENDESKMATE_WINDOWS_FORCE_NO_PTY: '0',
     OPENCODE_TEST_HOME: runtime, XDG_CACHE_HOME: join(runtime, 'cache'), XDG_STATE_HOME: join(runtime, 'state'),
-    XDG_CONFIG_HOME: join(runtime, 'config'), XDG_DATA_HOME: join(runtime, 'data'), OPENCODE_DB: join(runtime, 'opencode.db'),
+    // v1.15.11 checks the default XDG database for migration even when OPENCODE_DB is set.
+    XDG_CONFIG_HOME: join(runtime, 'config'), XDG_DATA_HOME: join(runtime, 'data'), OPENCODE_DB: join(runtime, 'data', 'opencode', 'opencode.db'),
     OPENCODE_DISABLE_MODELS_FETCH: 'true', OPENCODE_DISABLE_DEFAULT_PLUGINS: 'true', OPENCODE_DISABLE_AUTOUPDATE: 'true',
     OPENCODE_DISABLE_PROJECT_CONFIG: 'true', OPENCODE_DISABLE_CLAUDE_CODE: 'true', OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
     OPENCODE_EXPERIMENTAL_NATIVE_LLM: 'false',
@@ -78,6 +86,19 @@ async function createUpgradeSeedProvider(sandbox) {
   });
   return {
     env,
+    async prepareRuntime(executable, childEnv) {
+      assert(isAbsolute(executable), 'The installed Windows executable must have an absolute path');
+      assert.equal(childEnv.OPENCODE_DB, env.OPENCODE_DB);
+      assert.equal(childEnv.XDG_DATA_HOME, env.XDG_DATA_HOME);
+      const cli = join(dirname(executable), 'resources', 'app.asar.unpacked', 'node_modules', 'opencode-ai', 'bin', 'opencode.exe');
+      // Let the installed CLI run its own migrations outside the chat PTY, with all providers disabled.
+      const { stdout } = await exec(cli, ['db', 'SELECT count(*) AS saved_sessions FROM session', '--format', 'json'], {
+        cwd: runtime, env: { ...childEnv, OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: [] }) },
+        windowsHide: true, timeout: 60000,
+      });
+      assert.deepEqual(JSON.parse(stdout), [{ saved_sessions: 0 }], 'The seed database must start without saved conversations');
+      assert((await stat(env.OPENCODE_DB)).isFile(), 'The packaged CLI must initialize the database used by the app');
+    },
     async seedReleaseConversation({ page, workspace, prompt: userPrompt, waitForCompletedTask }) {
       assert(!prompt, 'Each seed provider is scoped to one upgrade conversation');
       prompt = userPrompt;

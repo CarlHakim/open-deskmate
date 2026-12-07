@@ -1,8 +1,10 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
@@ -22,6 +24,23 @@ afterEach(async () => {
   await fixture.close();
   await rm(sandbox, { recursive: true, force: true });
 });
+
+it('initializes the same empty database the installed CLI checks before its next launch', async () => {
+  const modules = path.join(sandbox, 'resources', 'app.asar.unpacked', 'node_modules');
+  await mkdir(modules, { recursive: true });
+  await symlink(path.dirname(require.resolve('opencode-ai/package.json')), path.join(modules, 'opencode-ai'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const env = {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, USERPROFILE: sandbox, HOME: sandbox,
+    TEMP: sandbox, TMP: sandbox, TMPDIR: sandbox, ...fixture.env, OPENCODE_CONFIG_CONTENT: '{"enabled_providers":[]}',
+  };
+  await fixture.prepareRuntime(path.join(sandbox, 'OpenDeskmate.exe'), env);
+  const cli = path.join(modules, 'opencode-ai', 'bin', 'opencode.exe');
+  const result = await promisify(execFile)(cli, ['db', 'SELECT count(*) AS turns FROM message', '--format', 'json'],
+    { env, cwd: sandbox, windowsHide: true, timeout: 30000 });
+  expect(result.stderr).not.toMatch(/database migration/i);
+  expect(JSON.parse(result.stdout)).toEqual([{ turns: 0 }]);
+}, 60000);
 
 it('tolerates a proxy client resetting its CONNECT socket while the 403 is being written', () => {
   const socket = Object.assign(new EventEmitter(), { destroy: vi.fn(), end: vi.fn() });
