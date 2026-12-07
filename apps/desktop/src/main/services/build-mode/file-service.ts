@@ -5,6 +5,12 @@ import { randomUUID } from 'crypto';
 import { spawn } from 'child_process';
 import { dialog } from 'electron';
 import type { BrowserWindow } from 'electron';
+import { hasInterruptedUndo, undoVerifiedFile } from './undo-file';
+import {
+  checkpointWrites, dropWorkspaceCheckpoint, loadWorkspaceCheckpoint, pendingCheckpoints,
+  readCheckpointReviewFiles, saveCheckpointReviewFiles, saveWorkspaceCheckpoint,
+  type BaselineFileRecord, type WorkspaceBaselineSnapshot,
+} from './workspace-checkpoint';
 import type {
   BuildWorkspaceBaselineCaptureResult,
   BuildWorkspaceBaselineDecision,
@@ -53,23 +59,6 @@ const MAX_BASELINE_FILES = 1200;
 const MAX_BASELINE_FILE_BYTES = 512 * 1024;
 const MAX_BASELINE_TOTAL_BYTES = 40 * 1024 * 1024;
 const DIFF_PREVIEW_MAX_CHARS = 12_000;
-const baselineSnapshots = new Map<string, WorkspaceBaselineSnapshot>();
-
-interface WorkspaceBaselineSnapshot {
-  id: string;
-  agentId: string;
-  workspaceRoot: string;
-  workspaceRelativePath: string;
-  createdAt: string;
-  files: Map<string, BaselineFileRecord>;
-  totalBytes: number;
-}
-
-interface BaselineFileRecord {
-  content: string;
-  truncated: boolean;
-}
-
 export function resolveAgentWorkspaceRoot(agentId: string): string {
   const normalizedAgentId = normalizeAgentId(agentId);
   const resolvedRoot = path.resolve(DEFAULT_AGENT_WORKSPACES_ROOT, normalizedAgentId);
@@ -227,8 +216,11 @@ export async function readWorkspaceDiffFileContent(
   let beforeUnavailableReason: string | undefined = id ? 'Baseline does not contain this file.' : 'No baseline is available for the before side.';
   let beforeSize: number | undefined;
 
+  let agentContentKnown = false;
+  let agentContent: string | undefined;
+  let lastToolWrite: BuildWorkspaceDiffFileContent['lastToolWrite'];
   if (id) {
-    const snapshot = baselineSnapshots.get(id);
+    const snapshot = loadWorkspaceCheckpoint(id);
     if (!snapshot) {
       beforeUnavailableReason = 'Baseline snapshot is no longer available.';
     } else if (snapshot.agentId !== normalizedAgentId) {
@@ -236,8 +228,16 @@ export async function readWorkspaceDiffFileContent(
     } else if (snapshot.workspaceRoot !== workspaceRoot || snapshot.workspaceRelativePath !== normalizedWorkspacePath) {
       beforeUnavailableReason = 'Baseline does not match the current workspace path.';
     } else {
+      const receipt = checkpointWrites(id).get(normalizedFilePath)?.last;
+      agentContentKnown = Boolean(receipt?.verified);
+      agentContent = receipt?.verified ? receipt.after ?? undefined : undefined;
+      if (receipt?.observed || receipt?.verified) {
+        lastToolWrite = { before: receipt.before, after: receipt.after, verified: receipt.verified };
+      }
       const beforeEntry = snapshot.files.get(normalizedFilePath);
-      if (beforeEntry) {
+      if (beforeEntry?.opaqueFingerprint) {
+        beforeUnavailableReason = 'Binary or oversized file. The checkpoint stored file information only.';
+      } else if (beforeEntry) {
         beforeContent = beforeEntry.content;
         beforeAvailable = true;
         beforeSize = Buffer.byteLength(beforeEntry.content, 'utf8');
@@ -245,7 +245,7 @@ export async function readWorkspaceDiffFileContent(
     }
   }
 
-  if (!beforeAvailable) {
+  if (!beforeAvailable && !id) {
     try {
       const gitBefore = await readGitHeadTextFileIfAvailable(workspaceRoot, normalizedFilePath);
       if (gitBefore.available) {
@@ -267,6 +267,9 @@ export async function readWorkspaceDiffFileContent(
 
   return {
     relativePath: normalizedFilePath,
+    agentContentKnown,
+    agentContent,
+    lastToolWrite,
     beforeContent,
     afterContent: after.content,
     beforeAvailable,
@@ -593,9 +596,9 @@ export async function readWorkspaceGitDiff(
 
 export async function captureWorkspaceBaseline(
   agentId: string,
-  relativePath = '.'
+  relativePath = '.',
+  scopeId?: string,
 ): Promise<BuildWorkspaceBaselineCaptureResult> {
-  pruneBaselineSnapshots();
   const root = resolveAgentWorkspaceRoot(agentId);
   const workspace = resolveInsideRoot(root, relativePath);
   const files = await collectTextFileSnapshot(workspace);
@@ -604,13 +607,14 @@ export async function captureWorkspaceBaseline(
   const snapshot: WorkspaceBaselineSnapshot = {
     id: baselineId,
     agentId: normalizeAgentId(agentId),
+    scopeId,
     workspaceRoot: workspace,
     workspaceRelativePath: normalizePath(relativePath),
     createdAt,
     files: files.entries,
     totalBytes: files.totalBytes,
   };
-  baselineSnapshots.set(baselineId, snapshot);
+  await saveWorkspaceCheckpoint(snapshot);
 
   return {
     baselineId,
@@ -618,6 +622,12 @@ export async function captureWorkspaceBaseline(
     fileCount: snapshot.files.size,
     totalBytes: snapshot.totalBytes,
   };
+}
+
+export async function listPendingWorkspaceBaselines(
+  agentId: string, relativePath: string, scopeId: string,
+): Promise<BuildWorkspaceBaselineCaptureResult[]> {
+  return pendingCheckpoints(normalizeAgentId(agentId), resolvePathInWorkspace(agentId, relativePath || '.'), scopeId);
 }
 
 export async function resolveWorkspaceBaseline(
@@ -630,16 +640,19 @@ export async function resolveWorkspaceBaseline(
   if (!id) {
     throw new Error('Invalid baseline id.');
   }
-  const snapshot = baselineSnapshots.get(id);
+  const snapshot = loadWorkspaceCheckpoint(id);
   if (!snapshot) {
     throw new Error('Baseline snapshot not found.');
   }
   if (snapshot.agentId !== normalizedAgentId) {
     throw new Error('Baseline snapshot does not belong to this agent.');
   }
+  if (snapshot.workspaceRoot !== resolvePathInWorkspace(normalizedAgentId, snapshot.workspaceRelativePath)) {
+    throw new Error('Workspace checkpoint no longer matches the original path.');
+  }
 
   if (decision === 'approve') {
-    baselineSnapshots.delete(id);
+    dropWorkspaceCheckpoint(id);
     return {
       ok: true,
       baselineId: id,
@@ -648,52 +661,55 @@ export async function resolveWorkspaceBaseline(
     };
   }
 
-  const current = await collectTextFileSnapshot(snapshot.workspaceRoot);
-  let restoredFiles = 0;
-  let deletedFiles = 0;
-
-  const allPaths = new Set<string>([
-    ...Array.from(snapshot.files.keys()),
-    ...Array.from(current.entries.keys()),
-  ]);
-
-  for (const relative of allPaths) {
-    const before = snapshot.files.get(relative);
-    const after = current.entries.get(relative);
+  const receipts = checkpointWrites(id);
+  const priorReview = new Set(readCheckpointReviewFiles(id));
+  // An interrupted process can leave the verified original safely parked.
+  // Finish that specific undo before interpreting the current directory.
+  for (const [relative, receipt] of receipts) {
+    if (!receipt.verified || priorReview.has(relative)) continue;
     const absolute = resolveInsideRoot(snapshot.workspaceRoot, relative);
-    const parent = path.dirname(absolute);
-    ensurePathInsideRoot(snapshot.workspaceRoot, parent);
-
-    if (!before && after) {
-      if (fs.existsSync(absolute)) {
-        await fs.promises.rm(absolute, { force: true });
-        deletedFiles += 1;
-      }
-      continue;
-    }
-
-    if (before && !after) {
-      await fs.promises.mkdir(parent, { recursive: true });
-      await fs.promises.writeFile(absolute, before.content, 'utf8');
-      restoredFiles += 1;
-      continue;
-    }
-
-    if (before && after && before.content !== after.content) {
-      await fs.promises.mkdir(parent, { recursive: true });
-      await fs.promises.writeFile(absolute, before.content, 'utf8');
-      restoredFiles += 1;
+    if (hasInterruptedUndo(absolute, id) && !undoVerifiedFile(snapshot.workspaceRoot, absolute, id, receipt.before, receipt.after)) {
+      priorReview.add(relative);
     }
   }
-
-  baselineSnapshots.delete(id);
+  const current = await collectTextFileSnapshot(snapshot.workspaceRoot);
+  includeKnownPaths(snapshot.workspaceRoot, current.entries, [...snapshot.files.keys(), ...receipts.keys()]);
+  const review = new Set<string>();
+  let restoredFiles = 0;
+  let deletedFiles = 0;
+  const paths = new Set([...snapshot.files.keys(), ...current.entries.keys(), ...receipts.keys()]);
+  for (const relative of paths) {
+    const original = snapshot.files.get(relative);
+    const latest = current.entries.get(relative);
+    if (original?.opaqueFingerprint || latest?.opaqueFingerprint) {
+      if (original?.opaqueFingerprint !== latest?.opaqueFingerprint) review.add(relative);
+      continue;
+    }
+    const before = original?.content ?? null;
+    const after = latest?.content ?? null;
+    const receipt = receipts.get(relative);
+    if (before === after && (!receipt || receipt.before === before)) continue;
+    if (priorReview.has(relative) || !receipt?.verified || receipt.before !== before || receipt.after !== after) {
+      review.add(relative);
+      continue;
+    }
+    const absolute = resolveInsideRoot(snapshot.workspaceRoot, relative);
+    if (!undoVerifiedFile(snapshot.workspaceRoot, absolute, id, receipt.before, receipt.after)) {
+      review.add(relative);
+    } else if (receipt.before === null) {
+      deletedFiles++;
+    } else {
+      restoredFiles++;
+    }
+  }
+  const reviewFiles = [...review].sort();
+  if (reviewFiles.length) saveCheckpointReviewFiles(id, reviewFiles);
+  else dropWorkspaceCheckpoint(id);
   return {
-    ok: true,
-    baselineId: id,
-    decision,
-    restoredFiles,
-    deletedFiles,
-    message: 'Changes reverted to baseline.',
+    ok: true, baselineId: id, decision, restoredFiles, deletedFiles, reviewFiles,
+    message: reviewFiles.length
+      ? `${restoredFiles + deletedFiles} task changes undone. ${reviewFiles.length} files kept for review.`
+      : 'Task changes undone.',
   };
 }
 
@@ -951,7 +967,7 @@ async function readWorkspaceSyntheticDiff(
   baselineId: string,
   maxChars: number
 ): Promise<BuildWorkspaceDiff | null> {
-  const snapshot = baselineSnapshots.get(baselineId);
+  const snapshot = loadWorkspaceCheckpoint(baselineId);
   if (!snapshot) {
     return {
       available: false,
@@ -981,6 +997,7 @@ async function readWorkspaceSyntheticDiff(
   }
 
   const current = await collectTextFileSnapshot(workspace);
+  includeKnownPaths(workspace, current.entries, [...snapshot.files.keys(), ...checkpointWrites(baselineId).keys()]);
   const diffFiles = buildSyntheticFileDiff(snapshot.files, current.entries);
   const hasChanges = diffFiles.length > 0;
   const summary = hasChanges ? summarizeSyntheticDiff(diffFiles) : 'No changes detected since baseline capture.';
@@ -1022,7 +1039,7 @@ function buildSyntheticFileDiff(
     const beforeEntry = before.get(relativePath);
     const afterEntry = after.get(relativePath);
     if (!beforeEntry && !afterEntry) continue;
-    if (beforeEntry && afterEntry && beforeEntry.content === afterEntry.content) continue;
+    if (beforeEntry && afterEntry && beforeEntry.content === afterEntry.content && beforeEntry.opaqueFingerprint === afterEntry.opaqueFingerprint) continue;
 
     const changeType: BuildWorkspaceDiffFile['changeType'] = !beforeEntry
       ? 'added'
@@ -1033,10 +1050,10 @@ function buildSyntheticFileDiff(
     files.push({
       relativePath,
       changeType,
-      beforeContent: beforeEntry ? truncatePreview(beforeEntry.content) : undefined,
-      afterContent: afterEntry ? truncatePreview(afterEntry.content) : undefined,
-      beforeTruncated: beforeEntry ? beforeEntry.content.length > DIFF_PREVIEW_MAX_CHARS : false,
-      afterTruncated: afterEntry ? afterEntry.content.length > DIFF_PREVIEW_MAX_CHARS : false,
+      beforeContent: beforeEntry && !beforeEntry.opaqueFingerprint ? truncatePreview(beforeEntry.content) : undefined,
+      afterContent: afterEntry && !afterEntry.opaqueFingerprint ? truncatePreview(afterEntry.content) : undefined,
+      beforeTruncated: beforeEntry ? beforeEntry.truncated || beforeEntry.content.length > DIFF_PREVIEW_MAX_CHARS : false,
+      afterTruncated: afterEntry ? afterEntry.truncated || afterEntry.content.length > DIFF_PREVIEW_MAX_CHARS : false,
     });
   }
 
@@ -1118,11 +1135,12 @@ async function collectTextFileSnapshot(
       if (!relative || relative === '.') continue;
 
       const stat = await fs.promises.stat(absolute);
-      if (stat.size > MAX_BASELINE_FILE_BYTES) continue;
-
-      const raw = await fs.promises.readFile(absolute);
-      if (raw.includes(0)) continue;
-      const text = raw.toString('utf8');
+      const raw = stat.size <= MAX_BASELINE_FILE_BYTES ? await fs.promises.readFile(absolute) : undefined;
+      const text = raw?.toString('utf8');
+      if (!raw || text === undefined || raw.includes(0) || !Buffer.from(text, 'utf8').equals(raw)) {
+        entries.set(relative, { content: '', truncated: true, opaqueFingerprint: [stat.size, stat.ino, stat.mtimeMs, stat.ctimeMs].join(':') });
+        continue;
+      }
       entries.set(relative, {
         content: text,
         truncated: false,
@@ -1134,22 +1152,32 @@ async function collectTextFileSnapshot(
   return { entries, totalBytes };
 }
 
+// The general workspace scan is bounded. Look up known paths individually so
+// a scan limit or a dot-directory never masquerades as a file deletion.
+function includeKnownPaths(root: string, entries: Map<string, BaselineFileRecord>, paths: string[]): void {
+  for (const relative of paths) {
+    if (entries.has(relative)) continue;
+    const file = resolveInsideRoot(root, relative);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) continue;
+    let raw: Buffer | undefined;
+    if (stat.isFile() && stat.size <= MAX_BASELINE_FILE_BYTES && !path.relative(file, fs.realpathSync(file))) {
+      raw = fs.readFileSync(file);
+    }
+    const content = raw?.toString('utf8');
+    if (raw && content !== undefined && !raw.includes(0) && Buffer.from(content).equals(raw)) {
+      entries.set(relative, { content, truncated: false });
+    } else {
+      entries.set(relative, { content: '', truncated: true, opaqueFingerprint: [stat.size, stat.ino, stat.mtimeMs, stat.ctimeMs].join(':') });
+    }
+  }
+}
+
 function truncatePreview(content?: string): string {
   if (!content) return '';
   const normalized = content.replace(/\r\n/g, '\n');
   if (normalized.length <= DIFF_PREVIEW_MAX_CHARS) return normalized;
   return `${normalized.slice(0, DIFF_PREVIEW_MAX_CHARS)}\n... [preview truncated]`;
-}
-
-function pruneBaselineSnapshots(): void {
-  const maxEntries = 24;
-  if (baselineSnapshots.size <= maxEntries) return;
-  const ordered = Array.from(baselineSnapshots.values())
-    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-  const removeCount = Math.max(0, ordered.length - maxEntries);
-  for (let i = 0; i < removeCount; i += 1) {
-    baselineSnapshots.delete(ordered[i].id);
-  }
 }
 
 async function createZipArchive(sourceDir: string, destinationPath: string): Promise<void> {

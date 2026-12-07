@@ -58,3 +58,46 @@ The subsequent layout changes retain the existing actions and settings:
 - Subagents provides configuration/task actions when empty and a filter reset when no results match. Light-theme primary and secondary text contrast is stronger, with simpler shared button styling.
 
 Validation includes 102 targeted unit tests, TypeScript, production bundles, and isolated Electron checks for category navigation, advanced search, secondary actions, panel restoration, presets, folder handoff, and subagent empty states. Screenshots were reviewed at large and smaller desktop sizes. The performance measurements above predate this usability follow-up; no additional speed claim is made for these layout changes.
+
+## Windows Settings startup in v0.6.4
+
+The Windows v0.6.4 Settings benchmark used seven fresh, isolated Electron starts for each version. The measurement began at the click to open Settings and ended at the dialog's first paint.
+
+| Settings at first paint | v0.6.3 | v0.6.4 |
+|---|---:|---:|
+| Median time from click | 611 ms | 523 ms |
+| IPC requests | 55 | 6 |
+| Dialog DOM nodes | 1,583 | 303 |
+
+Optional panels fetch their settings when opened. Searching for a saved value, such as a custom model or workspace path, also loads the summaries needed to find its panel.
+
+## Windows Chat recall and latency
+
+In v0.6.4, regular Chat creates its title locally from the prompt, up to 60 characters long. Title generation makes no provider request.
+
+Each agent’s memory settings include **Recall from earlier chats**. The default includes all recent conversation notes. **Matching conversation notes** selects up to two snapshots from the same recent set, using terms from the current prompt. Both modes retain the ordinary conversation history, saved preferences, durable notes and recent daily notes. General references without identifying details can miss a snapshot in matching mode. Incognito starts with a separate conversation and excludes those saved notes.
+
+The Windows production-bundle benchmark used a local recording provider, 15 unrelated saved conversations and one conversation containing a decision about a lantern. Each mode ran three fresh chats and three follow-ups with tools off. The order of the two regular modes alternated. The provider returned the decision only when it appeared in the request, and the follow-up asked for a code given in the current chat.
+
+| Mode | Turn | Send to CLI spawn | CLI spawn to provider | Provider wait | Reply to visible text | Send to visible text | Estimated input tokens |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Full | New | 63 ms | 7,156 ms | 55 ms | 446 ms | 7.77 s | 7,456 |
+| Full | Follow-up | 64 ms | 5,298 ms | 60 ms | 437 ms | 5.87 s | 7,494 |
+| Matching | New | 67 ms | 6,773 ms | 64 ms | 308 ms | 7.31 s | 1,607 |
+| Matching | Follow-up | 55 ms | 6,351 ms | 63 ms | 357 ms | 6.83 s | 1,645 |
+| Incognito | New | 47 ms | 7,363 ms | 64 ms | 386 ms | 8.10 s | 1,009 |
+| Incognito | Follow-up | 35 ms | 4,231 ms | 58 ms | 287 ms | 4.57 s | 1,046 |
+
+Each column gives the median of three observed values. The test measured the Send click and the first visible answer character in Electron. The request boundary was the local HTTP server receiving the serialized messages and tool definitions. Token estimates use one token per four characters of that input. First-install dependency downloads were excluded. Other build work ran concurrently on this machine.
+
+Matching recall removed 5,849 estimated input tokens per request, about 78% for this fixture. The earlier decision reached the provider on all twelve regular turns. All six Incognito requests excluded it. All nine follow-ups recovered the current conversation code. Most of the wait occurred between CLI startup and the request. The smaller input had mixed effects on total latency in this local test.
+
+A separate two-turn experiment kept the bundled CLI server running. In one run its first answer took 8.33 seconds including startup and the follow-up took 0.44 seconds. The provider received the old agent instructions after the configuration changed. The app therefore continues to launch an isolated runtime for each turn. The Windows Chat recovery path can read a completed reply from the current session’s database when the session ID is known and the final CLI text event is missing, avoiding a second process launch for compatible databases.
+
+To reproduce from `apps/desktop`, run `pnpm exec vite build`, then `node --experimental-strip-types scripts/benchmark-chat.mts`. Set `CHAT_BENCH_SAMPLES` for more repetitions. Run `node --experimental-strip-types scripts/benchmark-chat-runtime.mts` for the separate runtime experiment. Both commands use temporary data and a loopback provider.
+
+## Windows upgrade verification in v0.6.4
+
+The published v0.6.1 installer and a v0.6.4 installer signed with a disposable test certificate both exited successfully in the same Wine prefix. The second installer found the existing installation and updated its registered version to 0.6.4. The saved regular chat, preferences, uncommitted file, Git index and HEAD matched their pre-upgrade contents.
+
+On native Windows, a local copy of the upgraded installation opened the original user prompt and assistant reply in order, retained the workspace preference and uncommitted edit, and exited cleanly. The separate portable executable also opened and exited on Windows. For an in-place test on native Windows, the `Verify Windows upgrade` workflow runs both installers on a disposable Windows runner and repeats the conversation, preference, workspace and portable checks there.

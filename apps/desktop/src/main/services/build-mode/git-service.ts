@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
+import { createHash } from 'node:crypto';
+import { checkpointWrites, loadWorkspaceCheckpoint } from './workspace-checkpoint';
 import type {
   BuildGitActionErrorKind,
   BuildGitActionResult,
@@ -40,7 +42,7 @@ interface CommandResult {
   error?: string;
 }
 
-function runCommand(command: string, args: string[], options?: { cwd?: string; timeoutMs?: number }): Promise<CommandResult> {
+function runCommand(command: string, args: string[], options?: { cwd?: string; timeoutMs?: number; stdin?: string }): Promise<CommandResult> {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
       cwd: options?.cwd,
@@ -63,6 +65,11 @@ function runCommand(command: string, args: string[], options?: { cwd?: string; t
       });
     }, options?.timeoutMs ?? GIT_COMMAND_TIMEOUT_MS);
 
+    if (options?.stdin !== undefined) {
+      child.stdin.on('error', () => { /* An early Git exit is reported by close. */ });
+      child.stdin.end(options.stdin);
+    }
+    child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString();
     });
@@ -93,8 +100,8 @@ function runCommand(command: string, args: string[], options?: { cwd?: string; t
   });
 }
 
-function runGit(workspace: string, args: string[]): Promise<CommandResult> {
-  return runCommand('git', ['-C', workspace, ...args], { cwd: workspace });
+function runGit(workspace: string, args: string[], stdin?: string): Promise<CommandResult> {
+  return runCommand('git', ['-C', workspace, ...args], { cwd: workspace, stdin });
 }
 
 function normalizeWorkspaceRelativePath(input?: string): string {
@@ -533,31 +540,26 @@ function parseBranchLine(line: string | undefined): { branch?: string; ahead: nu
   return { branch, ahead, behind };
 }
 
-function parseStatus(output: string): { branch?: string; ahead: number; behind: number; files: BuildGitChangedFile[] } {
-  const lines = output.split(/\r?\n/).filter((line) => line.length > 0);
-  const branchInfo = parseBranchLine(lines.find((line) => line.startsWith('## ')));
-  const files = lines
-    .filter((line) => !line.startsWith('## '))
-    .map((line): BuildGitChangedFile | null => {
-      if (line.length < 4) return null;
-      const indexStatus = line[0] || ' ';
-      const workingTreeStatus = line[1] || ' ';
-      const relativePath = cleanGitPath(line.slice(3));
-      if (!relativePath) return null;
-      const untracked = indexStatus === '?' && workingTreeStatus === '?';
-      return {
-        relativePath,
-        status: mapStatus(indexStatus, workingTreeStatus),
-        indexStatus,
-        workingTreeStatus,
-        staged: !untracked && indexStatus !== ' ',
-        unstaged: !untracked && workingTreeStatus !== ' ',
-        untracked,
-        addedLines: 0,
-        deletedLines: 0,
-      };
-    })
-    .filter((file): file is BuildGitChangedFile => Boolean(file));
+function parseStatus(output: string, prefix: string): { branch?: string; ahead: number; behind: number; files: BuildGitChangedFile[] } {
+  const entries = output.split('\0');
+  const branchInfo = parseBranchLine(entries[0]);
+  const files: BuildGitChangedFile[] = [];
+  for (let index = 1; index < entries.length; index++) {
+    const line = entries[index];
+    if (line.length < 4) continue;
+    const [indexStatus, workingTreeStatus] = line;
+    const status = mapStatus(indexStatus, workingTreeStatus);
+    const source = status === 'renamed' || status === 'copied' ? entries[++index] : undefined;
+    const name = line.slice(3);
+    if (!name.startsWith(prefix)) continue;
+    const untracked = status === 'untracked';
+    files.push({
+      relativePath: name.slice(prefix.length), status, indexStatus, workingTreeStatus,
+      originalPath: source?.startsWith(prefix) ? source.slice(prefix.length) : undefined,
+      staged: !untracked && indexStatus !== ' ', unstaged: !untracked && workingTreeStatus !== ' ',
+      untracked, addedLines: 0, deletedLines: 0,
+    });
+  }
   return { ...branchInfo, files };
 }
 
@@ -1183,15 +1185,16 @@ export async function readBuildGitSummary(agentId: string, relativePath = '.', o
     return { ...summaryBase, nextAction: makeNextAction(summaryBase) };
   }
 
-  const [statusResult, unstagedNumstatResult, stagedNumstatResult, branchResult, commitResult] = await Promise.all([
-    runGit(workspace, ['status', '--porcelain=v1', '--branch', '--', '.']),
-    runGit(workspace, ['diff', '--numstat', '--', '.']),
-    runGit(workspace, ['diff', '--numstat', '--staged', '--', '.']),
+  const [statusResult, unstagedNumstatResult, stagedNumstatResult, branchResult, commitResult, prefix] = await Promise.all([
+    runGit(workspace, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--branch', '--', '.']),
+    runGit(workspace, ['diff', '--relative', '--numstat', '--', '.']),
+    runGit(workspace, ['diff', '--relative', '--numstat', '--staged', '--', '.']),
     runGit(workspace, ['rev-parse', '--abbrev-ref', 'HEAD']),
     runGit(workspace, ['rev-parse', 'HEAD']),
+    runGit(workspace, ['rev-parse', '--show-prefix']),
   ]);
 
-  const parsedStatus = parseStatus(statusResult.stdout);
+  const parsedStatus = parseStatus(statusResult.stdout, prefix.stdout.replace(/\r?\n$/, ''));
   const branchFromRevParse = branchResult.exitCode === 0 && branchResult.stdout.trim() && branchResult.stdout.trim() !== 'HEAD'
     ? branchResult.stdout.trim()
     : undefined;
@@ -1591,7 +1594,54 @@ export async function initBuildGitRepository(agentId: string, relativePath = '.'
   };
 }
 
-export async function commitBuildGitChanges(agentId: string, relativePath = '.', message = ''): Promise<BuildGitActionResult> {
+type ReviewedTaskFiles = { baselineId: string; files: Record<string, string> };
+
+// Propose only files whose original index/HEAD, baseline, verified write chain
+// and present worktree all agree. Previously staged or mixed files need review.
+async function reviewedTaskFiles(agentId: string, summary: BuildGitSummary, baselineId: string, wanted?: Set<string>): Promise<Record<string, string>> {
+  const baseline = loadWorkspaceCheckpoint(baselineId);
+  const workspace = summary.workspaceRoot;
+  const result: Record<string, string> = Object.create(null);
+  if (!baseline || baseline.agentId !== agentId || path.relative(workspace, baseline.workspaceRoot)) return result;
+  const receipts = checkpointWrites(baselineId);
+  for (const file of summary.files) {
+    const name = file.relativePath;
+    if ((wanted && !wanted.has(name)) || file.staged || file.originalPath || file.status === 'conflicted') continue;
+    const receipt = receipts.get(name);
+    const original = baseline.files.get(name);
+    if (!receipt?.verified || original?.opaqueFingerprint || receipt.before !== (original?.content ?? null)) continue;
+    if (receipt.before === null && !file.untracked) continue;
+    if (receipt.before !== null) {
+      if (file.untracked) continue;
+      const [index, hash] = await Promise.all([
+        runGit(workspace, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', name]),
+        runGit(workspace, ['hash-object', '--path=' + name, '--stdin'], receipt.before),
+      ]);
+      if (index.exitCode !== 0 || hash.exitCode !== 0 || !/^100(?:644|755) /.test(index.stdout)
+        || index.stdout.split(' ')[1] !== hash.stdout.trim()) continue;
+    }
+    const absolute = path.join(workspace, name);
+    let stat: fs.Stats | undefined;
+    try { stat = fs.lstatSync(absolute, { throwIfNoEntry: false }); }
+    catch { continue; }
+    if (receipt.after === null) {
+      if (stat) continue;
+      result[name] = 'deleted';
+    } else {
+      const bytes = Buffer.from(receipt.after);
+      if (!stat?.isFile() || stat.nlink !== 1 || stat.size !== bytes.length
+        || !fs.readFileSync(absolute).equals(bytes)) continue;
+      result[name] = createHash('sha256').update(bytes).digest('hex');
+    }
+  }
+  return result;
+}
+
+export async function getBuildTaskCommitSelection(agentId: string, relativePath: string, baselineId: string): Promise<Record<string, string>> {
+  return reviewedTaskFiles(agentId, await readBuildGitSummary(agentId, relativePath, { lightweight: true }), baselineId);
+}
+
+export async function commitBuildGitChanges(agentId: string, relativePath = '.', message = '', paths?: string[], review?: ReviewedTaskFiles): Promise<BuildGitActionResult> {
   const { workspace, workspaceRelativePath } = await resolveWorkspaceDirectory(agentId, relativePath);
   const commitMessage = String(message || '').trim();
   if (!commitMessage) {
@@ -1606,20 +1656,43 @@ export async function commitBuildGitChanges(agentId: string, relativePath = '.',
     return { ok: false, action: 'commit', message: 'There are no changes to commit.', summary: before };
   }
 
-  const addResult = await runGit(workspace, ['add', '--all', '--', '.']);
-  if (addResult.exitCode !== 0) {
-    const summary = await readBuildGitSummary(agentId, workspaceRelativePath);
-    return {
-      ok: false,
-      action: 'commit',
-      message: addResult.stderr.trim() || addResult.error || 'Failed to stage workspace changes.',
-      stdout: addResult.stdout,
-      stderr: addResult.stderr || addResult.error,
-      summary,
-    };
+  const selected = new Set(paths ?? before.files.map(file => file.relativePath));
+  const files = before.files.filter(file => selected.has(file.relativePath));
+  if (review && Object.keys(review.files).length) {
+    const current = await reviewedTaskFiles(agentId, before, review.baselineId, new Set(Object.keys(review.files)));
+    if (Object.entries(review.files).some(([name, hash]) => current[name] !== hash || !selected.has(name))) {
+      return { ok: false, action: 'commit', message: 'A reviewed task file changed. Reopen the commit dialog and review its current contents.', summary: before };
+    }
   }
-
-  const commitResult = await runGit(workspace, ['commit', '-m', commitMessage, '--', '.']);
+  if (!selected.size || selected.size !== files.length || files.some(file => file.relativePath.endsWith('/'))) {
+    return { ok: false, action: 'commit', message: 'Select individual changed files from the current workspace.', summary: before };
+  }
+  const commitPaths = new Set(selected);
+  for (const file of files) {
+    if (file.status === 'renamed' && file.originalPath) commitPaths.add(file.originalPath);
+  }
+  // A file can be replaced by a directory. Git pathspecs then cover its descendants.
+  if (before.files.some(file => !selected.has(file.relativePath)
+    && (commitPaths.has(file.relativePath) || file.relativePath.split('/').slice(0, -1)
+      .some((_, index, dirs) => commitPaths.has(dirs.slice(0, index + 1).join('/')))))) {
+    return { ok: false, action: 'commit', message: 'This selection also covers another changed file. Review and select both changes.', summary: before };
+  }
+  const pathspec = ['--pathspec-from-file=-', '--pathspec-file-nul'];
+  const literalGit = (args: string[], names: Iterable<string>) =>
+    runGit(workspace, ['--literal-pathspecs', ...args, ...pathspec], [...names].join('\0') + '\0');
+  // --only uses working-tree content and leaves unrelated staged blobs intact.
+  // Untracked names first need an intent-to-add entry, without staging their bytes.
+  const untracked = files.filter(file => file.untracked).map(file => file.relativePath);
+  let commitResult = untracked.length ? await literalGit(['add', '--intent-to-add'], untracked) : undefined;
+  if (!commitResult || commitResult.exitCode === 0) {
+    commitResult = await literalGit(['commit', '--only', '-m', commitMessage], commitPaths);
+  }
+  if (commitResult.exitCode !== 0 && untracked.length) {
+    const staged = await runGit(workspace, ['diff', '--cached', '--relative', '--name-only', '--no-renames', '-z', '--', '.']);
+    const nowStaged = new Set(staged.stdout.split('\0'));
+    const intents = untracked.filter(name => !nowStaged.has(name));
+    if (staged.exitCode === 0 && intents.length) await literalGit(['reset', '--quiet'], intents);
+  }
   const summary = await readBuildGitSummary(agentId, workspaceRelativePath);
   const commitSuccessMessage = !before.remoteName
     ? 'Changes committed locally. No remote is configured, so nothing was uploaded to GitHub.'

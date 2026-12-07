@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TaskMessage } from '@accomplish/shared';
 import { BookImage, BookmarkPlus, Ellipsis, MessageSquarePlus, Shuffle, ThumbsUp } from 'lucide-react';
+import { BuildTooltip } from '../build/BuildTooltip';
 import { ScrapbookSaveDialog, type ScrapbookSeed } from '../usage/ScrapbookSaveDialog';
 import { useUsageProjectStore } from '../../stores/usageProjectStore';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
@@ -122,10 +123,14 @@ function MoreAnswerActions({ canDraft, onAction }: {
   canDraft: boolean;
   onAction: (action: Exclude<Action, 'explain'>) => void;
 }) {
+  const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const selectedAction = useRef<Exclude<Action, 'explain'> | null>(null);
+  // A visible tooltip handles Escape first. Close the menu in the same step.
+  const closeMenu = () => setOpen(false);
+  const menuTooltipProps = { side: 'left', className: 'pointer-events-none z-[60]', onEscapeKeyDown: closeMenu } as const;
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <button ref={trigger} type="button" aria-label="More answer actions" title="More answer actions"
           className={`${compactButtonClass} w-7 shrink-0 justify-center bg-muted/50 px-0 data-[state=open]:bg-primary/15 data-[state=open]:text-primary`}>
@@ -141,22 +146,24 @@ function MoreAnswerActions({ canDraft, onAction }: {
         trigger.current.focus({ preventScroll: true });
         onAction(action);
       }}>
-        <DropdownMenuItem
-          disabled={!canDraft}
-          className="data-[disabled]:pointer-events-auto"
-          title={canDraft ? 'Add a request for an alternative to your draft. Send it to run the agent.' : 'You can draft an alternative once the current task stops running'}
-          onSelect={() => { selectedAction.current = 'alternative'; }}
+        <BuildTooltip {...menuTooltipProps}
+          content={canDraft ? 'Add a request for an alternative to your draft. Send it to run the agent.' : 'You can draft an alternative once the current task stops running'}
         >
-          <Shuffle aria-hidden="true" />Try another direction
-        </DropdownMenuItem>
-        <DropdownMenuItem title="Save this approach as a reusable prompt in your prompt library"
-          onSelect={() => { selectedAction.current = 'save'; }}>
-          <BookmarkPlus aria-hidden="true" />Save this approach
-        </DropdownMenuItem>
-        <DropdownMenuItem title="Save this answer to a project scrapbook"
-          onSelect={() => { selectedAction.current = 'scrapbook'; }}>
-          <BookImage aria-hidden="true" />Save to scrapbook
-        </DropdownMenuItem>
+          <DropdownMenuItem disabled={!canDraft} className="data-[disabled]:pointer-events-auto"
+            onSelect={() => { selectedAction.current = 'alternative'; }}>
+            <Shuffle aria-hidden="true" />Try another direction
+          </DropdownMenuItem>
+        </BuildTooltip>
+        <BuildTooltip {...menuTooltipProps} content="Save this approach as a reusable prompt in your prompt library">
+          <DropdownMenuItem onSelect={() => { selectedAction.current = 'save'; }}>
+            <BookmarkPlus aria-hidden="true" />Save this approach
+          </DropdownMenuItem>
+        </BuildTooltip>
+        <BuildTooltip {...menuTooltipProps} content="Save this answer to a project scrapbook">
+          <DropdownMenuItem onSelect={() => { selectedAction.current = 'scrapbook'; }}>
+            <BookImage aria-hidden="true" />Save to scrapbook
+          </DropdownMenuItem>
+        </BuildTooltip>
       </DropdownMenuContent>
     </DropdownMenu>
   );

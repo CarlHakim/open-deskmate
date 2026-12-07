@@ -1,4 +1,5 @@
 import type { OpenCodeMessage, TaskResult } from '@accomplish/shared';
+import { observedToolOutcome } from '../opencode/tool-outcome';
 import { resolveAgenticLoopConfig } from './task-execution-preparation';
 import { resolveToolDiscoveryRuntimeMetadata } from '../services/toolsets';
 
@@ -120,7 +121,7 @@ export function recordAgenticRunSignal(taskId: string, message: OpenCodeMessage)
   }
   if (message.type === 'tool_use') {
     signal.sawToolActivity = true;
-    if (message.part.state?.status === 'error') {
+    if (message.part.state && observedToolOutcome(message.part.state, message.part.tool).status === 'error') {
       signal.sawToolError = true;
     }
     agenticRunSignalByTaskId.set(taskId, signal);

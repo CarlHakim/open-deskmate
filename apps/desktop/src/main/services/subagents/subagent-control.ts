@@ -1,4 +1,8 @@
+import { setTimeout as abortableDelay } from 'node:timers/promises';
+import { assignmentContextIds } from './subagent-assignment';
 import { ownershipPrompt, findOwnershipConflicts } from './subagent-ownership';
+import { expectedOutputPrompt } from './subagent-output-evidence';
+import { checkRunPrerequisites } from './subagent-dependencies';
 import type {
   SelectedModel,
   SubagentRecoveryAction,
@@ -84,6 +88,15 @@ function isSubagentRunTerminal(run: SubagentRunRecord | SubagentRunDetail | null
   return Boolean(run && (run.status === 'done' || run.status === 'error'));
 }
 
+function assertPrerequisitesReady(run: SubagentRunRecord): void {
+  if (!run.dependsOnRunIds?.length) return;
+  const readiness = checkRunPrerequisites(run.dependsOnRunIds, run.parentTaskId,
+    listSubagentRuns(run.parentTaskId, { includeArchived: true }), run.runId);
+  if (readiness.state !== 'ready' || run.pendingAssignment) {
+    throw new Error(readiness.reason ?? 'This assignment is waiting to be dispatched.');
+  }
+}
+
 export function getActiveSubagentCount(parentTaskId: string): number {
   return countActiveSubagentRuns(parentTaskId);
 }
@@ -161,7 +174,8 @@ export async function disposeAllSubagentSessions(): Promise<void> {
   }));
 }
 
-function sleep(ms: number): Promise<void> {
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal) return abortableDelay(ms, undefined, { signal });
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
@@ -170,9 +184,11 @@ const SUBAGENT_WAIT_MAX_MS = 20 * 60_000;
 
 export async function waitForSubagentRun(params: {
   runId: string;
+  signal?: AbortSignal;
   timeoutMs?: number;
   pollIntervalMs?: number;
 }): Promise<SubagentWaitResult> {
+  params.signal?.throwIfAborted();
   const timeoutMs = Number.isFinite(params.timeoutMs) ? Math.max(0, Math.min(params.timeoutMs ?? 0, SUBAGENT_WAIT_MAX_MS)) : SUBAGENT_WAIT_DEFAULT_MS;
   const pollIntervalMs = Number.isFinite(params.pollIntervalMs)
     ? Math.max(100, Math.min(params.pollIntervalMs ?? 0, 5_000))
@@ -183,7 +199,7 @@ export async function waitForSubagentRun(params: {
     throw new Error('Subagent run not found.');
   }
   while (!isSubagentRunTerminal(run) && Date.now() - startedAt < timeoutMs) {
-    await sleep(pollIntervalMs);
+    await sleep(pollIntervalMs, params.signal);
     run = getSubagentRunForUi(params.runId) ?? null;
     if (!run) {
       throw new Error('Subagent run not found.');
@@ -191,7 +207,7 @@ export async function waitForSubagentRun(params: {
   }
   if (run?.status === 'done' && !run.finalReport) {
     for (let attempt = 0; attempt < 12; attempt += 1) {
-      await sleep(250);
+      await sleep(250, params.signal);
       const refreshed = getSubagentRunForUi(params.runId) ?? null;
       if (!refreshed) {
         throw new Error('Subagent run not found.');
@@ -210,6 +226,7 @@ export async function waitForSubagentRun(params: {
 
 function summarizeWaitManyRecommendation(runs: SubagentRunDetail[]): SubagentWaitManyResult['recommendedAction'] {
   if (runs.length === 0) return 'answer_now';
+  if (runs.some(run => run.resultBundle?.missingExpectedOutputIds?.length || (run.resultDelivery?.reviewRequested && run.resultDelivery.error))) return 'synthesize_partial';
   if (runs.every((run) => isSubagentRunTerminal(run) || run.supervisor?.state === 'replaced')) return 'answer_now';
   if (runs.some((run) => run.supervisor?.recommendedAction === 'replace_child')) return 'replace_child';
   if (runs.some((run) => run.supervisor?.recommendedAction === 'recover_child')) return 'recover_child';
@@ -219,10 +236,12 @@ function summarizeWaitManyRecommendation(runs: SubagentRunDetail[]): SubagentWai
 
 export async function waitForSubagentRuns(params: {
   runIds: string[];
+  signal?: AbortSignal;
   timeoutMs?: number;
   pollIntervalMs?: number;
   mode?: 'all' | 'any';
 }): Promise<SubagentWaitManyResult> {
+  params.signal?.throwIfAborted();
   const uniqueRunIds = Array.from(new Set((params.runIds || []).map((id) => id.trim()).filter(Boolean)));
   const timeoutMs = Number.isFinite(params.timeoutMs) ? Math.max(0, Math.min(params.timeoutMs ?? 0, SUBAGENT_WAIT_MAX_MS)) : SUBAGENT_WAIT_DEFAULT_MS;
   const pollIntervalMs = Number.isFinite(params.pollIntervalMs)
@@ -252,7 +271,7 @@ export async function waitForSubagentRuns(params: {
     && !hasActionableProblem()
     && Date.now() - startedAt < timeoutMs
   ) {
-    await sleep(pollIntervalMs);
+    await sleep(pollIntervalMs, params.signal);
     runs = readRuns();
   }
 
@@ -353,6 +372,7 @@ export async function recoverSubagentRun(params: {
     return { ok: replaced.ok, recoveryId: replaced.recoveryId, run: replaced.originalRun,
       replacementRunId: replaced.replacement.runId, replacement: replaced.replacement, error: replaced.replacement.error };
   }
+  if (action !== 'manual_intervention') assertPrerequisitesReady(run);
   if (action === 'manual_intervention') {
     const { recoveryId } = recordSubagentRecoveryStarted(params.runId, {
       action,
@@ -384,7 +404,7 @@ export async function recoverSubagentRun(params: {
   }
   const buildHandoff = await generateSubagentBuildHandoffBundle(run, params.reason || `Subagent ${action} requested.`);
   const handoffPrompt = formatBuildHandoffForPrompt(buildHandoff);
-  const sharedContext = buildSubagentSharedContext(run.parentTaskId, { excludeRunId: run.runId });
+  const sharedContext = buildSubagentSharedContext(run.parentTaskId, { excludeRunId: run.runId, includeRunIds: assignmentContextIds(run.assignment, run.dependsOnRunIds) });
   const inheritedToolPrompt = formatInheritedToolContextForPrompt(run.inheritedContext || {});
   const sharedContextPrompt = formatSubagentSharedContextForPrompt(sharedContext);
   if (buildHandoff) {
@@ -403,7 +423,7 @@ export async function recoverSubagentRun(params: {
     `Original subtask:\n${run.task}`,
   ].join('\n');
   const prompt = [handoffPrompt, promptBody].filter(Boolean).join('\n\n');
-  const fullPrompt = [inheritedToolPrompt, sharedContextPrompt, prompt].filter(Boolean).join('\n\n');
+  const fullPrompt = [inheritedToolPrompt, sharedContextPrompt, prompt, expectedOutputPrompt(run.expectedOutputs)].filter(Boolean).join('\n\n');
   if (params.model) {
     setTaskModelOverride(run.childTaskId, params.model);
   }
@@ -512,7 +532,7 @@ async function performSubagentReplacement(params: {
       status: buildHandoff.diffAvailable === false ? 'warning' : 'info',
     });
   }
-  const sharedContext = buildSubagentSharedContext(synced.parentTaskId, { excludeRunId: synced.runId });
+  const sharedContext = buildSubagentSharedContext(synced.parentTaskId, { excludeRunId: synced.runId, includeRunIds: assignmentContextIds(synced.assignment, synced.dependsOnRunIds) });
   patchSubagentRun(synced.runId, { sharedContext });
   const { recoveryId } = recordSubagentRecoveryStarted(run.runId, {
     action: 'replace',
@@ -529,11 +549,13 @@ async function performSubagentReplacement(params: {
     {
       targetAgentId: params.targetAgentId || synced.childAgentId,
       task: replacementPrompt,
+      assignment: synced.assignment,
       label: params.label || (synced.label ? `${synced.label} replacement` : 'Replacement'),
       runTimeoutMs: params.runTimeoutMs || synced.executionPolicy?.runTimeoutMs,
       model: params.model ?? synced.model ?? null,
       mode: 'run',
       expectedOutputs: synced.expectedOutputs,
+      dependsOnRunIds: synced.dependsOnRunIds,
       ownedPaths: synced.ownedPaths,
       isolation: synced.worktree ? 'worktree' : 'shared',
       maxCostUsd: synced.executionPolicy?.maxCostUsd,
@@ -594,6 +616,7 @@ export async function sendSubagentPrompt(params: {
   if (!run) {
     throw new Error('Subagent run not found.');
   }
+  assertPrerequisitesReady(run);
   const sessionId = resolveAgentEngineKnownSessionId(run.childTaskId, run.childAgentId, run.sessionId);
   if (!sessionId) {
     throw new Error('Subagent session is not available yet.');
@@ -601,12 +624,12 @@ export async function sendSubagentPrompt(params: {
   if (params.model) {
     setTaskModelOverride(run.childTaskId, params.model);
   }
-  const sharedContext = buildSubagentSharedContext(run.parentTaskId, { excludeRunId: run.runId });
+  const sharedContext = buildSubagentSharedContext(run.parentTaskId, { excludeRunId: run.runId, includeRunIds: assignmentContextIds(run.assignment, run.dependsOnRunIds) });
   const inheritedToolPrompt = formatInheritedToolContextForPrompt(run.inheritedContext || {});
   const sharedContextPrompt = formatSubagentSharedContextForPrompt(sharedContext);
   const conflicts = findOwnershipConflicts(run.ownedPaths || [], listSubagentRuns(undefined, { includeArchived: true }), run.inheritedContext?.workingDirectory, run.runId);
   if (conflicts.length) throw new Error('Overlapping file assignments: ' + conflicts.join('; '));
-  const prompt = [inheritedToolPrompt, sharedContextPrompt, ownershipPrompt(run.ownedPaths || []), params.prompt].filter(Boolean).join('\n\n');
+  const prompt = [inheritedToolPrompt, sharedContextPrompt, ownershipPrompt(run.ownedPaths || []), params.prompt, expectedOutputPrompt(run.expectedOutputs)].filter(Boolean).join('\n\n');
   patchSubagentRun(run.runId, {
     status: 'running',
     resultStatus: undefined,

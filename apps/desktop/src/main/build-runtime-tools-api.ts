@@ -7,6 +7,7 @@
  */
 
 import http from 'http';
+import { resolveToolScope } from './runtime/task-tool-scope';
 import type { BuildQualityCheckKind, BuildUiInteractionAction } from '@accomplish/shared';
 import {
   captureBuildPreviewFullPageFromTool,
@@ -155,12 +156,13 @@ export function startBuildRuntimeToolsApiServer(): http.Server {
       return;
     }
 
-    const agentId = normalizeText(data.agentId, 64).toLowerCase();
-    const workspaceRelativePath = normalizeText(data.workspaceRelativePath, 300) || undefined;
-    if (!agentId) {
-      sendJson(res, 400, { ok: false, error: 'agentId is required.' });
+    const scope = resolveToolScope(req.headers);
+    if (!scope?.build) {
+      sendJson(res, 403, { ok: false, error: 'Active Build tool session required.' });
       return;
     }
+    const agentId = scope.agentId;
+    const workspaceRelativePath = scope.workspace;
 
     try {
       switch (toolName) {

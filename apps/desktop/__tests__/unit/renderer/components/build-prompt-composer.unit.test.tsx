@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('@/components/chat/ContextInspector', () => ({ default: () => null }));
 vi.mock('@/components/chat/ContextWindowIndicator', () => ({ default: () => null }));
@@ -56,6 +56,21 @@ it('preserves the draft while expanding and only submits with the explicit keybo
   expect(props.onRun).not.toHaveBeenCalled();
   fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
   expect(props.onRun).toHaveBeenCalledWith('A long draft\nwith a second line');
+});
+
+it('retains a rejected correction and clears the draft only after the running task accepts it', async () => {
+  const props = makeProps();
+  const onSteer = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  render(<BuildPromptComposer {...props} aiBusy onSteer={onSteer} />);
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: 'Keep my colors' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Steer' }));
+  await waitFor(() => expect(onSteer).toHaveBeenCalledTimes(1));
+  expect(input).toHaveValue('Keep my colors');
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  await waitFor(() => expect(input).toHaveValue(''));
+  expect(props.onRun).not.toHaveBeenCalled();
+  expect(props.onStop).not.toHaveBeenCalled();
 });
 
 it('keeps the secondary controls available in options without changing the draft', () => {

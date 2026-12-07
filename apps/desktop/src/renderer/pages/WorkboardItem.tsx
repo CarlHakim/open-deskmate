@@ -3,6 +3,7 @@ import { AlertTriangle, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { getAccomplish } from "../lib/accomplish";
+import { WorkItemAcceptanceCriteria } from '../components/usage/WorkItemAcceptanceCriteria';
 
 export function decodeRouteParam(value: string | undefined): string {
   try {
@@ -22,6 +23,7 @@ export function WorkboardItemRoutePage() {
   const { projectId: rawProjectId, itemId: rawItemId } = useParams<{ projectId: string; itemId: string }>();
   const [project, setProject] = useState<UsageProject | null>(null);
   const [item, setItem] = useState<UsageProjectWorkItem | null>(null);
+  const [reviewItems, setReviewItems] = useState<UsageProjectWorkItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const accomplish = getAccomplish();
@@ -48,6 +50,7 @@ export function WorkboardItemRoutePage() {
         if (cancelled) return;
         setProject(nextProject);
         setItem(nextItem);
+        setReviewItems(items);
       } catch (err) {
         if (!cancelled) {
           setProject(null);
@@ -131,6 +134,7 @@ export function WorkboardItemRoutePage() {
           ) : null}
         </div>
 
+        {!!item.acceptanceCriteria?.length && <WorkItemAcceptanceCriteria criteria={item.acceptanceCriteria} projectId={project.id} reviewItems={reviewItems} />}
         {checklistLists.length > 0 ? (
           <div className="rounded-lg border border-border bg-card p-5">
             <h2 className="text-sm font-semibold text-foreground">Checklist</h2>

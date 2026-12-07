@@ -64,6 +64,7 @@ function normalizeAttachment(record: ConnectorDeliveryAttachmentRecord): Connect
     url: normalizeText(record.url, 2048),
     dataUrl: normalizeText(record.dataUrl, 2_000_000),
     contentHash: normalizeText(record.contentHash, 128),
+    uploadedSha256: /^[a-f0-9]{64}$/.test(record.uploadedSha256 ?? '') ? record.uploadedSha256 : undefined,
     explicitReference: record.explicitReference === true,
     historical: record.historical === true,
     fallbackText: normalizeText(record.fallbackText, 500),

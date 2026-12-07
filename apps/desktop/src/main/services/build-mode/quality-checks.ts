@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { createHash } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 import { app, BrowserWindow } from 'electron';
@@ -12,6 +13,8 @@ import { buildDevProcessManager } from './dev-process-manager';
 import { resolvePathInWorkspace } from './file-service';
 import { listBuildModePresets } from '../../store/buildModePresets';
 import { getBundledNodePaths } from '../../utils/bundled-node';
+import { killProcessTree } from '../../utils/kill-process-tree';
+import { cleanWorkspaceRevision } from './workspace-revision';
 
 const DEFAULT_CHECK_ORDER: BuildQualityCheckKind[] = ['typecheck', 'lint', 'test', 'build', 'runtime-health', 'preview'];
 const OUTPUT_LIMIT = 16_000;
@@ -62,7 +65,7 @@ function buildCommandEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-async function runCommandCheck(kind: BuildQualityCheckKind, command: string | null | undefined, cwd: string): Promise<BuildQualityCheckResult> {
+async function runCommandCheck(kind: BuildQualityCheckKind, command: string | null | undefined, cwd: string, signal?: AbortSignal): Promise<BuildQualityCheckResult> {
   const startedAt = new Date().toISOString();
   const startedMs = Date.now();
   if (!command?.trim()) {
@@ -78,12 +81,14 @@ async function runCommandCheck(kind: BuildQualityCheckKind, command: string | nu
   }
 
   return await new Promise<BuildQualityCheckResult>((resolve) => {
+    signal?.throwIfAborted();
     let output = '';
     let settled = false;
     const child = spawn(command, {
       cwd,
       shell: true,
       windowsHide: true,
+      detached: process.platform !== 'win32',
       env: buildCommandEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -91,6 +96,8 @@ async function runCommandCheck(kind: BuildQualityCheckKind, command: string | nu
     const finish = (status: 'success' | 'failed', exitCode: number | null, summary: string) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', abort);
+      clearTimeout(timeout);
       resolve({
         kind,
         label: labelFor(kind),
@@ -105,15 +112,16 @@ async function runCommandCheck(kind: BuildQualityCheckKind, command: string | nu
       });
     };
 
+    const abort = () => {
+      killProcessTree(child.pid ?? 0);
+      finish('failed', null, 'Check cancelled.');
+    };
     const timeout = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
+      killProcessTree(child.pid ?? 0);
       finish('failed', null, `Timed out after ${Math.round(COMMAND_TIMEOUT_MS / 1000)}s.`);
     }, COMMAND_TIMEOUT_MS);
     timeout.unref?.();
+    signal?.addEventListener('abort', abort, { once: true });
 
     child.stdout?.on('data', (chunk: Buffer | string) => {
       output = trimOutput(output + chunk.toString());
@@ -133,9 +141,12 @@ async function runCommandCheck(kind: BuildQualityCheckKind, command: string | nu
   });
 }
 
-async function capturePreviewScreenshot(previewUrl: string, runId: string): Promise<string | null> {
+async function capturePreviewScreenshot(previewUrl: string, runId: string, signal?: AbortSignal): Promise<{ path: string; sha256: string } | null> {
   let window: BrowserWindow | null = null;
+  let deadline: NodeJS.Timeout | undefined;
+  let cancel: (() => void) | undefined;
   try {
+    signal?.throwIfAborted();
     window = new BrowserWindow({
       show: false,
       width: 1280,
@@ -146,27 +157,39 @@ async function capturePreviewScreenshot(previewUrl: string, runId: string): Prom
         contextIsolation: true,
       },
     });
-    await Promise.race([
-      window.loadURL(previewUrl),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('Preview screenshot timed out.')), 12_000)),
+    const preview = window;
+    const image = await Promise.race([
+      (async () => {
+        await preview.loadURL(previewUrl);
+        await new Promise(resolve => setTimeout(resolve, 600));
+        return preview.webContents.capturePage();
+      })(),
+      new Promise<never>((_, reject) => {
+        cancel = () => reject(new Error('Preview capture stopped.'));
+        deadline = setTimeout(cancel, 12_000);
+        signal?.addEventListener('abort', cancel, { once: true });
+      }),
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    const image = await window.webContents.capturePage();
+    if (image.isEmpty() || image.getSize().width < 1 || image.getSize().height < 1) return null;
+    const png = image.toPNG();
+    if (png.length < 33 || !png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return null;
     const dir = path.join(app.getPath('userData'), 'build-review-screenshots');
     fs.mkdirSync(dir, { recursive: true });
     const screenshotPath = path.join(dir, `${runId}.png`);
-    fs.writeFileSync(screenshotPath, image.toPNG());
-    return screenshotPath;
+    fs.writeFileSync(screenshotPath, png);
+    return { path: screenshotPath, sha256: createHash('sha256').update(png).digest('hex') };
   } catch {
     return null;
   } finally {
+    clearTimeout(deadline);
+    if (cancel) signal?.removeEventListener('abort', cancel);
     if (window && !window.isDestroyed()) {
       window.destroy();
     }
   }
 }
 
-async function runPreviewCheck(previewUrl: string | undefined, runId: string): Promise<BuildQualityCheckResult> {
+async function runPreviewCheck(previewUrl: string | undefined, runId: string, signal?: AbortSignal): Promise<BuildQualityCheckResult> {
   const startedAt = new Date().toISOString();
   const startedMs = Date.now();
   if (!previewUrl) {
@@ -184,12 +207,12 @@ async function runPreviewCheck(previewUrl: string | undefined, runId: string): P
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetch(previewUrl, { signal: controller.signal });
-    const artifactPath = response.ok ? await capturePreviewScreenshot(previewUrl, runId) : null;
+    const response = await fetch(previewUrl, { signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal });
+    const artifactPath = response.ok ? await capturePreviewScreenshot(previewUrl, runId, signal) : null;
     return {
       kind: 'preview',
       label: labelFor('preview'),
-      status: response.ok ? 'success' : 'failed',
+      status: response.ok && artifactPath ? 'success' : 'failed',
       startedAt,
       completedAt: new Date().toISOString(),
       durationMs: Date.now() - startedMs,
@@ -199,7 +222,8 @@ async function runPreviewCheck(previewUrl: string | undefined, runId: string): P
           ? `Preview responded with HTTP ${response.status}; screenshot was unavailable.`
         : `Preview returned HTTP ${response.status}.`,
       output: previewUrl,
-      artifactPath: artifactPath || undefined,
+      artifactPath: artifactPath?.path,
+      artifactSha256: artifactPath?.sha256,
       artifactLabel: artifactPath ? 'Preview screenshot' : undefined,
     };
   } catch (error) {
@@ -218,11 +242,14 @@ async function runPreviewCheck(previewUrl: string | undefined, runId: string): P
   }
 }
 
-export async function runBuildQualityChecks(request: BuildQualityCheckRunRequest): Promise<BuildQualityCheckRun> {
+export async function runBuildQualityChecks(request: BuildQualityCheckRunRequest, options?: { expectedRoot: string; signal?: AbortSignal }): Promise<BuildQualityCheckRun> {
   const agentId = String(request.agentId || '').trim();
   if (!agentId) throw new Error('agentId is required');
   const workspaceRelativePath = String(request.workspaceRelativePath || '.').trim() || '.';
   const workspaceRoot = resolvePathInWorkspace(agentId, workspaceRelativePath);
+  if (options && await fs.promises.realpath(workspaceRoot) !== options.expectedRoot) {
+    throw new Error('Configured Build checks point to a different project.');
+  }
   const snapshot = await buildDevProcessManager.getSnapshot(agentId, workspaceRelativePath);
   const activePresetList = listBuildModePresets(agentId);
   const activePreset = activePresetList.activePresetId
@@ -244,6 +271,7 @@ export async function runBuildQualityChecks(request: BuildQualityCheckRunRequest
   };
   const kinds = (request.kinds?.length ? request.kinds : DEFAULT_CHECK_ORDER)
     .filter((kind, index, array) => array.indexOf(kind) === index);
+  const before = kinds.includes('test') && commands.test ? cleanWorkspaceRevision(workspaceRoot) : undefined;
 
   const run: BuildQualityCheckRun = {
     id: createRunId(),
@@ -260,8 +288,10 @@ export async function runBuildQualityChecks(request: BuildQualityCheckRunRequest
   latestRuns.set(runKey(agentId, workspaceRelativePath), run);
 
   for (const kind of kinds) {
+    options?.signal?.throwIfAborted();
     if (kind === 'runtime-health') {
-      const status = snapshot.runtime.status === 'running' && snapshot.runtime.healthy !== false ? 'success' : 'skipped';
+      const { runtime } = await buildDevProcessManager.getSnapshot(agentId, workspaceRelativePath);
+      const status = runtime.status !== 'running' ? 'skipped' : runtime.healthy === true ? 'success' : 'failed';
       run.checks.push({
         kind,
         label: labelFor(kind),
@@ -269,27 +299,26 @@ export async function runBuildQualityChecks(request: BuildQualityCheckRunRequest
         startedAt: new Date().toISOString(),
         completedAt: new Date().toISOString(),
         durationMs: 0,
-        summary: snapshot.runtime.status === 'running'
-          ? (snapshot.runtime.healthMessage || (snapshot.runtime.healthy === false ? 'Runtime is unhealthy.' : 'Runtime is running.'))
+        summary: runtime.status === 'running'
+          ? (runtime.healthMessage || (runtime.healthy === true ? 'Runtime is healthy.' : 'Runtime health could not be confirmed.'))
           : 'Runtime is not running.',
       });
       continue;
     }
     if (kind === 'preview') {
-      run.checks.push(await runPreviewCheck(snapshot.runtime.previewUrl, run.id));
+      run.checks.push(await runPreviewCheck(snapshot.runtime.previewUrl, run.id, options?.signal));
       continue;
     }
-    run.checks.push(await runCommandCheck(kind, commands[kind], workspaceRoot));
+    run.checks.push(await runCommandCheck(kind, commands[kind], workspaceRoot, options?.signal));
     latestRuns.set(runKey(agentId, workspaceRelativePath), { ...run, checks: [...run.checks] });
   }
 
   const executed = run.checks.filter((check) => check.status !== 'skipped');
-  run.status = executed.length === 0
-    ? 'skipped'
-    : executed.some((check) => check.status === 'failed')
-      ? 'failed'
-      : 'success';
+  const requiredUnavailable = Boolean(request.kinds?.length && executed.length !== kinds.length);
+  run.status = requiredUnavailable || executed.some(check => check.status === 'failed') ? 'failed'
+    : executed.length ? 'success' : 'skipped';
   run.completedAt = new Date().toISOString();
+  if (before && cleanWorkspaceRevision(workspaceRoot) === before) run.workspaceRevision = before;
   latestRuns.set(runKey(agentId, workspaceRelativePath), run);
   return run;
 }

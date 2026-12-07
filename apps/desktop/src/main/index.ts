@@ -7,6 +7,7 @@ import type { MenuItemConstructorOptions } from 'electron';
 import { registerIPCHandlers } from './ipc/handlers';
 import { flushPendingTasks, getTask } from './store/taskHistory';
 import { reconcileStaleTasksOnStartup } from './store/taskHistory';
+import { cleanAbandonedPrivateSessions } from './runtime/private-session';
 import { getBuildTaskSession } from './store/buildTaskHistory';
 import { getSubagentRun } from './store/subagentRegistry';
 import { startSubagentRuntime } from './services/subagents/subagent-runtime';
@@ -49,6 +50,10 @@ import {
 
 // Early E2E flag detection - check command-line args before anything else
 // This must run synchronously at module load time
+// A test launch with its own profile must not take over the installed app's
+// protocol association or change the user's Windows login preference.
+const isolatedTestProfile = process.argv.includes('--e2e-skip-auth')
+  && process.argv.some(argument => argument.startsWith('--user-data-dir='));
 if (process.argv.includes('--e2e-skip-auth')) {
   (global as Record<string, unknown>).E2E_SKIP_AUTH = true;
 }
@@ -893,6 +898,7 @@ function createWindow() {
 }
 
 function applyLaunchAtLogin(enabled: boolean): void {
+  if (isolatedTestProfile) return;
   app.setLoginItemSettings({
     openAtLogin: enabled,
   });
@@ -923,6 +929,11 @@ if (!gotTheLock) {
   });
 
   app.whenReady().then(async () => {
+    try {
+      cleanAbandonedPrivateSessions();
+    } catch {
+      console.warn('[Incognito] Could not inspect temporary sessions for cleanup.');
+    }
     const stopSubagentRuntime = startSubagentRuntime();
     app.once('before-quit', stopSubagentRuntime);
     console.log('[Main] Electron app ready, version:', app.getVersion());
@@ -1061,7 +1072,7 @@ app.on('before-quit', (event) => {
 });
 
 // Handle custom protocol (accomplish://)
-app.setAsDefaultProtocolClient('accomplish');
+if (!isolatedTestProfile) app.setAsDefaultProtocolClient('accomplish');
 
 app.on('open-url', (event, url) => {
   event.preventDefault();

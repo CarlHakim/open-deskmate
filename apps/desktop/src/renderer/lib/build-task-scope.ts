@@ -1,0 +1,127 @@
+import type { BuildDeliverable } from '@accomplish/shared';
+
+export interface ApprovedBuildScope {
+  editPaths?: string[];
+  change: string;
+  check: string;
+  files: BuildDeliverable[];
+  sourceFiles?: string[];
+}
+
+export function isWorkspaceOutput(path: string): boolean {
+  const value = path.replace(/\\/g, '/');
+  return value.length > 0 && value.length <= 400 && !/[<>:"|?*\x00-\x1f]/.test(value)
+    && value.split('/').every(part => Boolean(part.trim()) && part !== '.' && part !== '..');
+}
+
+export function inferBuildDeliverables(prompt: string): BuildDeliverable[] {
+  const files = new Map<string, BuildDeliverable>();
+  const verbs = /(?:^|[.!?;\n]\s*|\b(?:then|and)\s+)\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?(create|generate|write a new|update|edit|modify|verify|validate|check)\s+(?:(?:the|a|an|these|following|two|both|new)\s+)*(?:(?:output\s+)?files?\s*(?::\s*|(?:named|called)\s+)?)?/gi;
+  // Only accept filenames immediately following a request verb or a list separator.
+  // A file mentioned as input ("using data.json") must not become a required output.
+  const fileToken = /^(?:["'\x60]([^"'\x60\r\n]+)["'\x60]|([a-z0-9_@.-]+(?:[\\\/][a-z0-9_@.-]+)*))(?=$|[\s,;.?!])/i;
+  for (const match of prompt.matchAll(verbs)) {
+    const verb = match[1].toLowerCase();
+    const operation = ['create', 'generate', 'write a new'].includes(verb) ? 'create'
+      : ['update', 'edit', 'modify'].includes(verb) ? 'update' : 'verify';
+    let tail = prompt.slice(match.index! + match[0].length);
+    for (let count = 0; count < 32; count += 1) {
+      const token = fileToken.exec(tail);
+      if (!token) break;
+      const path = (token[1] || token[2]).replace(/\.$/, '').replace(/\\/g, '/');
+      if (!isWorkspaceOutput(path) || !/(?:\.[a-z][a-z0-9]{0,12}|(?:^|\/)(?:README|LICENSE|Makefile|Dockerfile|Procfile))$/i.test(path)) break;
+      const format = /\.json$/i.test(path) ? 'json' : /\.csv$/i.test(path) ? 'csv' : undefined;
+      if (!files.has(path) || files.get(path)?.operation === 'verify') {
+        files.set(path, { path, operation, ...(format ? { format } : {}) });
+      }
+      tail = tail.slice(token[0].length);
+      const separator = /^\s*(?:,\s*(?:and\s+)?|and\s+)/i.exec(tail);
+      if (!separator) break;
+      tail = tail.slice(separator[0].length);
+    }
+  }
+  return [...files.values()];
+}
+
+export function needsBuildScopeReview(prompt: string): boolean {
+  // Informational requests stay conversational. A broad request to actually change
+  // something, even if a named project or source file is mentioned, needs a plan.
+  const words = prompt.toLowerCase().replace(/['’]/g, '').replace(/\s+/g, ' ').trim();
+  if (/\b(?:without (?:making|applying) (?:any )?changes|do not (?:modify|edit|change)|dont (?:modify|edit|change)|(?:suggestions?|recommendations?) only)\b/.test(words)) return false;
+  if (/^(?:what|how|why|which|list|suggest|recommend|describe|explain|tell me|review|scan|assess|audit)\b/.test(words)
+      && !/\b(?:and|then)\s+(?:make|do|apply|implement|fix|improve|optimi[sz]e)\b/.test(words)) return false;
+  return /\b(?:make|do|apply|implement|find)\s+(?:(?:the|some|any|a few|several|general|useful|necessary|recommended|possible|needed|further|performance|ui|ux)\s+)*improvements?\b/.test(words)
+    || /\b(?:improve|polish|optimi[sz]e|enhance|clean up|refactor|moderni[sz]e)\s+(?:(?:the|this|my|our|entire|whole|current|existing)\s+)*(?:application|app|project|repo(?:sitory)?|codebase|workspace|website|site|it|things)\b(?:[.!?]|$|\s+(?:overall|generally|as you see fit|wherever|where possible|in general)\b)/.test(words)
+    || /\b(?:make|leave)\s+(?:(?:the|this|my|our)\s+)?(?:app(?:lication)?|project|codebase|website|site|it|things|this|everything)\s+(?:better|faster|more reliable|more usable)\b/.test(words)
+    || /\b(?:fix|improve|change)\s+(?:whatever|anything|everything)\b/.test(words);
+}
+
+export function workspaceInputFiles(root: string, attachments: string[]): string[] {
+  const base = root.replace(/\\/g, '/').replace(/\/+$/, '') + '/';
+  const fold = (s: string) => /^(?:[a-z]:\/|\/\/)/i.test(base) ? s.toLowerCase() : s;
+  return attachments.map(file => file.replace(/\\/g, '/')).filter(file => fold(file).startsWith(fold(base)))
+    .map(file => file.slice(base.length)).filter(isWorkspaceOutput);
+}
+
+/** Only explicit source phrases establish inputs. Output names and incidental filenames stay outside this list. */
+function parseBuildInputs(prompt: string) {
+  const inputs = new Set<string>();
+  const phrases = /\b(?:using|based on|with (?:input|data) from|use|read|summari[sz]e|compare|analy[sz]e)\s+/gi;
+  const filename = /^(?:(?:the|both)\s+)?(?:(?:input |source |reference )?files?\s+(?:(?:named|called)\s+)?)?(?:["'\x60]([^"'\x60\r\n]+)["'\x60]|([a-z0-9_@.-]+(?:[\\\/][a-z0-9_@.-]+)*))(?=$|[\s.,;!?])/i;
+  const unnamed = /^(?:(?:the|a|an|our|my|this|that|latest|current|selected|attached|provided|original|reference|source|input|data)\s+)*(?:files?|spreadsheets?|datasets?|documents?|CSVs?|workbooks?)\b/i;
+  let needsChoice = false;
+  let alternatives = false;
+  for (const match of prompt.matchAll(phrases)) {
+    if (/\b(?:without|never|(?:do not|don't))\s*$/i.test(prompt.slice(0, match.index))) continue;
+    let tail = prompt.slice(match.index! + match[0].length);
+    // Keep requests for file formats, APIs and component types conversational.
+    while (tail) {
+      const token = filename.exec(tail);
+      const file = token && (token[1] || token[2]).replace(/\.$/, '').replace(/\\/g, '/');
+      if (!token || !file || !isWorkspaceOutput(file) || !/\.[a-z][a-z0-9]{0,12}$/i.test(file)) {
+        if (unnamed.test(tail) && !/\b(?:format|parser|loader|extension|API|component|picker|dialog)s?\b/i.test(tail.split(/[.,;\n]/, 1)[0])) needsChoice = true;
+        break;
+      }
+      inputs.add(file);
+      tail = tail.slice(token[0].length);
+      const separator = /^\s*(?:,\s*(?:and\s+)?|(?:and|or)\s+)/i.exec(tail);
+      if (!separator) break;
+      if (/\bor\b/i.test(separator[0])) alternatives = true;
+      tail = tail.slice(separator[0].length);
+    }
+  }
+  return { paths: [...inputs], needsChoice, alternatives };
+}
+
+export function namedBuildInputs(prompt: string): string[] {
+  return parseBuildInputs(prompt).paths;
+}
+
+export async function resolveBuildInputs(options: {
+  prompt: string; workspaceAttachments: string[]; hasAttachments: boolean; approved?: string[]; confirmed?: string[];
+}, unavailable: (paths: string[]) => Promise<string[]>) {
+  const parsed = parseBuildInputs(options.prompt);
+  const sources = [...new Set(options.confirmed ?? [...(options.approved ?? parsed.paths), ...options.workspaceAttachments])];
+  let issue = '';
+  if (sources.length > 20 || sources.some(file => !isWorkspaceOutput(file))) {
+    issue = 'Choose up to 20 exact paths inside the selected Build workspace.';
+  } else {
+    const missing = sources.length ? await unavailable(sources) : [];
+    if (missing.length) issue = 'Choose the exact workspace path for ' + missing.join(', ') + '.';
+    else if ((parsed.alternatives || (parsed.needsChoice && !options.hasAttachments)) && !options.confirmed?.length && !options.approved?.length) {
+      issue = 'Choose which source files the task should use.';
+    }
+  }
+  return { sources, issue };
+}
+
+export function approvedBuildInstructions(scope: ApprovedBuildScope): string {
+  return [
+    'User-approved scope for this turn:',
+    scope.change,
+    'Acceptance criteria:',
+    scope.check,
+    'Work only on the approved changes. If a different change is needed, stop and ask for approval.',
+    ...scope.files.map(file => 'Required output: ' + JSON.stringify(file)),
+  ].join('\n');
+}

@@ -22,3 +22,9 @@ it('does not carry a pause into another turn or replace other errors', () => {
   expect(getBuildUsageStop({ status: 'failed', activity: [finished, { ...finished, detail: 'Network error' }] })).toBeNull();
   expect(getBuildUsageStop({ status: 'completed', activity: [finished] })).toBeNull();
 });
+
+it('offers a budget resume for an interrupted pre-dispatch pause only', () => {
+  const error = 'Build paused before sending a model request. The remaining allowance is too small.';
+  expect(getBuildUsageStop({ status: 'interrupted', result: { status: 'error', error } })).toBe(error);
+  expect(getBuildUsageStop({ status: 'interrupted', result: { status: 'error', error: 'Stopped by user' } })).toBeNull();
+});

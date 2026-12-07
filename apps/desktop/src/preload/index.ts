@@ -6,6 +6,7 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron';
+import type { HarnessLabCommand, HarnessLabScope, HarnessLabView } from '@accomplish/shared';
 import type {
   AppConnectorExtensionConfig,
   AppConnectorExtensionConfigInput,
@@ -13,6 +14,7 @@ import type {
   AppConnectorRuntimeStatus,
   AppConnectorRuntimeTestResult,
   BuildBuildRequest,
+  BuildTokenBudgetStatus,
   BuildDiffEnforcementMode,
   BuildGitActionResult,
   BuildGitBackupBranch,
@@ -70,6 +72,7 @@ import type {
   PermissionResponse,
   ModelConfig,
   ProviderConfig,
+  Task,
   TaskConfig,
   AutomationDraftRequest,
   AutomationDraftResult,
@@ -95,6 +98,7 @@ import type {
   UsageProjectSummary,
   UsageProjectUpdate,
   UsageProjectWorkItem,
+  WorkboardBuildTestResult,
   UsageProjectWorkItemInput,
   UsageProjectWorkItemUpdate,
   ChecklistListPromptGenerateRequest,
@@ -237,6 +241,8 @@ const accomplishAPI = {
     ipcRenderer.invoke('task:start', config),
   cancelTask: (taskId: string): Promise<void> =>
     ipcRenderer.invoke('task:cancel', taskId),
+  steerBuildTask: (payload: { agentId: string; taskId: string; text: string }): Promise<void> =>
+    ipcRenderer.invoke('build-mode:steer', payload),
   interruptTask: (taskId: string): Promise<void> =>
     ipcRenderer.invoke('task:interrupt', taskId),
   getTask: (taskId: string, agentId?: string): Promise<unknown> =>
@@ -292,6 +298,9 @@ const accomplishAPI = {
       requiresBrowser?: boolean;
       buildMode?: boolean;
       buildWorkspaceRelativePath?: string;
+      buildBudgetScopeId?: string;
+      buildBaselineId?: string;
+      buildDeliverables?: import('@accomplish/shared').TaskConfig['buildDeliverables'];
     }
   ): Promise<unknown> =>
     ipcRenderer.invoke('session:resume', sessionId, prompt, taskId, attachedFiles, privacyMode, usageProjectId, options),
@@ -302,6 +311,7 @@ const accomplishAPI = {
 
   // Context window estimation (for live indicator in chat composer)
   estimateContextWindow: (payload: {
+    privacyMode?: 'normal' | 'incognito';
     prompt: string;
     taskId?: string;
     agentId?: string;
@@ -352,6 +362,8 @@ const accomplishAPI = {
     ipcRenderer.invoke('usage:project-budget-status:get', payload),
   listUsageProjectWorkItems: (payload: { projectId: string; includeArchived?: boolean }): Promise<UsageProjectWorkItem[]> =>
     ipcRenderer.invoke('usage:project-work-items:list', payload),
+  listWorkboardBuildTestResults: (projectId: string): Promise<WorkboardBuildTestResult[]> =>
+    ipcRenderer.invoke('usage:project-work-items:test-results', projectId),
   createUsageProjectWorkItem: (input: UsageProjectWorkItemInput): Promise<UsageProjectWorkItem> =>
     ipcRenderer.invoke('usage:project-work-items:create', input),
   updateUsageProjectWorkItem: (itemId: string, update: UsageProjectWorkItemUpdate): Promise<UsageProjectWorkItem> =>
@@ -764,6 +776,8 @@ const accomplishAPI = {
     ipcRenderer.on('build-mode:terminal:entry', listener);
     return () => ipcRenderer.removeListener('build-mode:terminal:entry', listener);
   },
+  harnessLab: (scope: HarnessLabScope, command: HarnessLabCommand): Promise<HarnessLabView> =>
+    ipcRenderer.invoke('harness-lab:command', scope, command),
   getBuildWorkspaceRoot: (payload: { agentId: string }): Promise<{ workspaceRoot: string }> =>
     ipcRenderer.invoke('build-mode:workspace:root', payload),
   openBuildWorkspacePath: (payload: { agentId: string; relativePath?: string }): Promise<{ ok: boolean; path: string; error?: string }> =>
@@ -772,6 +786,14 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:workspace:reveal', payload),
   getBuildWorkspaceFingerprint: (payload: { agentId: string; relativePath?: string }): Promise<BuildWorkspaceFingerprint> =>
     ipcRenderer.invoke('build-mode:workspace:fingerprint', payload),
+  inspectBuildScope: (payload: { agentId: string; relativePath?: string }): Promise<import('@accomplish/shared').BuildScopeInspection> =>
+    ipcRenderer.invoke('build-mode:workspace:inspect-scope', payload),
+  checkBuildInputPaths: (payload: { agentId: string; relativePath: string; paths: string[] }): Promise<string[]> =>
+    ipcRenderer.invoke('build-mode:workspace:check-inputs', payload),
+  saveBuildScope: (payload: { agentId: string; relativePath: string; checkpoint: string; scopeId: string; record: import('@accomplish/shared').BuildScopeRecord }): Promise<void> =>
+    ipcRenderer.invoke('build-mode:workspace:save-scope', payload),
+  decideBuildReview: (payload: { agentId: string; taskId: string; reviewId: string; accept: boolean; feedback?: string }): Promise<Task> =>
+    ipcRenderer.invoke('build-mode:workspace:decide-review', payload),
   getBuildWorkspaceTree: (payload: { agentId: string; relativePath?: string; depth?: number; includeHidden?: boolean; maxEntries?: number }): Promise<BuildFileTreeNode> =>
     ipcRenderer.invoke('build-mode:files:tree', payload),
   readBuildWorkspaceFile: (payload: { agentId: string; relativePath: string; workspaceRelativePath?: string }): Promise<BuildWorkspaceFileContent> =>
@@ -807,7 +829,9 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:git:mismatch:resolve', payload),
   initBuildGitRepository: (payload: { agentId: string; relativePath?: string }): Promise<BuildGitActionResult> =>
     ipcRenderer.invoke('build-mode:git:init', payload),
-  commitBuildGitChanges: (payload: { agentId: string; relativePath?: string; message: string }): Promise<BuildGitActionResult> =>
+  getBuildTaskCommitSelection: (payload: { agentId: string; relativePath?: string; baselineId: string }): Promise<Record<string, string>> =>
+    ipcRenderer.invoke('build-mode:git:commit-selection', payload),
+  commitBuildGitChanges: (payload: { agentId: string; relativePath?: string; message: string; paths?: string[]; review?: { baselineId: string; files: Record<string, string> } }): Promise<BuildGitActionResult> =>
     ipcRenderer.invoke('build-mode:git:commit', payload),
   addBuildGitRemote: (payload: { agentId: string; relativePath?: string } & BuildGitRemoteInput): Promise<BuildGitActionResult> =>
     ipcRenderer.invoke('build-mode:git:remote:add', payload),
@@ -851,8 +875,10 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:git:restore-backup', payload),
   listBuildGitReflog: (payload: { agentId: string; relativePath?: string }): Promise<{ entries: BuildGitReflogEntry[]; summary: BuildGitSummary }> =>
     ipcRenderer.invoke('build-mode:git:reflog:list', payload),
-  captureBuildWorkspaceBaseline: (payload: { agentId: string; relativePath?: string }): Promise<BuildWorkspaceBaselineCaptureResult> =>
+  captureBuildWorkspaceBaseline: (payload: { agentId: string; relativePath?: string; scopeId?: string }): Promise<BuildWorkspaceBaselineCaptureResult> =>
     ipcRenderer.invoke('build-mode:workspace:baseline:capture', payload),
+  listBuildWorkspaceBaselines: (payload: { agentId: string; relativePath: string; scopeId: string }): Promise<BuildWorkspaceBaselineCaptureResult[]> =>
+    ipcRenderer.invoke('build-mode:workspace:baseline:list', payload),
   resolveBuildWorkspaceBaseline: (payload: { agentId: string; baselineId: string; decision: 'approve' | 'reject' }): Promise<BuildWorkspaceBaselineResolveResult> =>
     ipcRenderer.invoke('build-mode:workspace:baseline:resolve', payload),
   exportBuildWorkspaceZip: (payload: { agentId: string; relativePath?: string; suggestedName?: string }): Promise<{ ok: boolean; filePath?: string; cancelled?: boolean }> =>
@@ -869,6 +895,10 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:history:list', payload),
   getBuildTaskHistorySession: (payload: { sessionId: string }): Promise<BuildTaskSession | null> =>
     ipcRenderer.invoke('build-mode:history:get', payload),
+  getBuildTokenBudget: (scopeId: string): Promise<BuildTokenBudgetStatus> =>
+    ipcRenderer.invoke('build-mode:token-budget:get', scopeId),
+  setBuildTokenBudget: (scopeId: string, limit: number): Promise<BuildTokenBudgetStatus> =>
+    ipcRenderer.invoke('build-mode:token-budget:set', scopeId, limit),
   createBuildTaskHistorySession: (payload: BuildTaskSessionCreateInput): Promise<BuildTaskSession> =>
     ipcRenderer.invoke('build-mode:history:create', payload),
   updateBuildTaskHistorySession: (payload: BuildTaskSessionUpdateInput): Promise<BuildTaskSession> =>

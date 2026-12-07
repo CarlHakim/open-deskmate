@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { TaskMessage } from '@accomplish/shared';
 import { AnswerActions, AnswerActionsProvider, makeAnswerFollowUp, makeReusableApproach } from '@/components/chat/AnswerActions';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { useAnswerFeedbackStore } from '@/stores/answerFeedbackStore';
 import { useSavedPromptsStore } from '@/stores/savedPromptsStore';
 
@@ -21,7 +22,7 @@ const view = (options: { taskId?: string; incognito?: boolean; canDraft?: boolea
   </AnswerActionsProvider>;
 const buildView = (canDraft = true) =>
   <AnswerActionsProvider taskId="task" buildSessionId="build-session" messages={messages} canDraft={canDraft} mode="build" onDraft={draft}>
-    <AnswerActions compact messageId="a" content={messages[1].content} />
+    <TooltipProvider delayDuration={0}><AnswerActions compact messageId="a" content={messages[1].content} /></TooltipProvider>
   </AnswerActionsProvider>;
 
 beforeEach(() => {
@@ -86,12 +87,6 @@ it('keeps Build answer actions in a compact row with a floating keyboard-accessi
   expect(row).not.toContainElement(menu);
   expect(within(menu).getAllByRole('menuitem').map(item => item.textContent))
     .toEqual(['Try another direction', 'Save this approach', 'Save to scrapbook']);
-  expect(within(menu).getByRole('menuitem', { name: 'Try another direction' }))
-    .toHaveAttribute('title', expect.stringContaining('to your draft'));
-  expect(within(menu).getByRole('menuitem', { name: 'Save this approach' }))
-    .toHaveAttribute('title', expect.stringContaining('prompt library'));
-  expect(within(menu).getByRole('menuitem', { name: 'Save to scrapbook' }))
-    .toHaveAttribute('title', expect.stringContaining('project scrapbook'));
   fireEvent.keyDown(menu, { key: 'Escape' });
   await waitFor(() => expect(trigger).toHaveFocus());
 
@@ -101,6 +96,32 @@ it('keeps Build answer actions in a compact row with a floating keyboard-accessi
   expect(screen.queryByRole('menu')).toBeNull();
 });
 
+it.each([
+  ['Try another direction', 'to your draft'],
+  ['Save this approach', 'prompt library'],
+  ['Save to scrapbook', 'project scrapbook'],
+])('uses a styled tooltip when hovering over %s', async (name, description) => {
+  render(buildView());
+  fireEvent.keyDown(screen.getByRole('button', { name: 'More answer actions' }), { key: 'Enter' });
+  const item = screen.getByRole('menuitem', { name });
+  expect(item).not.toHaveAttribute('title');
+  fireEvent.pointerMove(item, { pointerType: 'mouse' });
+  const tooltip = await screen.findByRole('tooltip');
+  expect(tooltip).toHaveTextContent(description);
+  expect(tooltip.parentElement).toHaveClass('bg-popover', 'text-popover-foreground', 'leading-relaxed');
+});
+
+it('explains why the alternative action is unavailable while Build is busy', async () => {
+  render(buildView(false));
+  fireEvent.keyDown(screen.getByRole('button', { name: 'More answer actions' }), { key: 'Enter' });
+  const alternative = screen.getByRole('menuitem', { name: 'Try another direction' });
+  expect(alternative).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.pointerMove(alternative, { pointerType: 'mouse' });
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('once the current task stops running');
+  fireEvent.click(alternative);
+  expect(draft).not.toHaveBeenCalled();
+});
+
 it('keeps both save dialogs available in Build while the agent is busy', async () => {
   render(buildView(false));
   const trigger = screen.getByRole('button', { name: 'More answer actions' });
@@ -108,9 +129,6 @@ it('keeps both save dialogs available in Build while the agent is busy', async (
   fireEvent.keyDown(trigger, { key: 'Enter' });
   const alternative = screen.getByRole('menuitem', { name: 'Try another direction' });
   expect(alternative).toHaveAttribute('aria-disabled', 'true');
-  expect(alternative).toHaveAttribute('title', expect.stringContaining('once the current task stops running'));
-  fireEvent.click(alternative);
-  expect(draft).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Save this approach' }));
   const save = await screen.findByRole('dialog', { name: 'Save this approach' });
   expect(within(save).getByLabelText('Reusable prompt')).toHaveValue(makeReusableApproach(messages[1].content, messages[0].content));

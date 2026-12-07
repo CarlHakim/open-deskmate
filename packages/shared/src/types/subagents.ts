@@ -4,6 +4,15 @@ import type { ToolsetId } from './toolsets';
 export type SubagentRunStatus = 'accepted' | 'running' | 'done' | 'error';
 export type SubagentRunResultStatus = 'success' | 'error' | 'interrupted';
 export type SubagentSpawnMode = 'run' | 'session';
+export interface SubagentAssignment {
+  shape: 'simple' | 'independent' | 'dependent';
+  specialistRole?: string;
+  requiredToolsets?: ToolsetId[];
+  /** A subset of the parent's currently authorized attachments. */
+  attachments?: string[];
+  /** Sibling findings to include in addition to hard prerequisites. */
+  contextRunIds?: string[];
+}
 export type SubagentSessionState = 'pending' | 'ready' | 'missing';
 export type SubagentProgressEventType =
   | 'started'
@@ -55,6 +64,7 @@ export interface SubagentExecutionPolicy {
 }
 
 export interface SubagentInheritedContext {
+  buildBudgetScopeId?: string;
   workingDirectory?: string;
   attachedFiles?: string[];
   privacyMode?: 'normal' | 'incognito';
@@ -119,6 +129,7 @@ export interface SubagentSupervisorState {
 }
 
 export interface SubagentSharedBlockedSource {
+  runIds?: string[];
   domain?: string;
   sourceUrl?: string;
   httpStatus?: number;
@@ -136,6 +147,7 @@ export interface SubagentSharedContext {
   blockedTools: string[];
   successfulFallbacks: string[];
   confirmedFindings: string[];
+  reportedFindings?: string[];
   openGaps: string[];
 }
 
@@ -147,6 +159,12 @@ export interface SubagentExpectedOutput {
   required?: boolean;
   path?: string;
   schema?: object;
+  /** Files normally need a new or changed fingerprint; verify allows an unchanged existing file. */
+  operation?: 'create' | 'update' | 'verify';
+  /** Exact shell command whose successful runtime receipt is required. */
+  command?: string;
+  /** Shared parent criterion for comparing independently obtained sibling results. */
+  criterionId?: string;
 }
 
 export interface SubagentResultBundleItem {
@@ -159,6 +177,9 @@ export interface SubagentResultBundleItem {
 }
 
 export interface SubagentResultBundle {
+  /** Produced by the host after checking each obligation independently. */
+  evidenceVersion?: 1;
+  evidenceIssues?: string[];
   summary?: string;
   partialReport?: string;
   finalReport?: string;
@@ -229,6 +250,12 @@ export interface SubagentBuildHandoffBundle {
 }
 
 export interface SubagentRunRecord {
+  assignment?: SubagentAssignment;
+  routingReason?: string;
+  expectedOutputBaselines?: Record<string, string | null>;
+  dependsOnRunIds?: string[];
+  /** Durable assignment awaiting successful sibling outputs. Removed on dispatch. */
+  pendingAssignment?: SubagentSpawnRequest;
   /** Persisted deduplication and budget for automatic parent supervision turns. */
   supervisionWake?: { key: string; attempts: number; requestedAt: string; error?: string };
   worktree?: { path: string; branch: string; sourcePath: string; baseCommit: string };
@@ -294,6 +321,8 @@ export interface SubagentRunTreeNode extends SubagentRunDetail {
 }
 
 export interface SubagentSpawnRequest {
+  assignment?: SubagentAssignment;
+  dependsOnRunIds?: string[];
   isolation?: 'shared' | 'worktree';
   ownedPaths?: string[];
   maxCostUsd?: number;
@@ -314,7 +343,8 @@ export interface SubagentSpawnRequest {
 }
 
 export interface SubagentSpawnResult {
-  status: 'accepted' | 'forbidden' | 'error';
+  status: 'accepted' | 'direct' | 'forbidden' | 'error';
+  routingReason?: string;
   runId?: string;
   childTaskId?: string;
   childSessionKey?: string;

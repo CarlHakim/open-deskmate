@@ -120,6 +120,15 @@ describe('agent always-on store defaults', () => {
     expect(getAgent('main')?.alwaysOnEnabled).toBe(true);
   });
 
+  it('retains the recall preference independently for each agent and through partial updates', async () => {
+    const { getAgent, upsertAgent } = await import('@main/store/agents');
+    expect(getAgent('main')?.chatRecallMode).toBe('full');
+    upsertAgent({ id: 'alternate', name: 'Alternate', chatRecallMode: 'focused' });
+    upsertAgent({ id: 'alternate', name: 'Renamed' });
+    expect(getAgent('alternate')?.chatRecallMode).toBe('focused');
+    expect(getAgent('main')?.chatRecallMode).toBe('full');
+  });
+
   it('preserves existing agent settings when only toggling always-on', async () => {
     const { getAgent, upsertAgent } = await import('@main/store/agents');
     const { setAgentAlwaysOnEnabled } = await import('@main/services/always-on-status');

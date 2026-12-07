@@ -1,4 +1,5 @@
 import { readFile } from 'fs/promises';
+import { createHash } from 'node:crypto';
 import { ChannelType, Client, GatewayIntentBits, Partials, type Message } from 'discord.js';
 import type {
   ConnectorDeliveryAttachmentRecord,
@@ -16,6 +17,7 @@ import { getGatewaySession } from '../store/gatewaySessions';
 import { stripReasoningForExternalReply } from '../runtime/task-message-reasoning';
 import {
   createConnectorDelivery,
+  readPreparedDelivery,
   filterConnectorDeliveryText,
   markConnectorDeliveryAttachmentFallback,
   markConnectorDeliveryAttachmentSent,
@@ -517,11 +519,7 @@ async function discordJsonApi(
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  const payload = await response.json().catch(() => ({} as { message?: string }));
-  if (!response.ok) {
-    throw new Error(payload?.message || response.statusText || `Discord ${endpoint} failed`);
-  }
-  return payload as Record<string, any>;
+  return discordReceipt(response, endpoint);
 }
 
 async function discordFormApi(
@@ -536,11 +534,16 @@ async function discordFormApi(
     },
     body: form,
   });
-  const payload = await response.json().catch(() => ({} as { message?: string }));
+  return discordReceipt(response, endpoint);
+}
+
+async function discordReceipt(response: Response, endpoint: string): Promise<Record<string, any>> {
+  const payload = await response.json().catch(() => undefined);
   if (!response.ok) {
-    throw new Error(payload?.message || response.statusText || `Discord ${endpoint} failed`);
+    throw Object.assign(new Error('Discord HTTP ' + response.status + ': ' + (payload?.message || 'Request rejected.')), { status: response.status });
   }
-  return payload as Record<string, any>;
+  if (endpoint.endsWith('/messages') && typeof payload?.id !== 'string') throw new Error('Discord delivery acknowledgment unavailable.');
+  return payload ?? {};
 }
 
 async function openDiscordDmChannel(token: string, targetId: string): Promise<string> {
@@ -572,7 +575,7 @@ async function sendDiscordAttachment(
   token: string,
   channelId: string,
   attachment: ConnectorDeliveryAttachmentRecord
-): Promise<void> {
+): Promise<string> {
   if (attachment.source === 'url') {
     throw new Error('Discord URL attachment upload is not supported.');
   }
@@ -596,6 +599,7 @@ async function sendDiscordAttachment(
   form.append('payload_json', JSON.stringify({ content: '' }));
   form.append('files[0]', new Blob([payload], { type: mimeType }), fileName);
   await discordFormApi(token, `/channels/${encodeURIComponent(channelId)}/messages`, form);
+  return createHash('sha256').update(buffer).digest('hex');
 }
 
 export async function sendDiscordOutboundMessage(params: {
@@ -620,18 +624,19 @@ export async function sendDiscordOutboundMessage(params: {
   if (!targetId) {
     throw new Error('Discord targetId is required.');
   }
-  const text = normalizeText(params.text);
-  if (!text) {
+  const text = params.text;
+  if (typeof text !== 'string' || !text.trim()) {
     throw new Error('Discord text is required.');
   }
 
   const targetKind = params.targetKind ?? 'channel';
-  const prepared = params.deliveryId
+  const existing = params.deliveryId && readPreparedDelivery(params.deliveryId, { ...params, connectorId: 'discord', targetId, targetKind }, params.attachments);
+  const prepared = existing
     ? {
-        record: { id: params.deliveryId },
+        record: existing,
         chunks: params.chunks ?? splitDiscordMessage(text, DISCORD_MESSAGE_LIMIT),
-        attachments: params.attachments ?? [],
-        silenced: false,
+        attachments: existing.attachments,
+        silenced: existing.silenced,
       }
     : createConnectorDelivery({
         connectorId: 'discord',
@@ -668,9 +673,13 @@ export async function sendDiscordOutboundMessage(params: {
         if (attachment.status === 'skipped') continue;
         try {
           await sendDiscordTyping(token, channelId);
-          await sendDiscordAttachment(token, channelId, attachment);
-          markConnectorDeliveryAttachmentSent(prepared.record.id, attachment.id);
+          const uploaded = await sendDiscordAttachment(token, channelId, attachment);
+          markConnectorDeliveryAttachmentSent(prepared.record.id, attachment.id, uploaded);
         } catch (error) {
+          const status = error instanceof Error && 'status' in error ? Number(error.status) : undefined;
+          const localInputError = error instanceof Error && (/^(Invalid attachment data URL|Attachment source is missing|Discord URL attachment upload is not supported)/.test(error.message) ||
+            ('code' in error && ['ENOENT', 'EACCES', 'EISDIR'].includes(String(error.code))));
+          if (!localInputError && !(status && status >= 400 && status < 500)) throw error;
           markConnectorDeliveryAttachmentFallback(prepared.record.id, attachment.id, error);
           await sendDiscordText(token, channelId, attachment.fallbackText || 'Attachment could not be uploaded.');
         }

@@ -167,7 +167,8 @@ export class TaskActivityRuntime {
       kind: 'tool_finished',
       title: message.toolName ? `Tool finished: ${message.toolName}` : 'Tool finished',
       detail: truncateDetail(message.content),
-      status: 'success',
+      status: message.toolExecution?.status === 'error' || (typeof message.toolExecution?.exitCode === 'number' && message.toolExecution.exitCode !== 0)
+        ? 'error' : 'success',
       toolName: message.toolName,
       messageId: message.id,
     });
@@ -224,8 +225,10 @@ export class TaskActivityRuntime {
         : 'error';
     this.emit({
       kind: 'task_finished',
-      title: result.status === 'success' ? 'Task finished' : result.status === 'interrupted' ? 'Task interrupted' : 'Task failed',
+      title: result.buildReview?.status === 'pending' ? 'Build ready for your review' : result.buildDeliverableChecks?.some(check => !check.passed) ? 'Build deliverables unfinished'
+        : result.status === 'success' ? 'Task finished' : result.status === 'interrupted' ? 'Task interrupted' : 'Task failed',
       detail: result.error,
+      ...(result.buildDeliverableChecks && { metadata: { buildDeliverableChecks: result.buildDeliverableChecks } }),
       status,
       recoverable: result.status === 'error' ? true : undefined,
     });

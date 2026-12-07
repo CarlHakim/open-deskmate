@@ -68,6 +68,7 @@ export interface OpenCodeToolUseMessage extends OpenCodeMessageBase {
       status: 'pending' | 'running' | 'completed' | 'error';
       input?: unknown;
       output?: string;
+      metadata?: { exit?: number; exitCode?: number };
     };
     time?: {
       start: number;
@@ -122,6 +123,7 @@ export interface OpenCodeErrorMessage extends OpenCodeMessageBase {
   type: 'error';
   error: string;
   code?: string;
+  buildNoRequestsDispatched?: boolean;
 }
 
 /** All OpenCode message types */

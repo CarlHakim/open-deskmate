@@ -22,6 +22,7 @@ vi.mock('electron-store', () => {
 
 import {
   createConnectorDelivery,
+  readPreparedDelivery,
   filterConnectorDeliveryText,
   formatTelegramConnectorMarkdown,
   prepareConnectorDeliveryAttachments,
@@ -175,7 +176,7 @@ describe('connector delivery reliability', () => {
     await sendConnectorDeliveryChunks(delivery.record.id, delivery.chunks, async () => {
       attempts += 1;
       if (attempts === 1) {
-        throw new Error('503 temporary outage');
+        throw new Error('HTTP 429 too many requests');
       }
     }, { maxRetries: 1, retryBaseDelayMs: 0 });
 
@@ -183,6 +184,31 @@ describe('connector delivery reliability', () => {
     expect(record.status).toBe('sent');
     expect(record.retryCount).toBe(1);
     expect(record.attempts.map((attempt) => attempt.status)).toEqual(['retrying', 'sent']);
+  });
+
+  it('reconstructs public formatting at the destination and checks immutable chunk receipts', async () => {
+    const text = 'x'.repeat(199) + '😀\n\n    code\n\n\nlast  ';
+    const delivery = createConnectorDelivery({ connectorId: 'telegram', text, splitLimit: 200 });
+    const received: string[] = [];
+    const send = async (chunk: string) => { received.push(chunk); };
+    const afterChunks = vi.fn(async () => {});
+    await expect(sendConnectorDeliveryChunks(delivery.record.id, delivery.chunks.map(c => c.replace('x', 'y')), send)).rejects.toThrow('differs');
+    await Promise.all([1, 2].map(() => sendConnectorDeliveryChunks(delivery.record.id, delivery.chunks, send, { afterChunks })));
+    expect(received.join('')).toBe(text);
+    expect(received.every(chunk => !/[\uD800-\uDBFF]$/.test(chunk))).toBe(true);
+    expect(afterChunks).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops at a lost acknowledgment and retains the confirmed prefix on replay', async () => {
+    const delivery = createConnectorDelivery({ connectorId: 'telegram', text: 'a'.repeat(350), splitLimit: 200 });
+    const received: string[] = [];
+    const send = async (chunk: string, index: number) => {
+      received.push(chunk);
+      if (index === 1) throw new Error('timeout');
+    };
+    await expect(sendConnectorDeliveryChunks(delivery.record.id, delivery.chunks, send)).rejects.toThrow('1 of 2');
+    await expect(sendConnectorDeliveryChunks(delivery.record.id, delivery.chunks, send)).rejects.toThrow('Check the destination');
+    expect(received).toEqual(delivery.chunks);
   });
 
   it('serializes sends for the same connector thread', async () => {
@@ -230,6 +256,19 @@ describe('connector delivery reliability', () => {
     releaseFirst();
     await Promise.all([firstSend, secondSend]);
     expect(order).toEqual(['first-start', 'first-end', 'second']);
+  });
+
+  it('pins the content, attachment and destination before delivering a prepared message', () => {
+    const destination = { connectorId: 'telegram' as const, targetId: 'recipient', targetKind: 'dm' as const, threadId: 'topic' };
+    const message = '  report\n' + '  indented row\r\n'.repeat(30);
+    const delivery = createConnectorDelivery({ ...destination, text: message, splitLimit: 200, attachmentMode: 'upload',
+      attachments: [{ id: 'report', kind: 'file', name: 'result.txt', dataUrl: 'data:text/plain;base64,UkVTVUxU' }] });
+    const original = readPreparedDelivery(delivery.record.id, destination, delivery.attachments);
+    expect(original.attachments[0].dataUrl).toBe('data:text/plain;base64,UkVTVUxU');
+    expect(delivery.chunks.join('')).toBe(message);
+    expect(() => readPreparedDelivery(original.id, { ...destination, targetId: 'other' })).toThrow(/destination/);
+    expect(() => readPreparedDelivery(original.id, { ...destination, threadId: 'another-topic' })).toThrow(/destination/);
+    expect(() => readPreparedDelivery(original.id, destination, [{ ...delivery.attachments[0], dataUrl: 'changed' }])).toThrow(/attachments/);
   });
 
   it('records permanent failure reason and degraded health', async () => {

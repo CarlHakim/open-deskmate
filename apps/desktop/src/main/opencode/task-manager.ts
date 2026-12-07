@@ -16,6 +16,12 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import { detectTaskNeedsBrowser } from '../services/task-intent';
+import { buildDeliverableRepair, prepareBuildDeliverables, verifyBuildDeliverables } from '../services/build-mode/deliverable-contract';
+import { getBuildReviewRequirement, MissingBuildInputError } from '../services/build-mode/task-scope';
+import { inspectEditBoundary, prepareEditBoundary } from '../services/build-mode/scope-drift';
+import { randomUUID } from 'node:crypto';
+import { finishRecordedBuild } from '../services/harness-lab/recorded-builds';
+import { resolveBuildHarnessForTask, watchBuildCanary } from '../services/harness-lab/task-version';
 import type {
   TaskConfig,
   Task,
@@ -441,6 +447,8 @@ export interface TaskCallbacks {
  * Internal representation of a managed task
  */
 interface ManagedTask {
+  verification?: AbortController;
+  stopRequested?: boolean;
   taskId: string;
   adapter: OpenCodeAdapter;
   config: TaskConfig;
@@ -474,6 +482,7 @@ const DEFAULT_MAX_CONCURRENT_TASKS = 10;
 export class TaskManager {
   private activeTasks: Map<string, ManagedTask> = new Map();
   private taskQueue: QueuedTask[] = [];
+  private admitting = new Set<string>();
   private maxConcurrentTasks: number;
 
   constructor(options?: { maxConcurrentTasks?: number }) {
@@ -489,25 +498,20 @@ export class TaskManager {
     config: TaskConfig,
     callbacks: TaskCallbacks
   ): Promise<Task> {
-    // Check if CLI is installed
-    const cliInstalled = await isOpenCodeCliInstalled();
-    if (!cliInstalled) {
-      throw new OpenCodeCliNotFoundError();
-    }
-
-    // Check if task already exists (either running or queued)
-    if (this.activeTasks.has(taskId) || this.taskQueue.some(q => q.taskId === taskId)) {
+    if (this.admitting.has(taskId) || this.activeTasks.has(taskId) || this.taskQueue.some(q => q.taskId === taskId)) {
       throw new Error(`Task ${taskId} is already running or queued`);
     }
-
-    // If at max concurrent tasks, queue this one
-    if (this.activeTasks.size >= this.maxConcurrentTasks) {
-      console.log(`[TaskManager] At max concurrent tasks (${this.maxConcurrentTasks}). Queueing task ${taskId}`);
-      return this.queueTask(taskId, config, callbacks);
+    this.admitting.add(taskId);
+    try {
+      if (!await isOpenCodeCliInstalled()) throw new OpenCodeCliNotFoundError();
+      await resolveBuildHarnessForTask(taskId, config, true);
+      if (this.activeTasks.size >= this.maxConcurrentTasks) {
+        return this.queueTask(taskId, config, callbacks);
+      }
+      return this.executeTask(taskId, config, callbacks);
+    } finally {
+      this.admitting.delete(taskId);
     }
-
-    // Execute immediately (parallel execution)
-    return this.executeTask(taskId, config, callbacks);
   }
 
   /**
@@ -561,7 +565,14 @@ export class TaskManager {
     };
 
     // Create a new adapter instance for this task
-    const adapter = new OpenCodeAdapter(taskId);
+    let adapter = new OpenCodeAdapter(taskId);
+    let contract: Awaited<ReturnType<typeof prepareBuildDeliverables>>;
+    let repairChecks: TaskResult['buildDeliverableChecks'];
+    let ownerReview: (Pick<NonNullable<TaskResult['buildReview']>, 'checkpoint' | 'criterion' | 'scopeChangeFingerprint'>) | undefined;
+    let editBoundary: Awaited<ReturnType<typeof prepareEditBoundary>>;
+    let terminal = false;
+    const canary = watchBuildCanary(taskId, config);
+    let delivered = false;
 
     // Wire up event listeners
     const onMessage = (message: OpenCodeMessage) => {
@@ -579,18 +590,67 @@ export class TaskManager {
     const completionCleanupDelayMs = 150;
     const scheduleCleanup = () => {
       setTimeout(() => {
+        if (this.activeTasks.get(taskId) !== managedTask) return;
         this.cleanupTask(taskId);
         this.processQueue();
       }, completionCleanupDelayMs);
     };
 
-    const onComplete = (result: TaskResult) => {
-      callbacks.onComplete(result);
-      // Auto-cleanup on completion and process queue
+    const finish = (result: TaskResult) => {
+      if (delivered || this.activeTasks.get(taskId) !== managedTask) return;
+      delivered = true;
+      if (result.status === 'success' && ownerReview) {
+        result = { ...result, status: 'interrupted', error: 'Build awaits your review of the approved acceptance criterion.',
+          buildReview: { ...ownerReview, id: randomUUID(), status: 'pending' } };
+      }
+      canary?.(result);
+      if (config.buildMode && config.privacyMode !== 'incognito') finishRecordedBuild(taskId, result);
+      callbacks.onComplete(repairChecks && !result.buildDeliverableChecks
+        ? { ...result, buildNoRequestsDispatched: undefined, buildDeliverableChecks: repairChecks }
+        : result);
       scheduleCleanup();
     };
 
+    const finishVerified = (result: TaskResult) => {
+      if (!editBoundary || result.status !== 'success') { finish(result); return; }
+      void inspectEditBoundary(editBoundary).then(drift => {
+        if (drift) ownerReview = { checkpoint: runtimeConfig.buildBaselineId!, scopeChangeFingerprint: drift.fingerprint,
+          criterion: [ownerReview?.criterion, drift.explanation].filter(Boolean).join('\n\n') };
+        finish(managedTask.stopRequested ? { ...result, status: 'interrupted' } : result);
+      }).catch(() => finish({ ...result, status: 'interrupted', error: 'Could not verify the current project against its approved edit scope.' }));
+    };
+    const onComplete = (result: TaskResult) => {
+      if (terminal) return;
+      terminal = true;
+      if (!contract || result.status !== 'success') { finishVerified(result); return; }
+      const current = contract;
+      managedTask.verification = new AbortController();
+      void verifyBuildDeliverables(current, result, { signal: managedTask.verification.signal }).then(async verified => {
+        if (this.activeTasks.get(taskId) !== managedTask) return;
+        if (managedTask.stopRequested) { finish({ ...verified, status: 'interrupted' }); return; }
+        const repair = !repairChecks && buildDeliverableRepair(current, verified);
+        if (!repair) { finishVerified(verified); return; }
+        repairChecks = verified.buildDeliverableChecks;
+        const sessionId = result.sessionId || adapter.getSessionId() || undefined;
+        cleanup();
+        adapter = new OpenCodeAdapter(taskId);
+        managedTask.adapter = adapter;
+        attachListeners();
+        terminal = false;
+        callbacks.onProgress({ stage: 'working', message: 'Repairing unfinished Build deliverables within the remaining task allowance.' });
+        await adapter.startTask({ ...runtimeConfig, taskId, sessionId,
+          prompt: sessionId ? repair : runtimeConfig.prompt + '\n\n' + repair,
+          attachedFiles: sessionId ? undefined : runtimeConfig.attachedFiles }, true);
+      }).catch(error => finish({ ...result, status: 'interrupted',
+        error: 'Could not finish the approved Build deliverables. ' + (error instanceof Error ? error.message : String(error)),
+        buildDeliverableChecks: repairChecks }));
+    };
+
     const onError = (error: Error) => {
+      if (terminal) return;
+      terminal = true;
+      if (repairChecks) { finish({ status: 'interrupted', sessionId: adapter.getSessionId() || undefined, error: 'Build repair paused. ' + error.message }); return; }
+      delivered = true;
       callbacks.onError(error);
       // Auto-cleanup on error and process queue
       scheduleCleanup();
@@ -601,12 +661,15 @@ export class TaskManager {
     };
 
     // Attach listeners
-    adapter.on('message', onMessage);
-    adapter.on('progress', onProgress);
-    adapter.on('permission-request', onPermissionRequest);
-    adapter.on('complete', onComplete);
-    adapter.on('error', onError);
-    adapter.on('debug', onDebug);
+    const attachListeners = () => {
+      adapter.on('message', onMessage);
+      adapter.on('progress', onProgress);
+      adapter.on('permission-request', onPermissionRequest);
+      adapter.on('complete', onComplete);
+      adapter.on('error', onError);
+      adapter.on('debug', onDebug);
+    };
+    attachListeners();
 
     // Create cleanup function
     const cleanup = () => {
@@ -648,6 +711,35 @@ export class TaskManager {
     // This allows the UI to navigate immediately while setup happens
     (async () => {
       try {
+        if (runtimeConfig.recoveryHold) {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          const hold = runtimeConfig.recoveryHold;
+          finish({ status: 'interrupted', sessionId: hold.sessionId, recoveryHold: hold, buildNoRequestsDispatched: true,
+            error: 'The saved runner session is damaged. The last recorded ' + hold.action + ' action was ' + hold.outcome
+              + '. Check its effect, then reply “I reviewed the previous actions.” followed by your next instruction.' });
+          return;
+        }
+        ownerReview = getBuildReviewRequirement(runtimeConfig);
+        if (runtimeConfig.buildMode && runtimeConfig.buildBaselineId) editBoundary = await prepareEditBoundary(runtimeConfig);
+        if (runtimeConfig.buildMode && runtimeConfig.buildDeliverables?.length) {
+          contract = await prepareBuildDeliverables(runtimeConfig);
+          if (contract) {
+            const conflicts = contract.outputs.filter((rule, i) => rule.operation === 'create'
+              ? contract!.before[i] !== null : rule.operation === 'update' && contract!.before[i] === null);
+            if (conflicts.length) {
+              const checks = conflicts.map(rule => ({ path: rule.path, passed: false,
+                detail: rule.operation === 'create' ? 'The file already exists. Choose a new name or approve an update.' : 'There is no existing file to update.' }));
+              finish({ status: 'interrupted', buildNoRequestsDispatched: true, buildDeliverableChecks: checks,
+                error: 'Build paused before dispatch. ' + checks.map(check => check.path + ': ' + check.detail).join('\n') });
+              return;
+            }
+            runtimeConfig.prompt += '\n\nApproved Build deliverables (relative to this project):\n' + JSON.stringify(contract.outputs);
+          }
+        }
+        if (this.activeTasks.get(taskId) !== managedTask || managedTask.stopRequested) {
+          finish({ status: 'interrupted' });
+          return;
+        }
         // Ensure browser stack only when the task actually needs web automation.
         if (needsBrowser) {
           await ensureDevBrowserServer(callbacks.onProgress);
@@ -656,8 +748,16 @@ export class TaskManager {
         }
 
         // Now start the agent
+        if (this.activeTasks.get(taskId) !== managedTask || managedTask.stopRequested) {
+          finish({ status: 'interrupted' });
+          return;
+        }
         await adapter.startTask({ ...runtimeConfig, taskId });
       } catch (error) {
+        if (error instanceof MissingBuildInputError) {
+          finish({ status: 'interrupted', sessionId: runtimeConfig.sessionId, buildMissingInputs: error.paths, buildNoRequestsDispatched: true, error: error.message });
+          return;
+        }
         // Cleanup on failure and process queue
         callbacks.onError(error instanceof Error ? error : new Error(String(error)));
         scheduleCleanup();
@@ -700,7 +800,7 @@ export class TaskManager {
     const queueIndex = this.taskQueue.findIndex(q => q.taskId === taskId);
     if (queueIndex !== -1) {
       console.log(`[TaskManager] Cancelling queued task ${taskId}`);
-      this.taskQueue.splice(queueIndex, 1);
+      this.cancelQueuedTask(taskId);
       return;
     }
 
@@ -712,6 +812,8 @@ export class TaskManager {
     }
 
     console.log(`[TaskManager] Cancelling running task ${taskId}`);
+    managedTask.stopRequested = true;
+    managedTask.verification?.abort();
 
     try {
       await managedTask.adapter.cancelTask();
@@ -735,6 +837,8 @@ export class TaskManager {
     }
 
     console.log(`[TaskManager] Interrupting task ${taskId}`);
+    managedTask.stopRequested = true;
+    managedTask.verification?.abort();
     await managedTask.adapter.interruptTask();
   }
 
@@ -749,7 +853,8 @@ export class TaskManager {
     }
 
     console.log(`[TaskManager] Removing task ${taskId} from queue`);
-    this.taskQueue.splice(queueIndex, 1);
+    const [queued] = this.taskQueue.splice(queueIndex, 1);
+    queued.callbacks.onComplete({ status: 'interrupted', error: 'Task cancelled before dispatch.' });
     return true;
   }
 
@@ -851,6 +956,7 @@ export class TaskManager {
     const managedTask = this.activeTasks.get(taskId);
     if (managedTask) {
       console.log(`[TaskManager] Cleaning up task ${taskId}`);
+      managedTask.verification?.abort();
       managedTask.cleanup();
       this.activeTasks.delete(taskId);
       console.log(`[TaskManager] Task ${taskId} cleaned up. Active tasks: ${this.activeTasks.size}`);
@@ -869,6 +975,7 @@ export class TaskManager {
 
     for (const [taskId, managedTask] of this.activeTasks) {
       try {
+        managedTask.verification?.abort();
         managedTask.cleanup();
       } catch (error) {
         console.error(`[TaskManager] Error cleaning up task ${taskId}:`, error);

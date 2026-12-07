@@ -9,7 +9,8 @@ import { CornerDownLeft, Loader2, Folder, FolderOpen, X, FileText, Settings, Mic
 import SavedPromptsDialog from '../layout/SavedPromptsDialog';
 import BuildProjectWorkPopup from '../build/BuildProjectWorkPopup';
 import { useSavedPromptsStore } from '../../stores/savedPromptsStore';
-import { useAttachmentStore } from '../../stores/attachmentStore';
+import { useChatAttachmentStore } from '../../stores/attachmentStore';
+import { CHAT_PRIVACY_HELP } from '@/lib/private-chat-draft';
 import { useVoiceWakeTalkMode } from '../../hooks/useVoiceWakeTalkMode';
 import ContextWindowIndicator from '../chat/ContextWindowIndicator';
 import ContextInspector from '../chat/ContextInspector';
@@ -61,6 +62,7 @@ interface TaskInputBarProps {
   autoFocus?: boolean;
   defaultWorkingFolder?: string | null;
   initialWorkingFolder?: string;
+  initialText?: string;
   onPlanNextJobs?: () => void | Promise<void>;
   planningJobs?: boolean;
   agentId?: string;
@@ -79,6 +81,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
   autoFocus = false,
   defaultWorkingFolder = null,
   initialWorkingFolder,
+  initialText = '',
   onPlanNextJobs,
   planningJobs = false,
   agentId,
@@ -91,7 +94,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
   const isActionDisabled = disabled || isLoading;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const accomplish = getAccomplish();
-  const [text, setText] = useState('');
+  const [text, setText] = useState(initialText);
   const [selectedSlashIndex, setSelectedSlashIndex] = useState(0);
   const textRef = useRef(text);
   textRef.current = text;
@@ -137,10 +140,8 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
   const [savedPromptsMode, setSavedPromptsMode] = useState<'select' | 'manage'>('select');
   const [savedPromptsIncludeRecipes, setSavedPromptsIncludeRecipes] = useState(true);
   const [projectWorkPopupOpen, setProjectWorkPopupOpen] = useState(false);
-  const attachedFiles = useAttachmentStore((state) => state.files);
-  const addAttachedFiles = useAttachmentStore((state) => state.addFiles);
-  const removeAttachedFile = useAttachmentStore((state) => state.removeFile);
-  const clearAttachedFiles = useAttachmentStore((state) => state.clearFiles);
+  const attachmentStore = useChatAttachmentStore(privacyMode === 'incognito');
+  const { files: attachedFiles, addFiles: addAttachedFiles, removeFile: removeAttachedFile, clearFiles: clearAttachedFiles } = attachmentStore();
   const { prompts, loadPrompts } = useSavedPromptsStore();
   const promptPickerCount = prompts.length + BUILD_RECIPES.length;
 
@@ -204,8 +205,8 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
   }, [projectWorkPopupOpen, draftUsageProjectId]);
 
   useEffect(() => {
-    promptHistoryEntriesRef.current = readPromptHistory(CHAT_PROMPT_HISTORY_STORAGE_KEY);
-  }, []);
+    promptHistoryEntriesRef.current = privacyMode === 'incognito' ? [] : readPromptHistory(CHAT_PROMPT_HISTORY_STORAGE_KEY);
+  }, [privacyMode]);
 
   const resetPromptHistoryNavigation = useCallback(() => {
     promptHistoryCursorRef.current = null;
@@ -323,6 +324,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
       accomplish
         .estimateContextWindow({
           prompt: text,
+          privacyMode,
           taskId,
           agentId,
           attachedFiles: attachedFiles.length ? attachedFiles : undefined,
@@ -341,7 +343,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
       cancelled = true;
       clearTimeout(timeout);
     };
-  }, [accomplish, text, attachedFiles, agentId, taskId]);
+  }, [accomplish, text, attachedFiles, agentId, taskId, privacyMode]);
 
   // Apply default working folder if provided and no custom folder set
   useEffect(() => {
@@ -690,7 +692,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
                   ? 'border-amber-500/60 bg-amber-500/20 text-amber-700'
                   : 'border-border/70 bg-background/85 text-foreground/80 hover:border-border hover:bg-background hover:text-foreground'
               }`}
-              title="Toggle incognito mode for this task/session"
+              title={CHAT_PRIVACY_HELP}
               aria-label="Toggle incognito mode for this task/session"
               data-option-label="Incognito"
               aria-pressed={privacyMode === 'incognito'}

@@ -7,11 +7,13 @@
  */
 
 import http from 'http';
+import { resolveToolScope } from './runtime/task-tool-scope';
 import {
   describeToolDiscoveryTarget,
   enableTaskScopedTools,
   listEnabledTaskTools,
   searchToolsetsAndTools,
+  type ToolDiscoveryAuditHook,
 } from './services/toolsets';
 import { summarizeCustomMcpRegistry } from './opencode/custom-mcp-registry';
 import type {
@@ -136,7 +138,7 @@ async function proxyWebFetch(data: Record<string, unknown>) {
 
   const response = await fetch(parsed.toString(), {
     headers: {
-      'User-Agent': 'OpenDeskmate/0.6.1 deferred-tool-discovery',
+      'User-Agent': 'OpenDeskmate/0.6.2 deferred-tool-discovery',
       Accept: 'text/html,application/xhtml+xml,application/xml,text/plain,application/json;q=0.9,*/*;q=0.8',
     },
   });
@@ -160,7 +162,9 @@ async function proxyWebFetch(data: Record<string, unknown>) {
 /**
  * Create and start the HTTP server for deferred tool-discovery requests.
  */
-export function startToolDiscoveryApiServer(): http.Server {
+type FixtureDiscovery = { resolveScope: typeof resolveToolScope; audit: ToolDiscoveryAuditHook };
+
+export function startToolDiscoveryApiServer(port = TOOL_DISCOVERY_API_PORT, fixture?: FixtureDiscovery): http.Server {
   const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -180,12 +184,15 @@ export function startToolDiscoveryApiServer(): http.Server {
       '/tools/webfetch',
     ]);
 
-    if (req.method !== 'POST' || !allowedPaths.has(req.url || '')) {
+    if (req.method !== 'POST' || !allowedPaths.has(req.url || '') ||
+        (fixture && req.url === '/tools/webfetch')) {
       sendJson(res, 404, { ok: false, error: 'not_found' });
       return;
     }
 
     let body = '';
+    const scope = (fixture?.resolveScope ?? resolveToolScope)(req.headers);
+    if (!scope) { sendJson(res, 403, { ok: false, error: 'Active tool session required.' }); return; }
     for await (const chunk of req) {
       body += chunk;
       if (body.length > 256_000) {
@@ -197,6 +204,7 @@ export function startToolDiscoveryApiServer(): http.Server {
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(body || '{}') as Record<string, unknown>;
+      data = { ...data, taskId: scope.taskId, agentId: scope.agentId };
     } catch {
       sendJson(res, 400, { ok: false, error: 'invalid_json' });
       return;
@@ -205,12 +213,14 @@ export function startToolDiscoveryApiServer(): http.Server {
     try {
       if (req.url === '/tools/search') {
         const query = normalizeText(data.query, 256);
-        sendJson(res, 200, { ok: true, result: withCustomMcpRegistryForSearch(searchToolsetsAndTools(query), query) });
+        const found = searchToolsetsAndTools(query);
+        sendJson(res, 200, { ok: true, result: fixture ? found : withCustomMcpRegistryForSearch(found, query) });
         return;
       }
       if (req.url === '/tools/describe') {
         const name = normalizeText(data.name, 256);
-        sendJson(res, 200, { ok: true, result: withCustomMcpRegistryForDescribe(describeToolDiscoveryTarget(name), name) });
+        const found = describeToolDiscoveryTarget(name);
+        sendJson(res, 200, { ok: true, result: fixture ? found : withCustomMcpRegistryForDescribe(found, name) });
         return;
       }
       if (req.url === '/tools/enabled-list') {
@@ -221,6 +231,7 @@ export function startToolDiscoveryApiServer(): http.Server {
         const context = getRuntimeContext(data);
         const result = await enableTaskScopedTools({
           ...context,
+          audit: fixture?.audit,
           request: {
             taskId: context.taskId,
             agentId: context.agentId,
@@ -245,8 +256,8 @@ export function startToolDiscoveryApiServer(): http.Server {
     }
   });
 
-  server.listen(TOOL_DISCOVERY_API_PORT, '127.0.0.1', () => {
-    console.log(`[ToolDiscovery API] Server listening on port ${TOOL_DISCOVERY_API_PORT}`);
+  server.listen(port, '127.0.0.1', () => {
+    if (!fixture) console.log(`[ToolDiscovery API] Server listening on port ${port}`);
   });
 
   server.on('error', (err) => {

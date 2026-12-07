@@ -150,6 +150,17 @@ describe('Fresh Install Cleanup Integration', () => {
       expect(result).toBe(false);
     });
 
+    it('preserves Windows profiles when an install folder name contains .app', async () => {
+      (app as unknown as { isPackaged: boolean }).isPackaged = true;
+      mockGetPath.mockImplementation((name: string) => name === 'exe'
+        ? 'C:\\Programs\\desktop.apps\\Open Deskmate.exe'
+        : 'C:\\Profile\\Open Deskmate');
+      expect(await checkAndCleanupFreshInstall()).toBe(false);
+      expect(mockClearAppSettings).not.toHaveBeenCalled();
+      expect(mockClearTaskHistoryStore).not.toHaveBeenCalled();
+      expect(mockClearSecureStorage).not.toHaveBeenCalled();
+    });
+
     it('should return false on first install (no existing data)', async () => {
       // Arrange - packaged mode, valid bundle, but no existing data
       (app as unknown as { isPackaged: boolean }).isPackaged = true;

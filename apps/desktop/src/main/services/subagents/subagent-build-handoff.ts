@@ -129,13 +129,14 @@ function formatFileLine(file: SubagentBuildHandoffChangedFile): string {
 export async function captureSubagentBuildHandoffBaseline(params: {
   workspaceAgentId: string;
   workspaceRelativePath?: string;
+  scopeId?: string;
   reason?: string;
 }): Promise<SubagentBuildHandoffBundle | undefined> {
   const workspaceAgentId = String(params.workspaceAgentId || '').trim();
   if (!workspaceAgentId) return undefined;
   const workspaceRelativePath = normalizeWorkspaceRelativePath(params.workspaceRelativePath);
   try {
-    const baseline = await captureWorkspaceBaseline(workspaceAgentId, workspaceRelativePath);
+    const baseline = await captureWorkspaceBaseline(workspaceAgentId, workspaceRelativePath, params.scopeId);
     return {
       workspaceAgentId,
       workspaceRelativePath,
@@ -195,8 +196,11 @@ export async function generateSubagentBuildHandoffBundle(
   }
 
   const changedFiles = mergeChangedFiles({ diff, gitSummary });
-  const unassignedChangedPaths = run.ownedPaths?.length
-    ? changedFiles.filter(file => !run.ownedPaths!.some(owned => pathsOverlap(owned, file.relativePath))).map(file => file.relativePath)
+  // The Git status also includes the user's pre-existing edits. Only the complete
+  // per-assignment baseline can be used to distinguish changes during this run.
+  const scopedFiles = diff?.mode === 'synthetic' && existing.baselineId === diff.baselineId ? diff.files : undefined;
+  const unassignedChangedPaths = run.ownedPaths?.length && scopedFiles
+    ? scopedFiles.filter(file => !run.ownedPaths!.some(owned => pathsOverlap(owned, file.relativePath))).map(file => file.relativePath)
     : [];
   const patch = truncateText(diff?.patch, HANDOFF_STORE_PATCH_MAX_CHARS);
   const generatedAt = new Date().toISOString();
@@ -205,7 +209,7 @@ export async function generateSubagentBuildHandoffBundle(
     ...existing,
     workspaceAgentId,
     workspaceRelativePath,
-    baselineAvailable: existing.baselineAvailable !== false && Boolean(existing.baselineId),
+    baselineAvailable: existing.baselineAvailable !== false && Boolean(scopedFiles),
     baselineUnavailableReason,
     diffMode: diff?.mode,
     diffAvailable: diff?.available,

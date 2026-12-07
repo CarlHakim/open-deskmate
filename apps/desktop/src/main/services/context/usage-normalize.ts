@@ -149,7 +149,12 @@ function normalizeUsageRecord(record: UsageRecord, provider?: ProviderType, dire
 
   const reasoningTokens = tokenCount(reasoningRaw);
   // Providers bill reasoning/thinking tokens as output tokens.
-  const outputTokens = tokenCount(outputRaw) + reasoningTokens;
+  const outputIncludesReasoning = directProviderPayload && typeof outputRaw === 'number' && (
+    readPath(record, ['completion_tokens_details', 'reasoning_tokens']) !== undefined ||
+    readPath(record, ['completionTokensDetails', 'reasoningTokens']) !== undefined ||
+    readPath(record, ['output_tokens_details', 'reasoning_tokens']) !== undefined
+  );
+  const outputTokens = tokenCount(outputRaw) + (outputIncludesReasoning ? 0 : reasoningTokens);
   const inputHitTokens = typeof cachedInputRaw === 'number' ? cachedInputTokens : undefined;
   const inputMissTokens = directProviderPayload
     ? provider === 'anthropic'

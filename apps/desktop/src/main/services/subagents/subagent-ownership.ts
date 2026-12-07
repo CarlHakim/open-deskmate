@@ -20,7 +20,7 @@ export function pathsOverlap(left: string, right: string): boolean {
 
 export function findOwnershipConflicts(paths: string[], runs: SubagentRunRecord[], workspace?: string, excludeRunId?: string): string[] {
   if (!workspace || !paths.length) return [];
-  return runs.filter(run => run.runId !== excludeRunId && !run.closedAt
+  return runs.filter(run => run.runId !== excludeRunId && !run.closedAt && !run.pendingAssignment
     && (run.status === 'accepted' || run.status === 'running')
     && path.resolve(run.inheritedContext?.workingDirectory || '').toLowerCase() === path.resolve(workspace).toLowerCase())
     .flatMap(run => (run.ownedPaths || []).filter(owned => paths.some(candidate => pathsOverlap(candidate, owned)))

@@ -2,6 +2,17 @@ import type { ToolsetId } from './toolsets';
 
 export type BuildStudioMode = 'chat' | 'build';
 
+export const DEFAULT_BUILD_TOKEN_LIMIT = 500_000;
+
+export interface BuildTokenBudgetStatus {
+  limit: number;
+  used: number;
+  /** Confirmed cached input included in used tokens, when reported by the provider. */
+  cachedInput?: number;
+  reserved: number;
+  remaining: number;
+}
+
 export type BuildProjectCategory = 'web' | 'backend' | 'desktop' | 'node' | 'generic';
 
 export type BuildPreviewStrategy = 'iframe' | 'logs-only' | 'external-window';
@@ -138,6 +149,28 @@ export interface BuildWorkspaceFileContent {
   modifiedAt: string;
 }
 
+/** The local preflight returns observations and suggested work; no file bodies leave the inspector. */
+export interface BuildScopeInspection {
+  inspected: string[];
+  suggestions: Array<{
+    change: string;
+    check: string;
+    file: string;
+    operation: 'create' | 'update';
+    contains?: string;
+  }>;
+}
+
+export interface BuildScopeRecord {
+  /** Exact files the user approved for changes. Missing on legacy or open edit scopes. */
+  editPaths?: string[];
+  objective: string;
+  criteria?: string;
+  /** Named inputs relative to the selected workspace. */
+  sourceFiles: string[];
+  outputs: string[];
+}
+
 export interface BuildWorkspaceDiff {
   available: boolean;
   summary: string;
@@ -160,6 +193,11 @@ export interface BuildWorkspaceDiffFile {
 
 export interface BuildWorkspaceDiffFileContent {
   relativePath: string;
+  /** Last recorded version written by the task, absent for a recorded deletion. */
+  agentContent?: string;
+  agentContentKnown?: boolean;
+  /** Observations around the most recent file tool. Unknown shell edits have no record. */
+  lastToolWrite?: { before: string | null; after: string | null; verified: boolean };
   beforeContent?: string;
   afterContent?: string;
   beforeAvailable: boolean;
@@ -183,6 +221,7 @@ export type BuildGitChangedFileStatus =
 
 export interface BuildGitChangedFile {
   relativePath: string;
+  originalPath?: string;
   status: BuildGitChangedFileStatus;
   indexStatus: string;
   workingTreeStatus: string;
@@ -480,6 +519,7 @@ export interface BuildWorkspaceBaselineCaptureResult {
   capturedAt: string;
   fileCount: number;
   totalBytes: number;
+  reviewFiles?: string[];
 }
 
 export type BuildWorkspaceBaselineDecision = 'approve' | 'reject';
@@ -490,6 +530,7 @@ export interface BuildWorkspaceBaselineResolveResult {
   decision: BuildWorkspaceBaselineDecision;
   restoredFiles?: number;
   deletedFiles?: number;
+  reviewFiles?: string[];
   message?: string;
 }
 
@@ -596,10 +637,12 @@ export interface BuildQualityCheckResult {
   summary: string;
   output?: string;
   artifactPath?: string;
+  artifactSha256?: string;
   artifactLabel?: string;
 }
 
 export interface BuildQualityCheckRun {
+  workspaceRevision?: string;
   id: string;
   agentId: string;
   workspaceRoot: string;

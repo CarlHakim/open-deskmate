@@ -35,6 +35,8 @@ export interface TaskConfig {
   outputSchema?: object;
   /** Session ID for resuming */
   sessionId?: string;
+  /** Main-process recovery checkpoint for a damaged saved runner session. */
+  recoveryHold?: NonNullable<TaskResult['recoveryHold']>;
   /** File paths attached by the user (text files are inlined, binary files referenced by path) */
   attachedFiles?: string[];
   /** Hint: task likely needs browser automation tooling */
@@ -43,6 +45,12 @@ export interface TaskConfig {
   buildMode?: boolean;
   /** Build mode workspace path relative to the agent workspace root. */
   buildWorkspaceRelativePath?: string;
+  /** Shared allowance of the Build history session, including delegated tasks. */
+  buildBudgetScopeId?: string;
+  /** Durable file checkpoint recording writes by this Build run. */
+  buildBaselineId?: string;
+  /** Deliverables for this request, not for the entire conversation. */
+  buildDeliverables?: import('./build-deliverables').BuildDeliverable[];
   /** Runtime speed preference for OpenCode model routing */
   speedMode?: 'fast' | 'balanced' | 'deep';
   /** Per-session/task privacy mode */
@@ -91,6 +99,9 @@ export interface Task {
   buildMode?: boolean;
   /** Build mode workspace path relative to the agent workspace root. */
   buildWorkspaceRelativePath?: string;
+  buildBudgetScopeId?: string;
+  buildBaselineId?: string;
+  buildDeliverables?: import('./build-deliverables').BuildDeliverable[];
 }
 
 export type TaskActivityKind =
@@ -154,13 +165,34 @@ export interface TaskMessage {
   content: string;
   toolName?: string;
   toolInput?: unknown;
+  /** Tool outcome observed in a CLI event, used as evidence in child assignments. */
+  toolExecution?: { callId?: string; status: 'started' | 'completed' | 'error'; exitCode?: number; failure?: 'tool-error' | 'exit-code' | 'result-error' };
   timestamp: string;
   /** Attachments like screenshots captured during browser automation */
   attachments?: TaskAttachment[];
 }
 
 export interface TaskResult {
+  /** Content-free compatibility receipt for a verified ordinary task reply. */
+  replyReceipt?: { source: 'stream' | 'session-database' | 'session-export'; cliVersion?: string };
+  recoveryHold?: { sessionId: string; lastMessageId: string; action: string; outcome: string; cause: string };
+  /** A free-form acceptance criterion must be decided by the workspace user. */
+  buildReview?: {
+    id: string;
+    checkpoint: string;
+    criterion: string;
+    status: 'pending' | 'accepted' | 'changes_requested';
+    answerDigest?: string;
+    scopeChangeFingerprint?: string;
+    feedback?: string;
+    decidedAt?: string;
+  };
   status: 'success' | 'error' | 'interrupted';
+  buildDeliverableChecks?: import('./build-deliverables').BuildDeliverableCheck[];
+  /** Exact approved inputs that must be restored before this checkpoint can resume. */
+  buildMissingInputs?: string[];
+  /** The Build guard confirmed that this turn sent no provider requests. */
+  buildNoRequestsDispatched?: true;
   sessionId?: string;
   durationMs?: number;
   error?: string;

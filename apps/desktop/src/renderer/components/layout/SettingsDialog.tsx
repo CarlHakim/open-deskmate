@@ -11,6 +11,8 @@ import {
   useRef,
   Children,
   Fragment,
+  lazy,
+  Suspense,
   isValidElement,
   cloneElement,
   memo,
@@ -123,6 +125,7 @@ import type {
   ScheduleConfig,
   AutomationDraftResult,
   AgentProfile,
+  AgentChatRecallMode,
   AppConnectorExtensionState,
   AppConnectorRuntimeStatus,
   AppConnectorRuntimeTestResult,
@@ -177,8 +180,7 @@ import { emitSelectedModelChanged } from '@/lib/selected-model-events';
 import { isAgentCharacterAvatar } from '@/lib/agent-character-gallery';
 import { CHAT_BACKGROUNDS, DEFAULT_CHAT_BACKGROUND_ID } from '@/lib/chat-backgrounds';
 import AgentAvatarPicker, { AgentAvatarIcon } from './AgentAvatarPicker';
-import PromptLibrarySettingsPanel from './PromptLibrarySettingsPanel';
-import SearchAuditDialog from './SearchAuditDialog';
+import { DeferredSearchAuditDialog } from './DeferredDialogs';
 import {
   AGENT_FALLBACK_MODEL,
   API_KEY_PROVIDER_LABEL_OVERRIDES,
@@ -1238,6 +1240,20 @@ function renderAppConnectorIcon(connectorId: string): ReactNode {
   }
 }
 
+function ChatRecallSelect({ value, onChange }: { value: AgentChatRecallMode; onChange: (mode: AgentChatRecallMode) => void }) {
+  return (
+    <label className="grid gap-1 text-xs text-muted-foreground">
+      Recall from earlier chats
+      <select value={value} onChange={(event) => onChange(event.target.value as AgentChatRecallMode)}
+        className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground">
+        <option value="full">All recent conversation notes (default)</option>
+        <option value="focused">Matching conversation notes</option>
+      </select>
+      <span>Matching notes uses up to two recent conversations related to your message. Both options keep saved preferences and the current chat history.</span>
+    </label>
+  );
+}
+
 function createAgentModelUpdate(agent: AgentProfile, selectedModel: SelectedModel | null): AgentConfig {
   return {
     id: agent.id,
@@ -1279,6 +1295,29 @@ function isOllamaSelectedModel(model: SelectedModel | null | undefined): boolean
 function stripOllamaModelPrefix(modelId: string): string {
   const trimmed = modelId.trim();
   return trimmed.toLowerCase().startsWith('ollama/') ? trimmed.slice('ollama/'.length) : trimmed;
+}
+
+const PromptLibrarySettingsPanel = lazy(() => import('./PromptLibrarySettingsPanel'));
+
+function SettingsSectionContent({ active, heading, load, children }: {
+  active: boolean;
+  heading: string;
+  load: (heading: string) => void;
+  children: ReactNode;
+}) {
+  const [visited, setVisited] = useState(active);
+  useEffect(() => {
+    if (active) {
+      setVisited(true);
+      load(heading);
+    }
+  }, [active, heading, load]);
+  // Keep visited forms mounted so switching categories preserves edits.
+  return active || visited ? <div className="px-4 py-4">{children}</div> : null;
+}
+
+function SettingsPanel({ render }: { render: () => ReactNode }) {
+  return <Suspense fallback={<p role="status">Loading settings…</p>}>{render()}</Suspense>;
 }
 
 export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, initialSectionQuery = '' }: SettingsDialogProps) {
@@ -1611,6 +1650,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [agentDeferredToolDiscoveryEnabled, setAgentDeferredToolDiscoveryEnabled] = useState(false);
   const [agentSkillAutomationMode, setAgentSkillAutomationMode] = useState<'automatic' | 'approval' | 'off'>('automatic');
   const [agentMemoryWriteMode, setAgentMemoryWriteMode] = useState<'automatic' | 'approval' | 'off'>('automatic');
+  const [agentChatRecallMode, setAgentChatRecallMode] = useState<AgentChatRecallMode>('full');
   const [agentMemoryNotificationsEnabled, setAgentMemoryNotificationsEnabled] = useState(true);
   const [agentSubagentsEnabled, setAgentSubagentsEnabled] = useState(false);
   const [agentSubagentMaxChildren, setAgentSubagentMaxChildren] = useState('3');
@@ -1675,6 +1715,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [agentBuilderDeferredToolDiscoveryEnabled, setAgentBuilderDeferredToolDiscoveryEnabled] = useState(false);
   const [agentBuilderSkillAutomationMode, setAgentBuilderSkillAutomationMode] = useState<'automatic' | 'approval' | 'off'>('automatic');
   const [agentBuilderMemoryWriteMode, setAgentBuilderMemoryWriteMode] = useState<'automatic' | 'approval' | 'off'>('automatic');
+  const [agentBuilderChatRecallMode, setAgentBuilderChatRecallMode] = useState<AgentChatRecallMode>('full');
   const [agentBuilderMemoryNotificationsEnabled, setAgentBuilderMemoryNotificationsEnabled] = useState(true);
   const [agentBuilderLoopEnabled, setAgentBuilderLoopEnabled] = useState(false);
   const [agentBuilderAlwaysOnEnabled, setAgentBuilderAlwaysOnEnabled] = useState(false);
@@ -2730,9 +2771,10 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const getApiKeyProviderLabel = (providerId: string, fallbackName: string): string =>
     API_KEY_PROVIDER_LABEL_OVERRIDES[providerId] || fallbackName;
 
-  useEffect(() => {
-    if (!open) return;
-
+  const availableSectionSummaries = useMemo(() => new Set<string>(), [open, activeAgentId]);
+  const [, refreshSectionSummaries] = useState(0);
+  const loadSettingsSection = useMemo<(heading: string, summaryOnly?: boolean) => void>(() => {
+    if (!open) return () => {};
     const accomplish = getAccomplish();
 
     const fetchKeys = async () => {
@@ -3011,10 +3053,16 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     };
 
     const fetchUsagePricing = async () => {
+      try {
+        setUsagePricing(await accomplish.getUsagePricing());
+      } catch (err) {
+        setUsagePricingError('Unable to load usage pricing.');
+        console.error('Failed to fetch usage pricing:', err);
+      }
+    };
+    const fetchUsageDetails = async () => {
       setUsagePricingLoading(true);
       try {
-        const pricing = await accomplish.getUsagePricing();
-        setUsagePricing(pricing);
         const modelsUsed = await accomplish.listUsageModelsUsed();
         setUsageModelsUsed(modelsUsed || {});
         const [budgets, statuses] = await Promise.all([
@@ -3390,64 +3438,97 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       }
     };
 
-    fetchKeys();
-    fetchDebugSetting();
-    fetchVersion();
-    fetchPlatform();
-    fetchModelProviders();
-    fetchSelectedModel();
-    fetchSkillAssistantModel();
-    fetchApiKeyStatus();
-    fetchAppSettings();
-    refreshExecutionProfiles();
-    fetchUsagePricing();
-    fetchModelLimits();
-    refreshMemoryState();
-    refreshAlwaysOnStatus();
-    fetchAgents();
-    fetchDiscord();
-    fetchTelegram();
-    fetchVoiceWake();
-    fetchNodePairing();
-    fetchSkills();
-    fetchPlugins();
-    fetchUserSkills();
-    fetchUserSkillsDeps();
-    fetchSkillCuratorHistory();
-    fetchOllamaConfig();
-    fetchAutomations();
-    fetchGateway();
-    fetchGatewayConnectors();
-    fetchAppConnectors();
-    fetchRuntimeHooks();
-    fetchPermissionPolicy();
-  }, [open, loadAgents, activeAgentId]);
-
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    const accomplish = getAccomplish();
-    void accomplish.listUsageProjects()
-      .then((projects) => {
-        if (!cancelled) {
-          setWorkboardDispatchProjects(Array.isArray(projects) ? projects : []);
-        }
-      })
-      .catch((err) => {
+    const fetchWorkboardProjects = async () => {
+      try {
+        const projects = await accomplish.listUsageProjects();
+        setWorkboardDispatchProjects(Array.isArray(projects) ? projects : []);
+      } catch (err) {
         console.error('Failed to load Workboard projects:', err);
-        if (!cancelled) {
-          setWorkboardDispatchProjects([]);
-        }
-      });
-    return () => {
-      cancelled = true;
+        setWorkboardDispatchProjects([]);
+      }
     };
-  }, [open]);
+    type Requests = Record<string, Array<() => Promise<unknown>>>;
+    const summaries: Requests = {
+      'Model & API settings': [fetchKeys, fetchSelectedModel, fetchModelProviders, fetchAppSettings],
+      'API usage estimate': [fetchUsagePricing],
+      Skills: [fetchSkills, fetchUserSkills],
+      Plugins: [fetchPlugins],
+      Automations: [fetchAutomations, fetchGateway, fetchAppSettings],
+      'Messaging Connector Extensions': [fetchGatewayConnectors],
+      'App Connector Extensions': [fetchAppConnectors],
+      'Voice Wake + Talk Mode': [fetchVoiceWake],
+      'Mobile node companions (pilot)': [fetchNodePairing, fetchAppSettings],
+      Agents: [fetchAgents],
+      Startup: [fetchAppSettings],
+      'Build Mode Safety': [fetchAppSettings],
+      'Execution Profiles': [refreshExecutionProfiles],
+      'Workspace Defaults': [fetchAppSettings],
+      'Memory (User Context)': [refreshMemoryState],
+      'Browser Profile': [fetchAppSettings],
+      'Permission Policy': [fetchPermissionPolicy],
+      Developer: [fetchDebugSetting],
+      About: [fetchVersion, fetchPlatform],
+    };
+    const details: Requests = {
+      'Setup checklist': [fetchKeys, fetchSelectedModel, fetchAppSettings, fetchSkills, fetchUsagePricing, fetchAgents],
+      'Model & API settings': [fetchApiKeyStatus, fetchModelLimits, fetchOllamaConfig],
+      'API usage estimate': [fetchUsageDetails, fetchModelProviders],
+      Skills: [fetchUserSkillsDeps, fetchSkillCuratorHistory, fetchAgents],
+      Plugins: [fetchVersion],
+      Automations: [fetchAgents],
+      'Messaging Connector Extensions': [fetchGateway, fetchDiscord, fetchTelegram, fetchAgents, fetchModelProviders],
+      'App Connector Extensions': [fetchAgents, fetchModelProviders],
+      'Voice Wake + Talk Mode': [fetchPlatform],
+      'Mobile node companions (pilot)': [fetchAutomations],
+      Agents: [fetchAppSettings, fetchSelectedModel, fetchModelProviders, fetchSkillAssistantModel, fetchOllamaConfig, fetchAutomations, fetchWorkboardProjects, () => refreshAlwaysOnStatus()],
+      'Memory (User Context)': [fetchAppSettings],
+      'Runtime Hooks': [fetchRuntimeHooks],
+      'Permission Policy': [fetchAgents],
+    };
+    const pending = new Map<() => Promise<unknown>, Promise<unknown>>();
+    const activated = new Set<string>();
+    return (heading, summaryOnly = false) => {
+      const key = summaryOnly ? `summary:${heading}` : heading;
+      if (activated.has(key)) return;
+      activated.add(key);
+      const requests = [...(summaries[heading] ?? []), ...(summaryOnly ? [] : details[heading] ?? [])];
+      if (!requests.length) return;
+      const data = requests.map(request => {
+        let result = pending.get(request);
+        if (!result) {
+          result = request();
+          pending.set(request, result);
+        }
+        return result;
+      });
+      void Promise.allSettled(data).then(() => {
+        availableSectionSummaries.add(heading);
+        refreshSectionSummaries(version => version + 1);
+      });
+    };
+  }, [open, loadAgents, activeAgentId, availableSectionSummaries]);
 
   useEffect(() => {
-    if (!open) return;
-    void refreshPermissionPolicyOpenCodePreview(permissionPolicyPreviewTargetAgentId);
-  }, [open, permissionPolicyPreviewTargetAgentId]);
+    if (settingsMode === 'basic') loadSettingsSection('Setup checklist');
+  }, [settingsMode, loadSettingsSection]);
+
+  useEffect(() => {
+    const query = deferredSettingsSectionQuery.trim().toLowerCase();
+    const headings = Object.keys(SETTINGS_SECTION_VISUALS);
+    if (!open || !query || headings.some(heading => heading.toLowerCase() === query)) return;
+    // Search also matches saved values, such as a custom workspace path or agent name.
+    const timer = window.setTimeout(() => {
+      headings.forEach(heading => loadSettingsSection(heading, true));
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [open, deferredSettingsSectionQuery, loadSettingsSection]);
+
+  const permissionPolicyLoaded = availableSectionSummaries.has('Permission Policy');
+  useEffect(() => {
+    if (open && permissionPolicyLoaded) {
+      void refreshPermissionPolicyOpenCodePreview(permissionPolicyPreviewTargetAgentId);
+    }
+  }, [open, permissionPolicyLoaded, permissionPolicyPreviewTargetAgentId]);
 
   const saveRuntimeHooks = async () => {
     const accomplish = getAccomplish();
@@ -7126,6 +7207,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     setAgentDeferredToolDiscoveryEnabled(false);
     setAgentSkillAutomationMode('automatic');
     setAgentMemoryWriteMode('automatic');
+    setAgentChatRecallMode('full');
     setAgentMemoryNotificationsEnabled(true);
     setAgentSubagentsEnabled(false);
     syncAgentSubagentTextFields({
@@ -7228,6 +7310,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         ? agent.memoryWriteMode
         : 'automatic'
     );
+    setAgentChatRecallMode(agent.chatRecallMode ?? 'full');
     setAgentMemoryNotificationsEnabled(agent.memoryNotificationsEnabled ?? true);
     setAgentSubagentsEnabled(Boolean(agent.subagentsEnabled));
     syncAgentSubagentTextFields({
@@ -7578,6 +7661,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         autoSkillEnabled: agentSkillAutomationMode !== 'off',
         autoSkillAutoPromoteLowRisk: agentSkillAutomationMode === 'automatic',
         skillAutomationMode: agentSkillAutomationMode,
+        chatRecallMode: agentChatRecallMode,
         memoryWriteMode: agentMemoryWriteMode,
         memoryNotificationsEnabled: agentMemoryNotificationsEnabled,
         subagentsEnabled: agentSubagentsEnabled,
@@ -7707,6 +7791,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     setAgentBuilderDeferredToolDiscoveryEnabled(false);
     setAgentBuilderSkillAutomationMode('automatic');
     setAgentBuilderMemoryWriteMode('automatic');
+    setAgentBuilderChatRecallMode('full');
     setAgentBuilderMemoryNotificationsEnabled(true);
     setAgentBuilderLoopEnabled(false);
     setAgentBuilderAlwaysOnEnabled(false);
@@ -7762,6 +7847,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         ? agent.memoryWriteMode
         : 'automatic'
     );
+    setAgentBuilderChatRecallMode(agent.chatRecallMode ?? 'full');
     setAgentBuilderMemoryNotificationsEnabled(agent.memoryNotificationsEnabled ?? true);
     setAgentBuilderLoopEnabled(Boolean(agent.agenticLoopEnabled));
     setAgentBuilderAlwaysOnEnabled(agent.alwaysOnEnabled === true);
@@ -7915,6 +8001,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       autoSkillEnabled: agentBuilderSkillAutomationMode !== 'off',
       autoSkillAutoPromoteLowRisk: agentBuilderSkillAutomationMode === 'automatic',
       skillAutomationMode: agentBuilderSkillAutomationMode,
+      chatRecallMode: agentBuilderChatRecallMode,
       memoryWriteMode: agentBuilderMemoryWriteMode,
       memoryNotificationsEnabled: agentBuilderMemoryNotificationsEnabled,
       subagentsEnabled: agentBuilderSubagentsEnabled,
@@ -11183,6 +11270,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   }, [expandedSettingsSections]);
 
   const getSettingsSectionSummary = (heading: string): string | null => {
+    if (!availableSectionSummaries.has(heading)
+        && heading !== 'Doctor' && heading !== 'Saved Prompts & Recipes') return null;
     switch (heading) {
       case 'Model & API settings':
       case 'Model': {
@@ -11742,7 +11831,15 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                         </Button>
                       )}
                     </div>
-                    {isExpanded && <div className="px-4 py-4">{section.content}</div>}
+                    {isExpanded && (
+                      <SettingsSectionContent
+                        active={settingsNavigationMode === 'all' || section.sectionId === effectiveActiveSectionId}
+                        heading={section.headingText}
+                        load={loadSettingsSection}
+                      >
+                        {section.content}
+                      </SettingsSectionContent>
+                    )}
                   </section>
                 );
               })}
@@ -11770,7 +11867,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Model & API settings
               <InfoTip text="Select the default model used for new tasks. Requires a valid API key (or local provider like Ollama). If you choose Ollama, install Ollama and run it locally first." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Model & API settings') && (
+            <SettingsPanel render={() => (
             <>
             <div className="rounded-lg border border-border bg-card p-5">
               <div className="flex gap-2 mb-5">
@@ -12721,7 +12818,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
             )}
           </div>
             </>
-            )}
+            )} />
           </section>
 
           <section>
@@ -12729,7 +12826,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               API usage estimate
               <InfoTip text="Optional: configure token prices to estimate cost across all chats. This is informational only." />
             </h2>
-            {isSettingsSectionExpandedByHeading('API usage estimate') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-5">
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
@@ -13135,7 +13232,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 </div>
               )}
             </div>
-            )}
+            )} />
           </section>
 
           {usageAutofillOpen && (
@@ -13285,9 +13382,9 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Saved Prompts & Recipes
               <InfoTip text="Manage reusable saved prompts, bundled recipes, and the categories shown in prompt pickers." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Saved Prompts & Recipes') && (
+            <SettingsPanel render={() => (
               <PromptLibrarySettingsPanel />
-            )}
+            )} />
           </section>
 
 
@@ -13296,7 +13393,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Skills
               <InfoTip text="Skills add tool integrations. Click Install to download missing skills (requires internet). If install fails, check your network and try again." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Skills') && (
+            <SettingsPanel render={() => (
             <>
             <div className="rounded-lg border border-border bg-card p-5">
               <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
@@ -13942,7 +14039,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               )}
             </div>
             </>
-            )}
+            )} />
           </section>
 
           <section>
@@ -13950,7 +14047,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Plugins
               <InfoTip text="Plugins are versioned extension bundles with a plugin.json manifest. Enabled plugins can now contribute commands, hooks, tools, and help docs through the app-managed registration boundary." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Plugins') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
@@ -14350,7 +14447,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               {pluginsError && <p className="text-xs text-destructive">{pluginsError}</p>}
               {pluginsStatus && !pluginsError && <p className="text-xs text-success">{pluginsStatus}</p>}
             </div>
-            )}
+            )} />
           </section>
 
           {pluginPendingUninstall && (
@@ -14422,7 +14519,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Automations
               <InfoTip text="Use webhooks, remote WebChat, and schedules. LAN/public access may require binding to 0.0.0.0 or Tailscale. For public access, install Tailscale and enable Funnel." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Automations') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-6">
               <div>
                 <div className="font-medium text-foreground">
@@ -15530,7 +15627,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 )}
               </div>
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -15538,7 +15635,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Messaging Connector Extensions
               <InfoTip text="Configure Clawdbot-style gateway channels for additional chat platforms. Some connectors are first-party runtimes, while bridge connectors use worker endpoints and then route through gateway sessions." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Messaging Connector Extensions') && (
+            <SettingsPanel render={() => (
               <div className="rounded-lg border border-border bg-card p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm text-muted-foreground">
@@ -16458,7 +16555,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 {gatewayConnectorStatus && <p className="text-xs text-emerald-600">{gatewayConnectorStatus}</p>}
                 {gatewayConnectorError && <p className="text-xs text-destructive">{gatewayConnectorError}</p>}
               </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -16466,7 +16563,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               App Connector Extensions
               <InfoTip text="Connect agents to app APIs (Notion, Trello, GitHub, Slack, Dropbox, Google Workspace, Microsoft Outlook, and more). Configure credentials per connector instance and route each instance to an agent." />
             </h2>
-            {isSettingsSectionExpandedByHeading('App Connector Extensions') && (
+            <SettingsPanel render={() => (
               <div className="rounded-lg border border-border bg-card p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm text-muted-foreground">
@@ -17025,7 +17122,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 {appConnectorStatus && <p className="text-xs text-emerald-600">{appConnectorStatus}</p>}
                 {appConnectorError && <p className="text-xs text-destructive">{appConnectorError}</p>}
               </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -17033,7 +17130,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Voice Wake + Talk Mode
               <InfoTip text="Windows only. Requires a Picovoice access key for wake word detection. For transcription, install whisper.cpp and set binary + model paths, or use Web Speech if supported." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Voice Wake + Talk Mode') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div>
                 <div className="font-medium text-foreground">Always listening trigger phrases</div>
@@ -17360,7 +17457,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
 
               {voiceWakeError && <p className="text-xs text-destructive">{voiceWakeError}</p>}
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -17368,7 +17465,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Mobile node companions (pilot)
               <InfoTip text="Use a phone as a companion device for camera snapshots. Steps: enable here, open the Companion link on your phone, request pairing, approve in this panel. For LAN access, set bind mode to All interfaces and restart." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Mobile node companions (pilot)') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div className="flex items-center justify-between gap-4">
                 <div>
@@ -17968,7 +18065,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
 
               {nodePairingError && <p className="text-xs text-destructive">{nodePairingError}</p>}
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -17976,7 +18073,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Agents
               <InfoTip text="Create personas with different system prompts, tools, and workspace roots. No installs needed." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Agents') && (
+            <SettingsPanel render={() => (
             <>
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div>
@@ -18738,6 +18835,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                             </select>
                           </div>
                         </div>
+                        <ChatRecallSelect value={agentBuilderChatRecallMode} onChange={setAgentBuilderChatRecallMode} />
                         <label className="flex items-center gap-2 rounded-md border border-border/60 bg-background px-3 py-2 text-xs text-foreground">
                           <input
                             type="checkbox"
@@ -20493,6 +20591,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                       </select>
                     </div>
                   </div>
+                  <ChatRecallSelect value={agentChatRecallMode} onChange={setAgentChatRecallMode} />
                   <label className="flex items-center gap-2 text-xs text-foreground">
                     <input
                       type="checkbox"
@@ -20748,7 +20847,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               </div>
             </div>
             </>
-            )}
+            )} />
           </section>
 
           <section>
@@ -20756,7 +20855,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Startup
               <InfoTip text="Control whether Open Deskmate launches on login or keeps running in the background. No extra installs required." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Startup') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <div className="flex-1">
@@ -20812,7 +20911,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 <p className="text-xs text-muted-foreground">Saving startup settings…</p>
               )}
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -20820,7 +20919,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Build Mode Safety
               <InfoTip text="Choose how Build Mode handles proposed code changes after AI runs." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Build Mode Safety') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-3">
               <label className="flex items-start gap-2 rounded-md border border-border/60 bg-background/70 p-3">
                 <input
@@ -20868,7 +20967,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 <p className="text-xs text-muted-foreground">Saving Build Mode safety mode…</p>
               ) : null}
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -20876,7 +20975,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Execution Profiles
               <InfoTip text="Foundation for choosing where tasks run. This release stores non-secret local, SSH, Docker, and cloud worker metadata only; actual task execution remains local." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Execution Profiles') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
@@ -21171,7 +21270,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 </div>
               </div>
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -21179,7 +21278,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Workspace Defaults
               <InfoTip text="Sets the default working folder for new tasks. No installs required." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Workspace Defaults') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div>
                 <div className="font-medium text-foreground">Global fallback workspace</div>
@@ -21208,7 +21307,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 <p className="text-xs text-muted-foreground">Saving workspace…</p>
               )}
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -21216,7 +21315,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Memory (User Context)
               <InfoTip text="Stored as Markdown in your workspace. The assistant reads this as durable context." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Memory (User Context)') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-6">
               {workspaceRoot ? (
                 <>
@@ -21633,7 +21732,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 </div>
               )}
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -21641,7 +21740,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Browser Profile
               <InfoTip text="Select the browser automation profile for tasks. Useful if you want separate cookies/sessions. No installs required." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Browser Profile') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div>
                 <div className="font-medium text-foreground">Active profile</div>
@@ -21672,7 +21771,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 </ButtonTip>
               </div>
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -21680,7 +21779,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Runtime Hooks
               <InfoTip text="Edit the JSON-backed runtime hook registry, inspect the registry path, and review recent hook matches and blocks." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Runtime Hooks') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div className="flex items-start justify-between gap-4">
                 <div className="flex-1 min-w-0">
@@ -21870,7 +21969,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 )}
               </div>
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -21878,7 +21977,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Permission Policy
               <InfoTip text="Control default file and runtime permission behavior, then inspect the recent policy decisions the app recorded." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Permission Policy') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div className="flex items-start justify-between gap-4">
                 <div className="flex-1 min-w-0">
@@ -22368,7 +22467,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 )}
               </div>
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -22376,7 +22475,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Developer
               <InfoTip text="Debug and diagnostics for local development. No installs required unless a specific tool is mentioned." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Developer') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5">
               <div className="flex items-center justify-between">
                 <div className="flex-1">
@@ -22429,7 +22528,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 </Button>
               </div>
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -22437,7 +22536,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               Doctor
               <InfoTip text="Runs checks for model selection, API keys, and local services. Use this to verify setup." />
             </h2>
-            {isSettingsSectionExpandedByHeading('Doctor') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -22468,7 +22567,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 </div>
               )}
             </div>
-            )}
+            )} />
           </section>
 
           <section>
@@ -22476,7 +22575,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               About
               <InfoTip text="App version, platform, and links. No installs required." />
             </h2>
-            {isSettingsSectionExpandedByHeading('About') && (
+            <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5">
               <div className="flex items-center gap-4">
                 <img
@@ -22488,13 +22587,20 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                   <div className="font-medium text-foreground">Open Deskmate</div>
                   <div className="text-sm text-muted-foreground">Version {appVersion || 'loading...'}</div>
                   <div className="text-sm text-muted-foreground">Platform {appPlatform || 'unknown'}</div>
+                  <button
+                    type="button"
+                    className="mt-1 text-sm text-primary underline"
+                    onClick={() => void getAccomplish().openExternal('https://github.com/CarlHakim/open-deskmate/releases/latest')}
+                  >
+                    View latest release and downloads
+                  </button>
                 </div>
               </div>
               <p className="mt-4 text-sm text-muted-foreground leading-relaxed">
               Open Deskmate is a local computer-use AI agent platform for Windows with multi-agent workspaces, per-agent model/provider overrides, Active Automation Mode, heartbeat scheduling, and private/shared skill creation (including agent-generated skills). It integrates with channels like WhatsApp, Telegram, Slack, Discord, Google Chat, Signal, iMessage, Microsoft Teams, and WebChat, with an optional always-on assistant experience you control locally.
               </p>
             </div>
-            )}
+            )} />
           </section>
           </>
         )}
@@ -23116,7 +23222,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
           </DialogContent>
         </Dialog>
         )}
-        <SearchAuditDialog open={searchAuditOpen} onOpenChange={setSearchAuditOpen} />
+        <DeferredSearchAuditDialog open={searchAuditOpen} onOpenChange={setSearchAuditOpen} />
       </DialogContent>
     </Dialog>
   );

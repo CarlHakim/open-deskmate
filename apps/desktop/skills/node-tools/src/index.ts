@@ -5,6 +5,8 @@
  * Exposes node tools (camera snapshot) for AI-initiated access.
  */
 
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import { createToolCatalog, invalidToolInput } from '../../shared/tool-catalog.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -58,6 +60,12 @@ interface AppConnectorExecuteInput {
 }
 
 interface SubagentSpawnInput {
+  assignment?: { shape: 'simple' | 'independent' | 'dependent'; specialistRole?: string; requiredToolsets?: string[]; attachments?: string[]; contextRunIds?: string[] };
+  isolation?: 'shared' | 'worktree';
+  ownedPaths?: string[];
+  maxCostUsd?: number;
+  limitAction?: 'stop' | 'notify';
+  dependsOnRunIds?: string[];
   targetAgentId?: string;
   task?: string;
   label?: string;
@@ -75,6 +83,9 @@ interface SubagentListInput {
 }
 
 interface SubagentGetInput {
+  reportOffset?: number|'tail';
+  reportLimit?: number;
+  reportDigest?: string;
   runId?: string;
 }
 
@@ -242,23 +253,24 @@ function truncateText(value: string, maxChars: number): string {
 }
 
 function isRetriableConnectionError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const message = `${error.message} ${formatNetworkError(error)}`.toLowerCase();
-  return (
-    message.includes('fetch failed')
-    || message.includes('econnrefused')
-    || message.includes('connection refused')
-    || message.includes('network request failed')
-    || message.includes('socket hang up')
-  );
+  const cause = error instanceof Error ? error.cause : undefined;
+  return !!cause && typeof cause === 'object' && 'code' in cause &&
+    ['ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND'].includes(String(cause.code));
 }
 
 async function fetchNodeToolsApi(pathname: string, init: RequestInit): Promise<Response> {
+  const taskRoute = ['/subagents/', '/workboard/', '/plugins/tools/'].some(prefix => pathname.startsWith(prefix));
+  if (taskRoute) {
+    const token = process.env.OPENDESKMATE_TOOL_SCOPE;
+    if (!token || !process.env.ACCOMPLISH_TASK_ID) throw new Error('No active task is associated with this tool request.');
+    init = { ...init, headers: { ...init.headers, authorization: 'Bearer ' + token }, redirect: 'error' };
+  }
   const attempts = 6;
   let lastError: unknown = null;
 
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     for (const baseUrl of NODE_TOOLS_API_FALLBACK_URLS) {
+      if (taskRoute && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseUrl).hostname)) continue;
       const url = `${baseUrl}${pathname}`;
       try {
         return await fetch(url, init);
@@ -394,20 +406,43 @@ async function executeWorkboardTool(
   }
 }
 
-function workboardItemSelectorSchema(required: string[] = ['itemId']) {
+const acceptanceCriteriaSchema = {
+  type: 'array',
+  description: 'Full list of acceptance criteria. Preserve existing entries on update. Each criterion needs evidence before completion.',
+  items: {
+    type: 'object',
+    required: ['text'],
+    properties: {
+      id: { type: 'string', description: 'Keep existing IDs when editing.' },
+      text: { type: 'string', maxLength: 500 },
+      evidence: {
+        type: 'object',
+        required: ['kind'],
+        properties: {
+          kind: { type: 'string', enum: ['test', 'review', 'workboard', 'build-test'] },
+          sessionId: { type: 'string', description: 'Recorded Build test session ID from workboard_show.' },
+          runId: { type: 'string', description: 'Recorded Build test run ID from workboard_show.' },
+          url: { type: 'string', description: 'URL of the test result or external review.' },
+          itemId: { type: 'string', description: 'For workboard evidence, the review card ID in this project.' },
+        },
+      },
+    },
+  },
+};
+
+function workboardItemSelectorSchema() {
   return {
     type: 'object',
     properties: {
       itemId: {
         type: 'string',
-        description: 'Workboard item id.',
+        description: 'Workboard item ID. Supply itemId or its alias workItemId.',
       },
       workItemId: {
         type: 'string',
         description: 'Alias for itemId.',
       },
     },
-    required,
   };
 }
 
@@ -498,10 +533,8 @@ const server = new Server(
   { capabilities: { tools: {} } }
 );
 
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  const pluginTools = await fetchPluginTools().catch(() => []);
-  return {
-    tools: [
+const validator = new AjvJsonSchemaValidator();
+const builtins = createToolCatalog([
     {
       name: 'nodes_camera_snapshot',
       description:
@@ -594,13 +627,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     {
       name: 'subagent_targets',
       description:
-        'List valid helper subagent target agents for the current parent agent. Use this before subagent_spawn if you need a specific helper. If no specific helper is needed, subagent_spawn can omit targetAgentId and will use the current/first allowed agent automatically.',
+        'List allowed helper agents and their roles. For automatic specialist selection, pass an assignment to subagent_spawn.',
       inputSchema: {
         type: 'object',
         properties: {
           parentTaskId: {
             type: 'string',
-            description: 'Optional parent task id override. Defaults to the current task.',
+            description: 'Optional current task ID. Other parent tasks are inaccessible.',
           },
         },
       },
@@ -608,7 +641,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     {
       name: 'subagent_spawn',
       description:
-        'Spawn a helper subagent for bounded parallel work. Requires subagents to be enabled for the current parent agent. Returns immediately with child run/session identifiers. Do not guess agent ids: call subagent_targets when you need a specific target. If no targetAgentId is provided, the app uses the current agent or first allowed subagent automatically. Prefer letting child runs continue in the background and rely on completion relay or subagent_get/subagent_list instead of blocking on long waits.',
+        'Handle simple work directly. For separable work, describe a bounded assignment, required tools, needed inputs, and expected outputs. Classify dependencies explicitly. Omit targetAgentId for automatic specialist selection. A direct result means continue in the parent. Allow accepted runs to complete in the background.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -620,11 +653,19 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             type: 'string',
             description: 'Focused helper task for the child agent.',
           },
+          assignment: { type: 'object', additionalProperties: false, required: ['shape'], properties: {
+            shape: { type: 'string', enum: ['simple', 'independent', 'dependent'] },
+            specialistRole: { type: 'string', maxLength: 150 },
+            requiredToolsets: { type: 'array', maxItems: 9, items: { type: 'string', enum: ['chat_safe', 'research', 'coding', 'build_runtime', 'messaging_safe', 'desktop_full', 'local_model_light', 'local_model_extended', 'custom'] } },
+            attachments: { type: 'array', maxItems: 20, items: { type: 'string' }, description: 'Only these authorized parent attachments will be forwarded. Omit for none.' },
+            contextRunIds: { type: 'array', maxItems: 32, items: { type: 'string' }, description: 'Relevant sibling findings. Hard prerequisites are included automatically.' },
+          } },
           label: {
             type: 'string',
             description: 'Optional short label shown in the parent UI.',
           },
           isolation: { type: 'string', enum: ['shared', 'worktree'], description: 'Optional isolated Git worktree for independent coding work. Requires a clean repository root; preserves a branch and worktree for parent review and integration. Shared is the default.' },
+          dependsOnRunIds: { type: 'array', maxItems: 32, items: { type: 'string' }, description: 'Sibling run IDs whose outputs this assignment consumes. The child waits for all prerequisites before dispatch.' },
           ownedPaths: { type: 'array', items: { type: 'string' }, description: 'Relative files or directories assigned to this child. Choose disjoint paths for concurrent Build workers; no wildcards. These are coordination assignments, not a filesystem sandbox.' },
           maxCostUsd: { type: 'number', description: 'Optional recorded USD spending threshold for this child.' },
           limitAction: { type: 'string', enum: ['notify', 'stop'], description: 'Action at runtime or spending limit; defaults to notify.' },
@@ -664,6 +705,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 description: { type: 'string' },
                 required: { type: 'boolean' },
                 path: { type: 'string' },
+                operation: { type: 'string', enum: ['create', 'update', 'verify'] },
+                schema: { type: 'object', description: 'JSON schema using type, properties, required, items, additionalProperties, const or enum.' },
+                command: { type: 'string', description: 'Exact shell command for a command_result. Its runtime exit code must be zero.' },
+                criterionId: { type: 'string', description: 'Optional parent criterion shared by assignments whose results should agree.' },
               },
               required: ['id', 'kind', 'label'],
             },
@@ -681,7 +726,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         properties: {
           parentTaskId: {
             type: 'string',
-            description: 'Optional parent task id override. Defaults to the current task.',
+            description: 'Optional current task ID. Other parent tasks are inaccessible.',
           },
         },
       },
@@ -693,6 +738,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       inputSchema: {
         type: 'object',
         properties: {
+          reportOffset: { anyOf: [{type:'integer',minimum:0},{const:'tail'}],description:'Read just one page of the original report, including its tail.' },
+          reportLimit: {type:'integer',minimum:1,maximum:4096,description:'Maximum characters in a report page.'},
+          reportDigest: {type:'string',pattern:'^[a-f0-9]{64}$',description:'Optional digest from the previous page to require the same report.'},
           runId: {
             type: 'string',
             description: 'Tracked subagent run id.',
@@ -955,7 +1003,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       name: 'workboard_show',
       description:
         'Show one Workboard item with its notes, documents, sources, drawings, checklist lists, and project columns.',
-      inputSchema: workboardItemSelectorSchema(),
+      inputSchema: {
+        ...workboardItemSelectorSchema(),
+        properties: { ...workboardItemSelectorSchema().properties,
+          includeTestResults: { type: 'boolean', description: 'Include the latest 20 passing Build test results for this project.' },
+        },
+      },
     },
     {
       name: 'workboard_create',
@@ -965,8 +1018,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         type: 'object',
         properties: {
           projectId: { type: 'string', description: 'Usage project id.' },
+          usageProjectId: { type: 'string', description: 'Alias for projectId.' },
+          projectName: { type: 'string', description: 'Project name when no ID is available. If only one project exists it is selected automatically.' },
           title: { type: 'string', description: 'Short work item title.' },
           description: { type: 'string', description: 'Optional work item description or acceptance notes.' },
+          acceptanceCriteria: acceptanceCriteriaSchema,
           statusId: { type: 'string', description: 'Optional target status column id.' },
           statusName: { type: 'string', description: 'Optional target status column name.' },
           priority: { type: 'string', description: 'Optional priority: low, normal, high, urgent.' },
@@ -974,7 +1030,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           dueDate: { type: 'string', description: 'Optional due date.' },
           tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
         },
-        required: ['projectId', 'title'],
+        required: ['title'],
       },
     },
     {
@@ -984,7 +1040,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       inputSchema: {
         type: 'object',
         properties: {
-          itemId: { type: 'string', description: 'Workboard item id.' },
+          ...workboardItemSelectorSchema().properties,
           title: { type: 'string' },
           description: { type: 'string' },
           statusId: { type: 'string' },
@@ -996,8 +1052,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           blocked: { type: 'boolean' },
           blockedReason: { type: 'string' },
           archived: { type: 'boolean' },
+          acceptanceCriteria: acceptanceCriteriaSchema,
         },
-        required: ['itemId'],
       },
     },
     {
@@ -1007,11 +1063,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       inputSchema: {
         type: 'object',
         properties: {
-          itemId: { type: 'string', description: 'Workboard item id.' },
+          ...workboardItemSelectorSchema().properties,
           title: { type: 'string', description: 'Optional note title.' },
           text: { type: 'string', description: 'Comment text.' },
+          message: { type: 'string' },
+          comment: { type: 'string' },
+          note: { type: 'string' },
         },
-        required: ['itemId', 'text'],
       },
     },
     {
@@ -1027,10 +1085,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       inputSchema: {
         type: 'object',
         properties: {
-          itemId: { type: 'string', description: 'Workboard item id.' },
+          ...workboardItemSelectorSchema().properties,
           reason: { type: 'string', description: 'Reason the item is blocked.' },
         },
-        required: ['itemId', 'reason'],
       },
     },
     {
@@ -1040,10 +1097,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       inputSchema: {
         type: 'object',
         properties: {
-          itemId: { type: 'string', description: 'Workboard item id.' },
+          ...workboardItemSelectorSchema().properties,
           text: { type: 'string', description: 'Optional note explaining what changed.' },
         },
-        required: ['itemId'],
       },
     },
     {
@@ -1053,7 +1109,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       inputSchema: {
         type: 'object',
         properties: {
-          itemId: { type: 'string', description: 'Workboard item id.' },
+          ...workboardItemSelectorSchema().properties,
           url: { type: 'string', description: 'URL or local path to link.' },
           link: { type: 'string', description: 'Alias for url.' },
           path: { type: 'string', description: 'Alias for url for local files.' },
@@ -1061,39 +1117,62 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           title: { type: 'string', description: 'Link title or document label.' },
           description: { type: 'string', description: 'Optional source description.' },
         },
-        required: ['itemId'],
       },
     },
     {
       name: 'workboard_heartbeat',
       description:
-        'Add a brief heartbeat/progress note to a Workboard item while working in the background.',
+        'Record a heartbeat for a Workboard item or project. An optional message describes progress.',
       inputSchema: {
         type: 'object',
         properties: {
           itemId: { type: 'string', description: 'Workboard item id.' },
           text: { type: 'string', description: 'Progress update.' },
+          projectId: { type: 'string' },
+          workItemId: { type: 'string' },
         },
-        required: ['itemId', 'text'],
       },
     },
-    ...pluginTools.map((tool) => ({
-      name: tool.name,
-      description: tool.description || `Plugin tool contributed by ${tool.id || 'a plugin'}.`,
-      inputSchema: tool.inputSchema || { type: 'object', properties: {} },
-    })),
-    ],
-  };
+  ], schema => validator.getValidator(schema));
+
+async function loadPluginCatalog() {
+  const entries = await fetchPluginTools();
+  return createToolCatalog(entries.filter(tool => !BUILTIN_TOOL_NAMES.has(tool.name)).map(tool => ({
+    name: tool.name,
+    description: tool.description || 'Plugin tool contributed by ' + (tool.id || 'a plugin'),
+    inputSchema: tool.inputSchema || {},
+  })), schema => validator.getValidator(schema));
+}
+
+server.setRequestHandler(ListToolsRequestSchema, async () => {
+  const plugins = await loadPluginCatalog().catch(() => undefined);
+  return { tools: [...builtins.tools, ...(plugins?.tools ?? [])] };
 });
 
 server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
+  let catalog = builtins;
+  if (!BUILTIN_TOOL_NAMES.has(request.params.name)) {
+    try { catalog = await loadPluginCatalog(); }
+    catch { return invalidToolInput('Plugin catalog unavailable.'); }
+  }
+  const invalid = catalog.validate(request.params.name, request.params.arguments ?? {});
+  if (invalid) return invalidToolInput(invalid);
   if (!BUILTIN_TOOL_NAMES.has(request.params.name)) {
     return executePluginTool(request.params.name, (request.params.arguments || {}) as Record<string, unknown>);
   }
 
   if (request.params.name.startsWith('workboard_')) {
     const action = request.params.name.replace(/^workboard_/, '') as WorkboardToolAction;
-    return executeWorkboardTool(action, (request.params.arguments || {}) as WorkboardToolInput);
+    const args = request.params.arguments || {};
+    // Providers differ on top-level anyOf support. Preserve the supported aliases
+    // in the object schema and check their relationship before dispatch.
+    if (!['list', 'create', 'heartbeat'].includes(action) && !String(args.itemId ?? args.workItemId ?? '').trim()) {
+      return invalidToolInput('Supply itemId or workItemId.');
+    }
+    if (action === 'comment' && !String(args.text ?? args.comment ?? args.message ?? args.note ?? '').trim()) {
+      return invalidToolInput('Supply comment text.');
+    }
+    return executeWorkboardTool(action, args as WorkboardToolInput);
   }
 
   if (request.params.name === 'subagent_spawn') {
@@ -1125,6 +1204,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
           targetAgentId,
           task,
           label: args.label,
+          assignment: args.assignment,
+          dependsOnRunIds: args.dependsOnRunIds,
           runTimeoutMs: typeof args.runTimeoutMs === 'number' ? args.runTimeoutMs : undefined,
           isolation: args.isolation === 'worktree' ? 'worktree' : 'shared',
           ownedPaths: Array.isArray(args.ownedPaths) ? args.ownedPaths.map(String) : undefined,
@@ -1148,6 +1229,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
         reusedExistingSession?: boolean;
         detail?: string;
       }));
+      if (response.ok && result.status === 'direct') return { content: [{ type: 'text', text: result.routingReason || 'Continue this assignment in the parent.' }] };
       if (!response.ok || result.status !== 'accepted') {
         return {
           content: [{
@@ -1181,7 +1263,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
 
   if (request.params.name === 'subagent_targets') {
     const args = (request.params.arguments || {}) as SubagentListInput;
-    const parentTaskId = (args.parentTaskId || process.env.ACCOMPLISH_TASK_ID || '').trim();
+    const parentTaskId = (process.env.ACCOMPLISH_TASK_ID || '').trim();
+    if (args.parentTaskId && args.parentTaskId !== parentTaskId) return invalidToolInput('parentTaskId must identify the current task.');
     const parentAgentId = (process.env.ACCOMPLISH_AGENT_ID || '').trim().toLowerCase();
     if (!parentAgentId) {
       return {
@@ -1227,7 +1310,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
 
   if (request.params.name === 'subagent_list') {
     const args = (request.params.arguments || {}) as SubagentListInput;
-    const parentTaskId = (args.parentTaskId || process.env.ACCOMPLISH_TASK_ID || '').trim();
+    const parentTaskId = (process.env.ACCOMPLISH_TASK_ID || '').trim();
+    if (args.parentTaskId && args.parentTaskId !== parentTaskId) return invalidToolInput('parentTaskId must identify the current task.');
     if (!parentTaskId) {
       return {
         content: [{ type: 'text', text: 'Error: parentTaskId is required.' }],
@@ -1291,7 +1375,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
       const response = await fetchNodeToolsApi('/subagents/get', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ parentTaskId: process.env.ACCOMPLISH_TASK_ID, runId }),
+        body: JSON.stringify({ parentTaskId: process.env.ACCOMPLISH_TASK_ID, runId,reportOffset:args.reportOffset,reportLimit:args.reportLimit,reportDigest:args.reportDigest }),
       });
       const result = await response.json().catch(() => ({} as { ok?: boolean; error?: string; detail?: string; run?: unknown }));
       if (!response.ok || result.ok === false) {
@@ -1306,7 +1390,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
       return {
         content: [{
           type: 'text',
-          text: JSON.stringify(result.run ?? null),
+          text: JSON.stringify(result.page ?? result.run ?? null),
         }],
       };
     } catch (error) {
@@ -1988,14 +2072,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
   if (request.params.name === 'connector_send_message') {
     const args = (request.params.arguments || {}) as ConnectorSendInput;
     const connector = (args.connector || '').trim().toLowerCase();
-    const text = (args.text || '').trim();
+    const text = args.text || '';
     if (!connector) {
       return {
         content: [{ type: 'text', text: 'Error: connector is required.' }],
         isError: true,
       };
     }
-    if (!text) {
+    if (typeof text !== 'string' || !text.trim()) {
       return {
         content: [{ type: 'text', text: 'Error: text is required.' }],
         isError: true,

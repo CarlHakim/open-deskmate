@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import Store from 'electron-store';
+import { parseAcceptanceCriteria, validateAcceptanceEvidence } from '../services/workboard-acceptance';
 import type {
   CurrencyCode,
   UsageAssignee,
@@ -525,6 +526,7 @@ function normalizeWorkItem(input: UsageProjectWorkItem): UsageProjectWorkItem {
     blockedReason: normalizeText(input.blockedReason).slice(0, 300),
     tags: normalizeProjectTags(input.tags),
     checklist: normalizeWorkItemChecklist(input.checklist),
+    acceptanceCriteria: input.acceptanceCriteria ?? [],
     checklistLists: normalizeWorkItemChecklistLists(input.checklistLists, input.checklist),
     notes: normalizeWorkItemNotes(input.notes),
     drawings: normalizeWorkItemDrawings(input.drawings),
@@ -883,6 +885,10 @@ export function updateUsageProjectKanbanColumn(columnId: string, update: UsagePr
     archivedState: update.archivedState !== undefined ? update.archivedState : existing.archivedState,
     updatedAt: nowIso(),
   });
+  if (next.doneState && !existing.doneState) {
+    const items = getWorkItemList();
+    items.filter(item => item.statusId === id).forEach(item => validateAcceptanceEvidence(item, items, true));
+  }
   columns[index] = next;
   setKanbanColumns(columns);
   return next;
@@ -895,10 +901,15 @@ export function deleteUsageProjectKanbanColumn(columnId: string): { ok: true } {
   if (!target) return { ok: true };
   const projectColumns = columns.filter((column) => column.usageProjectId === target.usageProjectId && column.id !== id);
   if (projectColumns.length === 0) throw new Error('Cannot delete the last Kanban column.');
-  const fallbackId = projectColumns.find((column) => !column.archivedState)?.id || projectColumns[0].id;
-  const movedItems = getWorkItemList().map((item) => (
-    item.statusId === id ? { ...item, statusId: fallbackId, updatedAt: nowIso() } : item
-  ));
+  const fallback = projectColumns.find(column => !column.archivedState && !column.doneState)
+    ?? projectColumns.find(column => !column.archivedState) ?? projectColumns[0];
+  const items = getWorkItemList();
+  const movedItems = items.map(item => {
+    if (item.statusId !== id) return item;
+    validateAcceptanceEvidence(item, items, !!fallback.doneState);
+    const updatedAt = nowIso();
+    return { ...item, statusId: fallback.id, completedAt: fallback.doneState ? (item.completedAt || updatedAt) : null, updatedAt };
+  });
   setWorkItems(movedItems);
   setKanbanColumns(columns.filter((column) => column.id !== id));
   return { ok: true };
@@ -913,7 +924,7 @@ export function listUsageProjectWorkItems(projectId: string, opts: { includeArch
   ));
 }
 
-export function createUsageProjectWorkItem(input: UsageProjectWorkItemInput): UsageProjectWorkItem {
+export function createUsageProjectWorkItem(input: UsageProjectWorkItemInput, workspaceUser = false): UsageProjectWorkItem {
   const project = getUsageProject(input.usageProjectId);
   if (!project) throw new Error('Usage project not found.');
   const now = nowIso();
@@ -935,11 +946,12 @@ export function createUsageProjectWorkItem(input: UsageProjectWorkItemInput): Us
     assigneeIds: input.assigneeIds || [],
     startDate: input.startDate ?? null,
     dueDate: input.dueDate ?? null,
-    completedAt: input.completedAt ?? null,
+    completedAt: input.completedAt || (columns.some(column => column.id === validStatusId && column.doneState) ? now : null),
     blocked: input.blocked === true,
     blockedReason: input.blockedReason,
     tags: input.tags || [],
     checklist: input.checklist || [],
+    acceptanceCriteria: parseAcceptanceCriteria(input.acceptanceCriteria, project.id, [], workspaceUser, getWorkItemList()),
     checklistLists: input.checklistLists || [],
     notes: input.notes || [],
     drawings: input.drawings || [],
@@ -949,11 +961,13 @@ export function createUsageProjectWorkItem(input: UsageProjectWorkItemInput): Us
     createdAt: now,
     updatedAt: now,
   });
-  setWorkItems([...getWorkItemList(), item]);
+  const items = getWorkItemList();
+  validateAcceptanceEvidence(item, items, !!item.completedAt || columns.some(column => column.id === validStatusId && column.doneState));
+  setWorkItems([...items, item]);
   return item;
 }
 
-export function updateUsageProjectWorkItem(itemId: string, update: UsageProjectWorkItemUpdate): UsageProjectWorkItem {
+export function updateUsageProjectWorkItem(itemId: string, update: UsageProjectWorkItemUpdate, workspaceUser = false): UsageProjectWorkItem {
   const id = normalizeText(itemId);
   const items = getWorkItemList();
   const index = items.findIndex((item) => item.id === id);
@@ -967,13 +981,9 @@ export function updateUsageProjectWorkItem(itemId: string, update: UsageProjectW
     ? requestedStatus
     : getDefaultKanbanColumnId(usageProjectId);
   const doneColumn = columns.find((column) => column.id === validStatusId && column.doneState);
-  const completedAt = update.completedAt !== undefined
-    ? update.completedAt
-    : doneColumn && !existing.completedAt
-      ? nowIso()
-      : !doneColumn
-        ? null
-        : existing.completedAt;
+  const completedAt = doneColumn
+    ? update.completedAt || existing.completedAt || nowIso()
+    : update.completedAt ?? null;
   const next = normalizeWorkItem({
     ...existing,
     usageProjectId,
@@ -992,6 +1002,10 @@ export function updateUsageProjectWorkItem(itemId: string, update: UsageProjectW
     blockedReason: update.blockedReason !== undefined ? update.blockedReason : existing.blockedReason,
     tags: update.tags !== undefined ? update.tags : existing.tags,
     checklist: update.checklist !== undefined ? update.checklist : existing.checklist,
+    acceptanceCriteria: update.acceptanceCriteria === undefined && usageProjectId === existing.usageProjectId
+      ? existing.acceptanceCriteria
+      : parseAcceptanceCriteria(update.acceptanceCriteria === undefined ? existing.acceptanceCriteria : update.acceptanceCriteria, usageProjectId,
+        usageProjectId === existing.usageProjectId ? existing.acceptanceCriteria : [], workspaceUser, items),
     checklistLists: update.checklistLists !== undefined ? update.checklistLists : existing.checklistLists,
     notes: update.notes !== undefined ? update.notes : existing.notes,
     drawings: update.drawings !== undefined ? update.drawings : existing.drawings,
@@ -1000,6 +1014,18 @@ export function updateUsageProjectWorkItem(itemId: string, update: UsageProjectW
     archived: update.archived !== undefined ? update.archived : existing.archived,
     updatedAt: nowIso(),
   });
+  validateAcceptanceEvidence(next, items, !!doneColumn || !!next.completedAt);
+  if (!workspaceUser && existing.acceptanceCriteria?.some(old => !next.acceptanceCriteria?.some(row => row.id === old.id))) {
+    throw new Error('Only the workspace user can remove an existing acceptance criterion.');
+  }
+  if (usageProjectId === existing.usageProjectId && existing.completedAt && items.some(item =>
+    item.completedAt && item.acceptanceCriteria?.some(row => row.evidence?.kind === 'workboard' && row.evidence.itemId === id))) {
+    throw new Error('Reopen the completed item relying on this review first.');
+  }
+  if (usageProjectId !== existing.usageProjectId && items.some(item => item.acceptanceCriteria?.some(criterion =>
+    criterion.evidence?.kind === 'workboard' && criterion.evidence.itemId === id))) {
+    throw new Error('Remove the links to this review item before moving it to another project.');
+  }
   items[index] = next;
   setWorkItems(items);
   return next;

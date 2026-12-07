@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { rankSkills } from './skill-relevance';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -2410,54 +2411,22 @@ export async function rollbackUserSkill(req: UserSkillRollbackRequest): Promise<
   };
 }
 
-function tokenizeForSkillSearch(text: string): string[] {
-  return Array.from(
-    new Set(
-      text
-        .toLowerCase()
-        .split(/[^a-z0-9]+/g)
-        .map((token) => token.trim())
-        .filter((token) => token.length >= 3)
-    )
-  );
-}
-
 function selectRelevantSkills(
   skills: UserSkillEntry[],
   userMessage: string | undefined,
   maxSkills: number
 ): UserSkillEntry[] {
+  const config = getUserSkillsConfigStore().skills ?? {};
   const activeSkills = skills.filter((skill) => {
     const state = skill.manifest?.state ?? 'active';
-    return state === 'active';
+    const requiredOs = getSkillEnvelope(skill.metadata)?.os;
+    return state === 'active' && config[resolveSkillKey(skill)]?.enabled !== false
+      && (!requiredOs?.length || requiredOs.includes(process.platform));
   });
 
   if (!userMessage || !userMessage.trim()) return activeSkills;
-  if (process.env.OPENDESKMATE_SKILL_FILTER === '0') return skills;
-
-  const query = userMessage.toLowerCase();
-  const tokens = tokenizeForSkillSearch(userMessage);
-  if (!tokens.length) return [];
-
-  const scored = activeSkills.map((skill) => {
-    let score = 0;
-    const title = `${skill.id} ${skill.name} ${skill.description ?? ''}`.toLowerCase();
-    if (query.includes(skill.id.toLowerCase()) || query.includes(skill.name.toLowerCase())) {
-      score += 12;
-    }
-    for (const token of tokens) {
-      if (title.includes(token)) score += 4;
-    }
-    return { skill, score };
-  });
-
-  const matches = scored
-    .filter((entry) => entry.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, Math.max(1, maxSkills))
-    .map((entry) => entry.skill);
-
-  return matches;
+  if (process.env.OPENDESKMATE_SKILL_FILTER === '0') return activeSkills;
+  return rankSkills(activeSkills, userMessage, maxSkills);
 }
 
 export type UserSkillsPromptBundle = {
@@ -2482,7 +2451,9 @@ export function buildUserSkillsPromptBundle(params?: { agentId?: string; userMes
   const autoSkillEnabled = skillAutomationMode !== 'off';
   const autoSkillAutoPromoteLowRisk = skillAutomationMode === 'automatic';
   const maxSkills = Number.isFinite(params?.maxSkills as number) ? Math.max(1, Math.floor(params?.maxSkills as number)) : 2;
-  const skills = selectRelevantSkills(report.skills, params?.userMessage, maxSkills);
+  const rankedSkills = selectRelevantSkills(report.skills, params?.userMessage, report.skills.length);
+  const selectionLimit = !params?.userMessage?.trim() || process.env.OPENDESKMATE_SKILL_FILTER === '0' ? rankedSkills.length : maxSkills;
+  const selectedSkillIds: string[] = [];
 
   const managedDir = getManagedSkillsDir();
   const workspaceDir = getWorkspaceSkillsDir(params?.agentId);
@@ -2517,7 +2488,7 @@ export function buildUserSkillsPromptBundle(params?: { agentId?: string; userMes
   blocks.push(`- Managed (app): ${managedDir}`);
   if (workspaceDir) blocks.push(`- Workspace: ${workspaceDir}`);
   blocks.push('');
-  if (!skills.length) {
+  if (!rankedSkills.length) {
     blocks.push(params?.userMessage ? '(No relevant skills selected for this task.)' : '(No skills installed yet.)');
     blocks.push('</skills>');
     return {
@@ -2528,10 +2499,12 @@ export function buildUserSkillsPromptBundle(params?: { agentId?: string; userMes
 
   blocks.push('');
 
-  for (const skill of skills) {
+  for (const skill of rankedSkills) {
+    if (selectedSkillIds.length >= selectionLimit) break;
     try {
       const raw = fs.readFileSync(skill.filePath, 'utf8');
       const body = stripFrontMatter(raw).trim();
+      if (!body) continue;
       const bodyLimited = body.length > SKILL_PROMPT_MAX_CHARS
         ? `${body.slice(0, SKILL_PROMPT_MAX_CHARS - 1).trim()}…`
         : body;
@@ -2541,6 +2514,7 @@ export function buildUserSkillsPromptBundle(params?: { agentId?: string; userMes
         blocks.push(`Version: ${skill.manifest.version} | State: ${skill.manifest.state}`);
       }
       blocks.push(bodyLimited);
+      selectedSkillIds.push(skill.id);
       blocks.push('');
     } catch {
       continue;
@@ -2550,7 +2524,7 @@ export function buildUserSkillsPromptBundle(params?: { agentId?: string; userMes
   blocks.push('</skills>');
   return {
     prompt: blocks.join('\n'),
-    selectedSkillIds: skills.map((skill) => skill.id),
+    selectedSkillIds,
   };
 }
 

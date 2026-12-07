@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   addBuildGitRemote,
   applyBuildGitStash,
@@ -77,7 +77,17 @@ function createBareRemote(): string {
   return remoteRoot;
 }
 
+beforeEach(() => {
+  // Local Git fixtures must not query a developer's real GitHub credentials.
+  const config = fs.mkdtempSync(path.join(os.tmpdir(), 'build-git-gh-'));
+  tempAgentRoots.push(config);
+  vi.stubEnv('GH_CONFIG_DIR', config);
+  vi.stubEnv('GH_TOKEN', '');
+  vi.stubEnv('GITHUB_TOKEN', '');
+});
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   while (tempAgentRoots.length > 0) {
     const root = tempAgentRoots.pop();
     if (root) fs.rmSync(root, { recursive: true, force: true });
@@ -85,6 +95,46 @@ afterEach(() => {
 });
 
 describe('build Git summary service', () => {
+  test.skipIf(!hasGit())('commits literal selected files in a nested workspace and preserves other staged and unstaged bytes', async () => {
+    const { agentId, root } = createAgentWorkspace();
+    initCommittedRepo(root);
+    const nested = path.join(root, 'project');
+    fs.mkdirSync(nested);
+    fs.writeFileSync(path.join(nested, 'keep.txt'), 'original\n');
+    git(root, ['add', '.']);
+    git(root, ['commit', '-m', 'Project']);
+    fs.writeFileSync(path.join(nested, 'keep.txt'), 'staged\n');
+    git(root, ['add', 'project/keep.txt']);
+    fs.writeFileSync(path.join(nested, 'keep.txt'), 'unstaged\n');
+    fs.appendFileSync(path.join(root, 'README.md'), 'outside workspace\n');
+    fs.mkdirSync(path.join(nested, 'src'));
+    for (const name of ['app[0].txt', 'app0.txt']) fs.writeFileSync(path.join(nested, 'src', name), name);
+    const selected = ['src/app[0].txt'];
+    const current = await readBuildGitSummary(agentId, 'project', { lightweight: true });
+    expect(current.files.map(file => file.relativePath)).toEqual(expect.arrayContaining([...selected, 'keep.txt', 'src/app0.txt']));
+    for (const invalid of [[], ['src'], ['../README.md'], ['stale.txt']]) {
+      expect((await commitBuildGitChanges(agentId, 'project', 'Invalid', invalid)).ok).toBe(false);
+    }
+    const result = await commitBuildGitChanges(agentId, 'project', 'One selected file', selected);
+    expect(result.ok, result.message).toBe(true);
+    expect(git(root, ['diff-tree', '--no-commit-id', '-r', '--name-only', 'HEAD']).trim()).toBe('project/src/app[0].txt');
+    expect(git(root, ['show', ':project/keep.txt'])).toBe('staged\n');
+    expect(fs.readFileSync(path.join(nested, 'keep.txt'), 'utf8')).toBe('unstaged\n');
+    expect(git(root, ['ls-files', '--others', '--exclude-standard']).trim()).toBe('project/src/app0.txt');
+  }, 30_000);
+
+  test.skipIf(!hasGit())('a rejected commit leaves a selected new file untracked', async () => {
+    const { agentId, root } = createAgentWorkspace();
+    initCommittedRepo(root);
+    const hook = path.join(root, '.git', 'hooks', 'pre-commit');
+    fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    git(root, ['config', 'core.hooksPath', path.dirname(hook)]);
+    fs.writeFileSync(path.join(root, 'new.txt'), 'new');
+    const result = await commitBuildGitChanges(agentId, '.', 'Rejected', ['new.txt']);
+    expect(result.ok).toBe(false);
+    expect(git(root, ['status', '--short']).trim()).toBe('?? new.txt');
+  }, 30_000);
+
   test.skipIf(!hasGit())('reports a non-repository workspace without failing', async () => {
     const { agentId } = createAgentWorkspace();
 

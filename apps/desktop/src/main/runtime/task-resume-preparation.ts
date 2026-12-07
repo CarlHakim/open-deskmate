@@ -3,7 +3,7 @@ import { composeAgentSystemPromptAppend, resolveSelectedModelForAgent, type Agen
 import { buildMemoryFlushPrompt } from '../services/memory';
 import { preparePayloadForSend } from '../services/context/prepare-payload';
 import { getRuntimeSpeedMode } from '../services/task-intent';
-import { buildOpenCodeSessionResetMessage, inspectOpenCodeSessionIntegrity } from '../opencode/session-integrity';
+import { buildOpenCodeSessionResetMessage, guardCorruptSessionRecovery, inspectOpenCodeSessionIntegrity } from '../opencode/session-integrity';
 import { getMiniMaxHistoricalImageSessionResetReason } from '../services/context/image-history-policy';
 import {
   appendAgenticLoopProtocol,
@@ -15,6 +15,10 @@ import {
 } from './task-execution-preparation';
 
 type ExistingTaskSnapshot = {
+  result?: import('@accomplish/shared').TaskResult;
+  buildMode?: boolean;
+  buildBudgetScopeId?: string;
+  buildBaselineId?: string;
   agentId?: string;
   sessionId?: string;
   sessionFilePath?: string;
@@ -44,6 +48,9 @@ export async function prepareResumeTaskExecution(params: {
     requiresBrowser?: boolean;
     buildMode?: boolean;
     buildWorkspaceRelativePath?: string;
+    buildBudgetScopeId?: string;
+    buildBaselineId?: string;
+    buildDeliverables?: TaskConfig['buildDeliverables'];
     toolsetOverrideIds?: import('@accomplish/shared').ToolsetId[];
     deferredToolDiscoveryOverride?: boolean;
   };
@@ -68,7 +75,10 @@ export async function prepareResumeTaskExecution(params: {
           ? params.resume.privacyMode
           : params.existingTask?.privacyMode,
       requiresBrowser: params.resume?.requiresBrowser,
-      buildMode: params.resume?.buildMode === true ? true : undefined,
+      buildMode: params.existingTask?.buildMode || params.resume?.buildMode || undefined,
+      buildBudgetScopeId: params.existingTask?.buildBudgetScopeId ?? params.resume?.buildBudgetScopeId,
+      buildBaselineId: params.resume?.buildMode ? params.resume.buildBaselineId : (params.resume?.buildBaselineId ?? params.existingTask?.buildBaselineId),
+      buildDeliverables: params.resume?.buildDeliverables,
       buildWorkspaceRelativePath: params.resume?.buildWorkspaceRelativePath,
       toolsetOverrideIds: params.resume?.toolsetOverrideIds,
       deferredToolDiscoveryOverride: params.resume?.deferredToolDiscoveryOverride,
@@ -98,12 +108,13 @@ export async function prepareResumeTaskExecution(params: {
     joinPromptParts(rawBaseSystemPromptAppendNoFlush, params.hookSystemPromptAppend)
     || rawBaseSystemPromptAppendNoFlush;
 
-  const canFlush = params.allowMemoryFlush && (params.existingTask?.memoryFlushCount ?? 0) < 1;
+  const canFlush = effectivePrivacyMode !== 'incognito' && params.allowMemoryFlush && (params.existingTask?.memoryFlushCount ?? 0) < 1;
   const sameInput = !resumeAttachedFiles.length && params.validatedPrompt === params.effectivePrompt;
   const preflight = canFlush ? await preparePayloadForSend({
     agentId: params.agentContext.agentId,
     taskId: params.taskId,
     sessionFilePath: params.sessionFilePath,
+    privacyMode: effectivePrivacyMode,
     userMessage: params.validatedPrompt,
     baseSystemPromptAppend: baseSystemPromptAppendNoFlush,
     toolsetOverrideIds: patchedResumeConfig.toolsetOverrideIds,
@@ -133,6 +144,7 @@ export async function prepareResumeTaskExecution(params: {
     agentId: params.agentContext.agentId,
     taskId: params.taskId,
     sessionFilePath: params.sessionFilePath,
+    privacyMode: effectivePrivacyMode,
     userMessage: params.effectivePrompt,
     retrievedText,
     baseSystemPromptAppend,
@@ -143,7 +155,7 @@ export async function prepareResumeTaskExecution(params: {
     compactionMode: shouldFlush ? 'unsafeOnly' : 'preemptive',
     buildMode: patchedResumeConfig.buildMode === true,
   });
-  const sessionIntegrity = inspectOpenCodeSessionIntegrity(params.validatedSessionId);
+  const sessionIntegrity = effectivePrivacyMode === 'incognito' ? { healthy: true, issues: [] } : inspectOpenCodeSessionIntegrity(params.validatedSessionId);
   const sessionResetReason = sessionIntegrity.healthy
     ? getMiniMaxHistoricalImageSessionResetReason({
         selectedModel: resolveSelectedModelForAgent(params.agentContext.agentId),
@@ -171,9 +183,14 @@ export async function prepareResumeTaskExecution(params: {
     requiresBrowser: prepared.requiresBrowser,
     buildMode: patchedResumeConfig.buildMode === true ? true : undefined,
     buildWorkspaceRelativePath: patchedResumeConfig.buildWorkspaceRelativePath,
+    buildBudgetScopeId: patchedResumeConfig.buildBudgetScopeId,
+    buildBaselineId: patchedResumeConfig.buildBaselineId,
+    buildDeliverables: patchedResumeConfig.buildDeliverables,
     speedMode: getRuntimeSpeedMode(),
   };
 
+  if (!sessionIntegrity.healthy) guardCorruptSessionRecovery(validatedConfig, params.validatedSessionId, sessionIntegrity.issues, params.existingTask,
+    params.validatedPrompt, !params.options?.internal);
   if (prepared.shouldResetSession || sessionResetReason) {
     delete validatedConfig.sessionId;
   }
@@ -182,6 +199,6 @@ export async function prepareResumeTaskExecution(params: {
     prepared,
     validatedConfig,
     shouldFlush,
-    sessionResetReason,
+    sessionResetReason: validatedConfig.recoveryHold ? undefined : sessionResetReason,
   };
 }

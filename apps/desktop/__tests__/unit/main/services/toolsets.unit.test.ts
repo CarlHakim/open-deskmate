@@ -337,6 +337,31 @@ describe('toolset registry and resolver', () => {
     expect(buildRuntime.enabledToolsetIds).toEqual(['chat_safe', 'build_runtime']);
   });
 
+  it.each([undefined, 'existing-chat'])('estimates draft tools without changing the live selection for %s', async (taskId) => {
+    const scope = { agentId: 'main', taskId, deferredToolDiscoveryEnabled: true };
+    const documentPrompt = 'Create a document from the research and save it as a file.';
+    const auditEvents: unknown[] = [];
+    setToolDiscoveryAuditHook((event) => { auditEvents.push(event); });
+
+    await enableTaskScopedTools({ ...scope, request: { toolsetIds: ['custom'] } });
+    const before = listEnabledTaskTools(scope).runtime;
+    expect(before.mcpConfigRegeneration.required).toBe(true);
+
+    const preview = await preEnableDeferredToolsetsForPrompt({ ...scope, prompt: documentPrompt, previewOnly: true });
+    expect(preview.enabledToolsetIds).toEqual(['chat_safe', 'custom', 'coding']);
+    const erased = await preEnableDeferredToolsetsForPrompt({ ...scope, prompt: '', previewOnly: true });
+    expect(erased).toEqual(before);
+    // Polling full-mode metadata must also leave the deferred scope alone.
+    listEnabledTaskTools({ ...scope, deferredToolDiscoveryEnabled: false });
+    expect(listEnabledTaskTools(scope).runtime).toEqual(before);
+    expect(auditEvents).toHaveLength(1);
+
+    const sent = await preEnableDeferredToolsetsForPrompt({ ...scope, prompt: documentPrompt });
+    expect(sent).toEqual(preview);
+    expect(listEnabledTaskTools(scope).runtime).toEqual(sent);
+    expect(auditEvents).toHaveLength(2);
+  });
+
   it('audits enablement through a hook and returns a resumable MCP regeneration notification', async () => {
     const auditEvents: unknown[] = [];
     setToolDiscoveryAuditHook((event) => {

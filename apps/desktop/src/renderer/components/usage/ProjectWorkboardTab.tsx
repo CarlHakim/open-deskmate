@@ -22,7 +22,9 @@ import type {
   UsageProjectWorkItemSourceLink,
   UsageProjectWorkItemSourceType,
   WorkItemNotePromptGenerateRequest,
+  WorkItemAcceptanceCriterion,
 } from '@accomplish/shared';
+import { WorkItemAcceptanceCriteria } from './WorkItemAcceptanceCriteria';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -69,6 +71,7 @@ type WorkItemDraft = {
   blocked: boolean;
   blockedReason: string;
   tagsText: string;
+  acceptanceCriteria: WorkItemAcceptanceCriterion[];
   checklist: UsageProjectWorkItemChecklistItem[];
   checklistLists: UsageProjectWorkItemChecklistList[];
   notes: UsageProjectWorkItemNote[];
@@ -1424,6 +1427,7 @@ function createDraft(projectId: string, statusId: string, color = '#3b82f6'): Wo
     tagsText: '',
     checklist: [],
     checklistLists: [],
+    acceptanceCriteria: [],
     notes: [],
     drawings: [],
     documents: [],
@@ -1460,6 +1464,7 @@ function draftFromItem(item: UsageProjectWorkItem): WorkItemDraft {
     blockedReason: item.blockedReason || '',
     tagsText: item.tags.join(', '),
     checklist: item.checklist || flattenChecklistLists(checklistLists),
+    acceptanceCriteria: item.acceptanceCriteria ?? [],
     checklistLists,
     notes: item.notes || [],
     drawings: item.drawings || [],
@@ -4006,6 +4011,7 @@ export default function ProjectWorkboardTab({
       blockedReason: draft.blockedReason.trim(),
       tags: parseTags(draft.tagsText),
       checklist: flattenChecklistLists(draft.checklistLists),
+      acceptanceCriteria: draft.acceptanceCriteria,
       checklistLists: draft.checklistLists,
       notes: draft.notes,
       drawings: draft.drawings,
@@ -4321,6 +4327,7 @@ export default function ProjectWorkboardTab({
   };
 
   const openWorkItem = (item: UsageProjectWorkItem) => {
+    setError('');
     setDraftSaveNotice('');
     setDraft(draftFromItem(item));
   };
@@ -5179,6 +5186,11 @@ export default function ProjectWorkboardTab({
             </div>
           </div>
 
+          <div className="mt-4">
+            <WorkItemAcceptanceCriteria criteria={draft.acceptanceCriteria} projectId={project.id}
+              reviewItems={items.filter(item => item.id !== draft.id)}
+              onChange={acceptanceCriteria => setDraft({ ...draft, acceptanceCriteria })} />
+          </div>
           <div className="mt-4 grid gap-4 lg:grid-cols-2">
             <div className="rounded-md border border-border/70 bg-background p-3">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -5857,6 +5869,7 @@ export default function ProjectWorkboardTab({
               Archived
             </label>
             <div className="flex flex-wrap items-center gap-2">
+              {error && <span role="alert" className="text-xs text-destructive">{error}</span>}
               {draftSaveNotice ? (
                 <span className="flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 px-2 py-1 text-xs text-primary">
                   <CheckCircle2 className="h-3.5 w-3.5" />

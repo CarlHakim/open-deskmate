@@ -1,6 +1,6 @@
 {
   "name": "@accomplish/desktop",
-  "version": "0.6.1",
+  "version": "0.6.4",
   "packageManager": "pnpm@9.15.0",
   "private": true,
   "type": "module",
@@ -231,8 +231,8 @@
     ],
     "publish": {
       "provider": "github",
-      "owner": "accomplish-ai",
-      "repo": "openwork"
+      "owner": "CarlHakim",
+      "repo": "open-deskmate"
     },
     "mac": {
       "category": "public.app-category.productivity",

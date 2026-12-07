@@ -1083,6 +1083,7 @@ async function estimateWebchatContext(payload: Record<string, unknown>): Promise
     maxOutputTokensOverride,
     headroomSafetyTokens,
     requireApiKey: false,
+    previewOnly: true,
   });
 
   return {

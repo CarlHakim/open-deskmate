@@ -32,13 +32,6 @@ const ACCOMPLISH_TASK_ID = process.env.ACCOMPLISH_TASK_ID?.trim() || '';
 // a user decision. Keep this comfortably above the server-side timeout.
 const PERMISSION_REQUEST_TIMEOUT_MS = Number(process.env.PERMISSION_REQUEST_TIMEOUT_MS || 16 * 60 * 1000);
 
-interface FilePermissionInput {
-  operation: 'create' | 'delete' | 'rename' | 'move' | 'modify' | 'overwrite';
-  filePath: string;
-  targetPath?: string;
-  contentPreview?: string;
-}
-
 interface NodeCameraSnapshotInput {
   nodeId?: string;
   nodeName?: string;
@@ -86,7 +79,7 @@ async function fetchWithRetry(
       clearTimeout(timeout);
 
       // Retry briefly while the local API server is still warming up.
-      if ((response.status === 404 || response.status === 503) && attempt < retries) {
+      if (url !== CONNECTOR_SEND_API_URL && (response.status === 404 || response.status === 503) && attempt < retries) {
         await sleep(delayMs);
         delayMs = Math.min(delayMs * 2, 1200);
         continue;
@@ -95,7 +88,9 @@ async function fetchWithRetry(
     } catch (error) {
       clearTimeout(timeout);
       lastError = error;
-      if (attempt >= retries) break;
+      const cause = error instanceof Error ? error.cause : undefined;
+      const refused = cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED';
+      if (attempt >= retries || (url === CONNECTOR_SEND_API_URL && !refused)) break;
       await sleep(delayMs);
       delayMs = Math.min(delayMs * 2, 1200);
     }
@@ -281,13 +276,15 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 // Handle tool calls
 server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
   if (request.params.name === 'request_file_permission') {
-    const args = request.params.arguments as FilePermissionInput;
-    const { operation, filePath, targetPath, contentPreview } = args;
+    const { operation, filePath, targetPath, contentPreview } = request.params.arguments ?? {};
 
     // Validate required fields
-    if (!operation || !filePath) {
+    if (typeof operation !== 'string' || !['create', 'delete', 'rename', 'move', 'modify', 'overwrite'].includes(operation)
+      || typeof filePath !== 'string' || !filePath.trim()
+      || (targetPath !== undefined && typeof targetPath !== 'string')
+      || (contentPreview !== undefined && typeof contentPreview !== 'string')) {
       return {
-        content: [{ type: 'text', text: 'Error: operation and filePath are required' }],
+        content: [{ type: 'text', text: JSON.stringify({ code: 'invalid_tool_input', message: 'Supply a supported file operation and a file path.' }) }],
         isError: true,
       };
     }
@@ -399,14 +396,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
   if (request.params.name === 'connector_send_message') {
     const args = (request.params.arguments || {}) as ConnectorSendInput;
     const connector = (args.connector || '').trim().toLowerCase();
-    const text = (args.text || '').trim();
+    const text = args.text || '';
     if (!connector) {
       return {
         content: [{ type: 'text', text: 'Error: connector is required.' }],
         isError: true,
       };
     }
-    if (!text) {
+    if (typeof text !== 'string' || !text.trim()) {
       return {
         content: [{ type: 'text', text: 'Error: text is required.' }],
         isError: true,

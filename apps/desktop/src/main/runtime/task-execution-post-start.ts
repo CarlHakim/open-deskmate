@@ -1,6 +1,6 @@
 import type { Task, TaskConfig, TaskResult } from '@accomplish/shared';
 import type { TaskManager } from '../opencode/task-manager';
-import { saveTask, updateTaskSessionFilePath, updateTaskStatus, updateTaskSummary } from '../store/taskHistory';
+import { saveTask, updateBuildTaskScope, updateTaskSessionFilePath, updateTaskStatus, updateTaskSummary } from '../store/taskHistory';
 
 export async function startTaskWithExecutionCleanup(params: {
   taskManager: TaskManager;
@@ -39,6 +39,7 @@ export function persistStartedTask(params: {
     saveTask(params.task);
     params.notifyTaskCreated(params.task);
 
+    if (params.task.privacyMode === 'incognito') return;
     params.generateSummary(params.promptForSummary, params.agentId)
       .then((summary) => {
         updateTaskSummary(params.taskId, summary);
@@ -51,6 +52,7 @@ export function persistStartedTask(params: {
   }
 
   if (params.updateRunningStatusWhenReused) {
+    updateBuildTaskScope(params.taskId, params.task.buildBudgetScopeId, params.task.buildBaselineId, params.task.attachedFiles, params.task.buildDeliverables);
     updateTaskStatus(params.taskId, params.task.status, new Date().toISOString());
   }
 }

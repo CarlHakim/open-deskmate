@@ -3,7 +3,6 @@ import requestGuards from '../../../../src/main/opencode/request-guards';
 
 async function setup(build = true) {
   vi.stubEnv('OPENDESKMATE_BUILD_REQUEST', build ? '1' : '0');
-  vi.stubEnv('OPENDESKMATE_BUILD_TOKEN_BUDGET', '120');
   const abort = vi.fn(async () => {});
   const hooks = await requestGuards({ client: { session: { abort } } });
   return { hooks, abort };
@@ -28,39 +27,16 @@ it('stops on explicit quota exhaustion once, but allows transient retries in Cha
   expect(write).toHaveBeenCalledWith(expect.stringContaining('exhausted usage quota'));
 });
 
-it('excludes cache reads while counting fresh input, output, reasoning and cache writes once', async () => {
+it.each([
+  [['503 temporarily unavailable', '429 Too many requests', 'gateway timeout'], 3],
+  [['invalid_api_key'], 1], [['model_not_found'], 1],
+] as const)('bounds Build provider retries for %j', async (messages, stopAt) => {
   const { hooks, abort } = await setup();
   vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-  const request = () => hooks['chat.params']({ sessionID: 'main' });
-  const step = (id: string, total?: number) => hooks.event({ event: { type: 'message.part.updated', properties: {
-    part: { id, type: 'step-finish', tokens: { total, input: 5, output: 4, reasoning: 1, cache: { read: 1000, write: 50 } } },
-  } } });
-  await request();
-  await step('one', 1060);
-  await step('one', 1060);
-  await request();
-  await step('two');
-  await expect(request()).rejects.toThrow('120 tokens excluding cache reads');
-  expect(abort).toHaveBeenCalledWith({ path: { id: 'main' } });
-});
-
-it('allows a long cached run and still enforces a reported total without a breakdown', async () => {
-  const { hooks, abort } = await setup();
-  vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-  const request = () => hooks['chat.params']({ sessionID: 'main' });
-  for (let i = 0; i < 50; i++) {
-    await hooks.event({ event: { type: 'message.part.updated', properties: {
-      part: { id: String(i), type: 'step-finish', tokens: {
-        total: 10_002, input: 1, output: 1, reasoning: 0, cache: { read: 10_000, write: 0 },
-      } },
-    } } });
-    await request();
+  for (const [i, message] of messages.entries()) {
+    await hooks.event({ event: { type: 'session.status', properties: { sessionID: 'main', status: { type: 'retry', message } } } });
+    expect(abort).toHaveBeenCalledTimes(i + 1 < stopAt ? 0 : 1);
   }
-  expect(abort).not.toHaveBeenCalled();
-  await hooks.event({ event: { type: 'message.part.updated', properties: {
-    part: { id: 'last', type: 'step-finish', tokens: { total: 20, input: 0, output: 0, reasoning: 0 } },
-  } } });
-  await expect(request()).rejects.toThrow('120 tokens excluding cache reads');
 });
 
 it.each([true, false])('defaults only unbounded Build reads (build=%s)', async build => {
@@ -88,6 +64,51 @@ it('shortens previous reads without changing source records, reminders or curren
 });
 
 const source = Array.from({ length: 24 }, (_, i) => i === 4 ? '' : `\t  ${i}: value  `);
+
+it('preserves every log field and diagnostic in compact Build runtime output with a retrievable original', async () => {
+  vi.stubEnv('OPENDESKMATE_BUILD_REQUEST', '1');
+  const logs = Array.from({ length: 80 }, (_, seq) => ({ seq, at: '09:00', stream: seq === 47 ? 'stderr' : 'stdout',
+    line: seq === 47 ? 'error: missing field path' : 'ok' }));
+  const raw = JSON.stringify({ ok: true, logs, nextCursor: 80, truncated: true });
+  const original = { info: { role: 'assistant', id: 'msg_a', sessionID: 'ses_a' },
+    parts: [{ type: 'tool', id: 'prt_a', callID: 'call_a', tool: 'build-runtime-tools_get_runtime_logs', state: { status: 'completed', output: raw } }] };
+  const hooks = await requestGuards({ client: { session: { abort: vi.fn(), message: async () => ({ data: original }) } } });
+  const messages = [original];
+  await hooks['experimental.chat.messages.transform']({}, { messages });
+  expect(messages[0].parts[0].state.output.length).toBeLessThan(raw.length);
+  const result = JSON.parse(messages[0].parts[0].state.output);
+  expect(result).toMatchObject({ ok: true, nextCursor: 80, truncated: true, originalResult: { session: 'ses_a', call: 'call_a' } });
+  expect(result.logs.rows.map((row: unknown[]) => Object.fromEntries(row.map((value, i) => [result.logs.columns[i], value])))).toEqual(logs);
+  const request = { sessionID: 'ses_a', callID: 'lookup', tool: 'build-runtime-tools_get_prior_result' };
+  await hooks['tool.execute.before'](request, { args: { reference: result.originalResult.reference, offset: 50, limit: 500 } });
+  const page = { output: '' };
+  await hooks['tool.execute.after'](request, page);
+  expect(JSON.parse(page.output)).toMatchObject({ text: raw.slice(50,550), totalLength: raw.length });
+});
+
+it('pages exact prior evidence from its original session and detects changed records', async () => {
+  vi.stubEnv('OPENDESKMATE_BUILD_REQUEST', '1');
+  const raw = 'old snapshot\n'.repeat(300);
+  const original = { info: { role: 'assistant', id: 'msg_a', sessionID: 'ses_a' },
+    parts: [{ type: 'tool', id: 'prt_a', callID: 'call_a', tool: 'webfetch', state: { status: 'completed', output: raw } }] };
+  const lookup = vi.fn(async () => ({ data: original }));
+  const hooks = await requestGuards({ client: { session: { abort: vi.fn(), message: lookup } } });
+  const messages = [original, { info: { role: 'user' }, parts: [] }];
+  await hooks['experimental.chat.messages.transform']({}, { messages });
+  const reference = messages[0].parts[0].state.output.match(/reference (msg_a\.prt_a\.[a-f0-9]{64})/)?.[1];
+  expect(reference).toBeTruthy();
+  const read = async (sessionID: string) => {
+    const request = { sessionID, callID: 'lookup', tool: 'build-runtime-tools_get_prior_result' };
+    const result = { output: '' };
+    await hooks['tool.execute.before'](request, { args: { reference, offset: 211, limit: 32 } });
+    await hooks['tool.execute.after'](request, result);
+    return JSON.parse(result.output);
+  };
+  expect(await read('ses_a')).toMatchObject({ call: 'call_a', status: 'completed', text: raw.slice(211, 243), nextOffset: 243 });
+  expect(await read('ses_b')).toMatchObject({ status: 'unavailable' });
+  original.parts[0].state.output = 'different evidence';
+  expect(await read('ses_a')).toMatchObject({ status: 'unavailable' });
+});
 const header = '<path>src/test.ts</path>\n<type>file</type>\n<content>\n';
 const footer = '\n\n(Showing lines 121-144 of 200. Use offset=145 to continue.)\n</content>\n<system-reminder>Keep this</system-reminder>';
 const numbered = header + source.map((line, i) => `${121 + i}: ${line}`).join('\n') + footer;
@@ -135,4 +156,13 @@ it.each([true, false])('aligns read instructions with the Build override (build=
   await hooks['tool.definition']({ toolID: 'read' }, tool);
   expect(tool.description).toContain(build ? 'up to 100 lines' : 'up to 2000 lines');
   expect(tool.description).toContain('2000 characters');
+});
+
+it('pauses Build before dispatch when the budget transport has not loaded', async () => {
+  const { hooks, abort } = await setup();
+  vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  await expect(hooks['chat.params']({ sessionID: 'build' })).rejects.toThrow('token limit could not be verified');
+  expect(abort).toHaveBeenCalledOnce();
+  const chat = await setup(false);
+  await expect(chat.hooks['chat.params']({ sessionID: 'regular' })).resolves.toBeUndefined();
 });

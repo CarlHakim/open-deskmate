@@ -31,6 +31,7 @@ import type {
 } from '@accomplish/shared';
 
 // Mock electron module
+vi.mock('@main/services/harness-lab/task-version', () => ({ resolveBuildHarnessForTask: vi.fn() }));
 const mockApp = {
   isPackaged: false,
   getAppPath: vi.fn(() => '/mock/app/path'),
@@ -141,6 +142,8 @@ function emitCliExit(exitCode: number) {
 }
 
 // Mock secure storage
+vi.mock('@main/services/build-mode/token-budget', () => ({ getBuildTokenBudgetEnv: vi.fn(async () => ({})) }));
+
 vi.mock('@main/store/secureStorage', () => ({
   getAllApiKeys: vi.fn(() => Promise.resolve({
     anthropic: 'test-anthropic-key',
@@ -227,6 +230,21 @@ describe('OpenCode Adapter Module', () => {
 
   describe('OpenCodeAdapter Class', () => {
     describe('ToolLoopGuard', () => {
+      it('allows productive Build iterations even past the conversation tool limit', () => {
+        const guard = new ToolLoopGuard();
+        for (let step = 0; step < 100; step++) {
+          expect(guard.record('read', { path: 'report' }, { output: String(step), buildMode: true }).shouldStop).toBe(false);
+        }
+      });
+
+      it('recognizes repeated failures without treating a different result as a repeat', () => {
+        const guard = new ToolLoopGuard();
+        const fail = () => guard.record('read', { path: 'report' }, { output: 'missing', isError: true });
+        expect(fail().shouldStop).toBe(false);
+        expect(fail().shouldStop).toBe(false);
+        expect(fail().shouldStop).toBe(true);
+        expect(guard.record('read', { path: 'report' }, { output: 'ready' }).shouldStop).toBe(false);
+      });
       it('stops after the same successful tool call repeats consecutively', () => {
         const guard = new ToolLoopGuard();
 
@@ -450,7 +468,7 @@ describe('OpenCode Adapter Module', () => {
         expect(toolResultEvents[0]).toBe('File contents here');
       });
 
-      it('should emit complete event on step_finish with stop reason', async () => {
+      it('pauses when step_finish reports stop without a final assistant reply', async () => {
         // Arrange
         const adapter = new OpenCodeAdapter();
         const completeEvents: Array<{ status: string; sessionId?: string }> = [];
@@ -475,7 +493,7 @@ describe('OpenCode Adapter Module', () => {
 
         // Assert
         expect(completeEvents.length).toBe(1);
-        expect(completeEvents[0].status).toBe('success');
+        expect(completeEvents[0].status).toBe('interrupted');
       });
 
       it('should not emit complete event on step_finish with tool_use reason', async () => {
@@ -504,9 +522,37 @@ describe('OpenCode Adapter Module', () => {
         expect(completeEvents.length).toBe(0);
       });
 
+      it('resumes a correction submitted during a final reply with the same task, session, checkpoint and allowance', async () => {
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
+        const { getBuildTokenBudgetEnv } = await import('@main/services/build-mode/token-budget');
+        const steering = await import('@main/services/build-mode/steering');
+        const pending = vi.spyOn(steering, 'pendingBuildCorrections').mockReturnValue([]);
+        const config = { prompt: 'Original goal', taskId: 'running-task', sessionId: 'native-session',
+          agentId: 'builder', buildMode: true, workingDirectory: '/project', buildBudgetScopeId: 'one-allowance' };
+        try {
+          await adapter.startTask(config);
+          pending.mockReturnValue([{ id: 'msg_1234', text: 'Keep my original colors.' }]);
+          const resume = vi.spyOn(adapter, 'startTask');
+          emitCliData(JSON.stringify({ type: 'step_finish', sessionID: config.sessionId, part: {
+            id: 'step-1', sessionID: config.sessionId, messageID: 'msg-1', type: 'step-finish', reason: 'stop',
+          } }) + '\n');
+          await new Promise(resolve => setTimeout(resolve, 5));
+          expect(complete).not.toHaveBeenCalled();
+          emitCliExit(0);
+          await vi.waitFor(() => expect(getBuildTokenBudgetEnv).toHaveBeenCalledTimes(2));
+          expect(resume).toHaveBeenCalledWith(expect.objectContaining({ ...config, prompt: expect.stringContaining('queued correction') }), true);
+          expect(getBuildTokenBudgetEnv).toHaveBeenLastCalledWith('one-allowance');
+          expect(complete).not.toHaveBeenCalled();
+        } finally { pending.mockRestore(); adapter.dispose(); }
+      });
+
       it('reports each step once, including usage recovered with the final response', async () => {
         const { spawnSync } = await import('child_process');
         const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
         const inputs: number[] = [];
         adapter.on('message', (message) => {
           if (message.type === 'step_finish') inputs.push(message.part.tokens?.input ?? 0);
@@ -519,16 +565,27 @@ describe('OpenCode Adapter Module', () => {
         };
         emitCliData(JSON.stringify(step) + '\n');
         emitCliData(JSON.stringify(step) + '\n');
-        const stdout = JSON.stringify({ messages: [{
-          info: { id: 'msg-2', role: 'assistant', time: { created: Date.now() } },
-          parts: [
-            { type: 'text', id: 'text-2', text: 'Done.' },
-            { type: 'step-finish', id: 'step-2', reason: 'stop', tokens: { input: 40 } },
-          ],
-        }] });
+        const stdout = JSON.stringify({ messages: [
+          { info: { id: 'user-current', role: 'user', time: { created: Date.now() } } },
+          {
+            info: { id: 'msg-2', role: 'assistant', parentID: 'user-current', time: { created: Date.now() } },
+            parts: [
+              { type: 'text', id: 'text-2', text: 'Done.' },
+              { type: 'step-finish', id: 'step-2', reason: 'stop', tokens: { input: 40 } },
+            ],
+          },
+          {
+            info: { id: 'late-earlier-run', role: 'assistant', parentID: 'user-previous', time: { created: Date.now() } },
+            parts: [
+              { type: 'text', text: 'Previous reply' },
+              { type: 'step-finish', id: 'wrong', reason: 'stop', tokens: { input: 99 } },
+            ],
+          },
+        ] });
         vi.mocked(spawnSync).mockReturnValueOnce({ stdout } as ReturnType<typeof spawnSync>);
         emitCliExit(0);
         expect(inputs).toEqual([30, 40]);
+        expect(complete).toHaveBeenCalledWith(expect.objectContaining({ replyReceipt: expect.objectContaining({ source: 'session-export' }) }));
       });
 
       it('should emit complete with error status on error message', async () => {
@@ -559,12 +616,25 @@ describe('OpenCode Adapter Module', () => {
         adapter.on('complete', complete);
         await adapter.startTask({ prompt: 'Test', buildMode: true });
 
-        const error = 'Build paused after reaching the token threshold.';
-        emitCliData(JSON.stringify({ type: 'error', sessionID: 'session-123', error }) + '\n');
+        const error = 'Build paused before sending a model request. Raise the task limit to resume.';
+        emitCliData(JSON.stringify({ type: 'error', sessionID: 'session-123', error: { name: 'UnknownError', data: { message: error } } }) + '\n');
         emitCliData(JSON.stringify({ type: 'error', error: { name: 'MessageAbortedError' } }) + '\n');
 
         expect(complete).toHaveBeenCalledOnce();
-        expect(complete).toHaveBeenCalledWith({ status: 'error', sessionId: 'session-123', error });
+        expect(complete).toHaveBeenCalledWith({ status: 'interrupted', sessionId: 'session-123', error });
+      });
+
+      it.each([
+        [true, true, true], [true, false, false], [false, true, false],
+      ])('only forwards confirmed zero dispatch for a guarded Build pause (%s, %s)', async (buildMode, reportedZero, expectedZero) => {
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
+        await adapter.startTask({ prompt: 'Test', buildMode });
+        const error = 'Build paused before sending a model request. Raise the task limit to resume.';
+        emitCliData(JSON.stringify({ type: 'error', sessionID: 'session-123', error, buildNoRequestsDispatched: reportedZero }) + '\n');
+        expect(complete).toHaveBeenCalledOnce();
+        expect(complete.mock.calls[0][0].buildNoRequestsDispatched).toBe(expectedZero || undefined);
       });
 
       it('should emit permission-request event for AskUserQuestion tool', async () => {
@@ -735,6 +805,33 @@ describe('OpenCode Adapter Module', () => {
         expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('without a reply') }));
       });
 
+      it('keeps diagnostic CLI output separate from a real assistant answer', async () => {
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn(), error = vi.fn(), progress = vi.fn(), message = vi.fn();
+        adapter.on('complete', complete).on('error', error).on('progress', progress).on('message', message);
+        await adapter.startTask({ prompt: 'Check the project' });
+        emitCliData('WARNING: package manager detected a stale cache.\n');
+        emitCliExit(0);
+        expect(message).not.toHaveBeenCalled();
+        expect(complete).not.toHaveBeenCalled();
+        expect(error).toHaveBeenCalledOnce();
+        expect(progress).toHaveBeenCalledWith(expect.objectContaining({ stage: 'diagnostic' }));
+      });
+
+      it('holds a Build after an ambiguous nonzero command exit without replaying it', async () => {
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
+        await adapter.startTask({ prompt: 'Apply the changes', buildMode: true });
+        const retry = vi.spyOn(adapter, 'startTask');
+        emitCliData(JSON.stringify({ type: 'tool_use', part: { tool: 'bash', id: 'apply', callID: 'c1',
+          state: { status: 'completed', input: { command: 'apply-changes' }, metadata: { exit: 2 }, output: 'partially applied' } } }) + '\n');
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'interrupted', error: expect.stringContaining('already have taken effect') }));
+        emitCliExit(0);
+        expect(retry).not.toHaveBeenCalled();
+        expect(complete).toHaveBeenCalledTimes(1);
+      });
+
       it.each([false, true])('recovers an empty resumed run once with its context (empty recovery: %s)', async (emptyRecovery) => {
         const adapter = new OpenCodeAdapter();
         const complete = vi.fn();
@@ -762,7 +859,7 @@ describe('OpenCode Adapter Module', () => {
         });
         emitCliExit(0);
         await vi.waitFor(() => expect(mockPtySpawn).toHaveBeenCalledTimes(2));
-        expect(start).toHaveBeenCalledExactlyOnceWith({ ...config, sessionId: undefined });
+        expect(start).toHaveBeenCalledExactlyOnceWith({ ...config, sessionId: undefined }, true);
         expect(generateOpenCodeConfig).toHaveBeenLastCalledWith(expect.objectContaining({
           systemPromptAppend: config.systemPromptAppend,
         }));
@@ -780,7 +877,8 @@ describe('OpenCode Adapter Module', () => {
           expect(complete).not.toHaveBeenCalled();
         } else {
           expect(error).not.toHaveBeenCalled();
-          expect(complete).toHaveBeenCalledExactlyOnceWith({ status: 'success', sessionId: 'fresh-session' });
+          expect(complete).toHaveBeenCalledExactlyOnceWith({ status: 'success', sessionId: 'fresh-session',
+            replyReceipt: expect.objectContaining({ source: 'stream' }) });
         }
       });
 
@@ -821,7 +919,8 @@ describe('OpenCode Adapter Module', () => {
           } }) + '\n');
           replacementProcess.emit('close', 0, null);
           expect(message).toHaveBeenCalledWith(expect.objectContaining({ type: 'text' }));
-          expect(complete).toHaveBeenCalledExactlyOnceWith({ status: 'success', sessionId: 'fresh' });
+          expect(complete).toHaveBeenCalledExactlyOnceWith({ status: 'success', sessionId: 'fresh',
+            replyReceipt: expect.objectContaining({ source: 'stream' }) });
           expect(error).not.toHaveBeenCalled();
         } finally {
           vi.unstubAllEnvs();
@@ -859,6 +958,28 @@ describe('OpenCode Adapter Module', () => {
         // Assert
         expect(completeEvents.length).toBe(1);
         expect(completeEvents[0].status).toBe('interrupted');
+      });
+
+      it('keeps a pending correction for explicit resume when the user stops Build', async () => {
+        const steering = await import('@main/services/build-mode/steering');
+        const pending = vi.spyOn(steering, 'pendingBuildCorrections').mockReturnValue([]);
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
+        const config = { taskId: 'stopped-build', prompt: 'Initial prompt', buildMode: true, sessionId: 'native-session',
+          agentId: 'builder', buildBudgetScopeId: 'original-allowance' };
+        try {
+          await adapter.startTask(config);
+          pending.mockReturnValue([{ id: 'msg_444', text: 'Keep my colors' }]);
+          const resume = vi.spyOn(adapter, 'startTask');
+          await adapter.interruptTask();
+          emitCliExit(1);
+          expect(complete).toHaveBeenCalledWith(expect.objectContaining({ status: 'interrupted' }));
+          expect(resume).not.toHaveBeenCalled();
+          await adapter.startTask({ ...config, prompt: 'Continue.' });
+          expect(mockFs.writeFileSync.mock.calls.some(([, value]) => typeof value === 'string'
+            && value.includes('Keep my colors') && value.includes('Continue.'))).toBe(true);
+        } finally { pending.mockRestore(); adapter.dispose(); }
       });
 
       it('should not emit duplicate complete events', async () => {
@@ -915,6 +1036,30 @@ describe('OpenCode Adapter Module', () => {
     });
 
     describe('cancelTask()', () => {
+      it.each(['cancelTask', 'interruptTask'] as const)('revokes the live task tool lease immediately on %s', async method => {
+        const scopes = await import('@main/runtime/task-tool-scope');
+        const issue = vi.spyOn(scopes, 'issueToolScope');
+        const adapter = new OpenCodeAdapter();
+        await adapter.startTask({ taskId: 'active', prompt: 'Test' });
+        const headers = { authorization: 'Bearer ' + issue.mock.results[0].value.token };
+        expect(scopes.resolveToolScope(headers)?.taskId).toBe('active');
+        const signal = scopes.toolScopeSignal(headers);
+        await adapter[method]();
+        expect(signal?.aborted).toBe(true);
+        expect(scopes.resolveToolScope(headers)).toBeUndefined();
+        adapter.dispose();
+      });
+
+      it('does not issue a late lease if stopped during startup', async () => {
+        const scopes = await import('@main/runtime/task-tool-scope');
+        const issue = vi.spyOn(scopes, 'issueToolScope');
+        const adapter = new OpenCodeAdapter();
+        const starting = adapter.startTask({ prompt: 'Test' });
+        await adapter.cancelTask();
+        await expect(starting).rejects.toThrow('stopped');
+        expect(issue).not.toHaveBeenCalled();
+      });
+
       it('should kill PTY process', async () => {
         // Arrange
         const adapter = new OpenCodeAdapter();

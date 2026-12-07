@@ -1,0 +1,102 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import path from 'node:path';
+import type { AgentProfile, SubagentRunRecord, Task } from '@accomplish/shared';
+import { spawnSubagent } from '@main/services/subagents/subagent-spawn';
+import { assignedAttachments, rankSpecialists, measureSpecialistRouting } from '@main/services/subagents/subagent-assignment';
+
+const state = vi.hoisted(() => ({ agents: [] as AgentProfile[], tasks: [] as Task[], runs: [] as SubagentRunRecord[],
+  start: vi.fn(), budget: 1000 }));
+vi.mock('@main/store/agents', () => ({ getAgent: (id: string) => state.agents.find(agent => agent.id === id), listAgents: () => state.agents }));
+vi.mock('@main/store/taskHistory', () => ({ getTask: (id: string, agentId?: string) => state.tasks.find(task => task.id === id && (!agentId || agentId === task.agentId)) }));
+vi.mock('@main/store/appSettings', () => ({ getOllamaConfig: () => undefined }));
+vi.mock('@main/store/subagentRegistry', () => ({
+  listSubagentRuns: (id?: string) => state.runs.filter(run => !id || run.parentTaskId === id),
+  getSubagentRun: (id: string) => state.runs.find(run => run.runId === id),
+  registerSubagentRun: (run: SubagentRunRecord) => state.runs.push(run),
+  patchSubagentRun: (id: string, patch: Partial<SubagentRunRecord>) => Object.assign(state.runs.find(run => run.runId === id)!, patch),
+  countActiveSubagentRuns: (id: string) => state.runs.filter(run => run.parentTaskId === id && !run.pendingAssignment && ['accepted','running'].includes(run.status)).length,
+}));
+vi.mock('@main/store/gatewaySessions', () => ({ getGatewaySessionByTaskId: () => undefined, upsertGatewaySession: vi.fn() }));
+vi.mock('@main/store/taskModelOverrides', () => ({ setTaskModelOverride: vi.fn() }));
+vi.mock('@main/store/tokenUsage', () => ({ getTaskCost: () => ({ costUsd: 0 }) }));
+vi.mock('@main/services/agent-context', () => ({ resolveSelectedModelForAgent: () => undefined }));
+vi.mock('@main/services/toolsets', () => ({
+  resolveRuntimeToolsetIds: ({agentToolsetIds}: AgentProfile & {agentToolsetIds: string[]}) => agentToolsetIds,
+  mergeToolsetIds: (...sets: string[][]) => [...new Set(sets.flat())],
+  resolveToolDiscoveryRuntimeMetadata: ({requestedToolsetIds}: {requestedToolsetIds: string[]}) => ({
+    enabledToolsetIds: requestedToolsetIds, availableToolsetIds: requestedToolsetIds, mode: 'full',
+  }),
+}));
+vi.mock('@main/services/build-mode/token-budget', () => ({ getBuildTokenBudget: () => ({ remaining: state.budget }) }));
+vi.mock('@main/services/build-mode/file-service', () => ({ resolveAgentWorkspaceRoot: () => process.cwd() }));
+vi.mock('@main/services/subagents/subagent-build-handoff', () => ({ captureSubagentBuildHandoffBaseline: () => undefined }));
+vi.mock('@main/services/subagents/subagent-supervisor', () => ({ appendSubagentProgressEvent: vi.fn() }));
+vi.mock('@main/runtime/agent-engine', () => ({ startAgentEngineTask: state.start }));
+
+const parent = { parentTaskId: 'parent', parentAgentId: 'manager' };
+const workspace = path.resolve('routing-test-workspace');
+const agent = (id: string, roleName: string, toolsetIds: AgentProfile['toolsetIds']): AgentProfile => ({
+  id, name: id, roleName, toolsetIds, createdAt: '', updatedAt: '', subagentsEnabled: true,
+});
+beforeEach(() => {
+  state.runs = [];
+  state.budget = 1000;
+  state.agents = [agent('manager', 'Coordinator', ['chat_safe']), agent('writer', 'Writer', ['coding']), agent('stats', 'Statistician', ['coding']), agent('forbidden', 'Statistician', ['research'])];
+  state.agents[0].subagentAllowedAgentIds = ['manager','writer','stats'];
+  state.tasks = [{ id: 'parent', status: 'running', agentId: 'manager', messages: [], prompt: '', createdAt: '',
+    workingDirectory: workspace, attachedFiles: ['sales.csv','diary.txt'].map(file => path.join(workspace, file)) }];
+  state.start.mockReset().mockResolvedValue({ task: { status: 'running' }, completion: new Promise(() => {}) });
+});
+it('keeps simple tasks and unready serial work in the parent and spends no tokens when the allowance is exhausted', async () => {
+  for (const shape of ['simple', 'dependent'] as const) {
+    expect(await spawnSubagent({ task: 'Summarize', assignment: { shape } }, parent)).toMatchObject({ status: 'direct' });
+  }
+  state.tasks[0].buildMode = true;
+  state.budget = 0;
+  expect(await spawnSubagent({ task: 'Analyze', assignment: { shape: 'independent' } }, parent)).toMatchObject({ status: 'direct', routingReason: expect.stringContaining('allowance') });
+  expect(state.start).not.toHaveBeenCalled();
+  expect(state.runs).toHaveLength(0);
+});
+it('routes to the allowed specialist and sends the selected attachment and relevant sibling evidence only', async () => {
+  state.runs = ['relevant', 'irrelevant'].map(id => ({
+    runId: id, parentTaskId: 'parent', resultBundle: { summary: id + '-memo' }, status: 'done',
+    progressEvents: [{ timestamp: '', type: 'blocked', title: 'HTTP 403 on https://' + id + '.example' }],
+  } as unknown as SubagentRunRecord));
+  const result = await spawnSubagent({ task: 'Analyze distribution', assignment: { shape: 'independent', requiredToolsets: ['coding'],
+    specialistRole: 'Statistician', attachments: ['sales.csv'], contextRunIds: ['relevant'] } }, parent);
+  expect(result).toMatchObject({ status: 'accepted', targetAgentId: 'stats', routingReason: expect.stringContaining('coding') });
+  const config = state.start.mock.calls[0][0];
+  expect(config.attachedFiles).toEqual([path.join(workspace, 'sales.csv')]);
+  expect(config.systemPromptAppend).toContain('relevant: relevant-memo');
+  expect(config.systemPromptAppend).toContain('from relevant');
+  expect(config.systemPromptAppend).not.toContain('irrelevant');
+  expect(state.runs.at(-1)?.assignment?.attachments).toEqual(['sales.csv']);
+});
+it('rejects forbidden targets, unconfigured tools, unrelated sibling context and unapproved attachments', async () => {
+  const request = { task: 'Analyze', assignment: { shape: 'independent' as const } };
+  expect((await spawnSubagent({ ...request, targetAgentId: 'forbidden' }, parent)).status).toBe('forbidden');
+  expect((await spawnSubagent({ ...request, assignment: { ...request.assignment, requiredToolsets: ['research'] } }, parent)).status).toBe('forbidden');
+  expect((await spawnSubagent({ ...request, assignment: { ...request.assignment, contextRunIds: ['other'] } }, parent)).status).toBe('forbidden');
+  expect((await spawnSubagent({ ...request, assignment: { ...request.assignment, attachments: ['other.csv'] } }, parent)).status).toBe('forbidden');
+  expect(() => assignedAttachments({shape:'independent', attachments:['../other.csv']}, [], workspace)).toThrow('exact authorized');
+  expect(state.start).not.toHaveBeenCalled();
+});
+it('reports equal fits, breaks ties reproducibly, and respects concurrent parent and ancestor limits', async () => {
+  const targets = ['z','parent','a'].map(id => ({ id, name: id, tools: [] }));
+  const ranked = rankSpecialists({ shape: 'independent' }, 'Report', targets, 'parent');
+  expect(measureSpecialistRouting()).toMatchObject({cases:5,correct:5,fallbackCorrect:1,forbidden:0,fallbackForbidden:4});
+  expect(ranked).toMatchObject({ id: 'parent', reason: expect.stringContaining('Equal fit: parent, a, z') });
+  expect(rankSpecialists({ shape: 'independent' }, 'Report', targets.reverse(), 'absent').id).toBe('a');
+  state.agents[0].subagentMaxChildren = 1;
+  const request = { task: 'Calculate', assignment: { shape: 'independent' as const } };
+  const attempts = await Promise.all([spawnSubagent(request, parent), spawnSubagent(request, parent)]);
+  expect(attempts.map(result => result.status).sort()).toEqual(['accepted','forbidden']);
+  const child = state.runs.at(-1)!;
+  state.agents.find(profile => profile.id === child.childAgentId)!.subagentMaxDepth = 5;
+  // Keep the original root's ceiling at one, even across a profile boundary.
+  state.agents[0].subagentMaxDepth = 1;
+  state.tasks.push({ ...state.tasks[0], id: child.childTaskId, agentId: 'writer', parentTaskId: 'parent' });
+  state.agents[1].subagentMaxDepth = 5;
+  expect((await spawnSubagent(request, { parentTaskId: child.childTaskId, parentAgentId: 'writer' })).status).toBe('forbidden');
+  expect(state.start).toHaveBeenCalledOnce();
+});

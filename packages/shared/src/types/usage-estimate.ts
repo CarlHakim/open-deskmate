@@ -573,6 +573,32 @@ export type UsageProjectWorkItemSourceLink = {
   updatedAt?: string;
 };
 
+export type WorkboardBuildTestResult = {
+  kind: 'build-test';
+  workspaceRevision?: string;
+  sessionId: string;
+  runId: string;
+  title: string;
+  completedAt: string;
+  summary: string;
+  command?: string;
+};
+
+export type WorkItemEvidence =
+  | { kind: 'test' | 'review'; url: string }
+  | WorkboardBuildTestResult
+  | { kind: 'workboard'; itemId: string; reviewVersion?: string; reviewUpdatedAt?: string };
+
+export type WorkItemAcceptanceCriterion = {
+  id: string;
+  text: string;
+  evidence?: WorkItemEvidence;
+  requiredReviewers?: 1 | 2;
+  reviews?: { reviewer: string; verdict: 'pass' | 'fail'; timestamp: string; evidenceHash: string }[];
+  /** Submitted through the workspace user's edit operation and consumed by the main process. */
+  reviewRequest?: { reviewer: string; verdict: 'pass' | 'fail' };
+};
+
 export type UsageProjectWorkItem = {
   id: string;
   usageProjectId: string;
@@ -591,6 +617,7 @@ export type UsageProjectWorkItem = {
   blockedReason?: string;
   tags: string[];
   checklist: UsageProjectWorkItemChecklistItem[];
+  acceptanceCriteria?: WorkItemAcceptanceCriterion[];
   checklistLists?: UsageProjectWorkItemChecklistList[];
   notes: UsageProjectWorkItemNote[];
   drawings?: UsageProjectWorkItemDrawing[];
@@ -618,6 +645,7 @@ export type UsageProjectWorkItemInput = {
   blockedReason?: string;
   tags?: string[];
   checklist?: UsageProjectWorkItemChecklistItem[];
+  acceptanceCriteria?: WorkItemAcceptanceCriterion[];
   checklistLists?: UsageProjectWorkItemChecklistList[];
   notes?: UsageProjectWorkItemNote[];
   drawings?: UsageProjectWorkItemDrawing[];

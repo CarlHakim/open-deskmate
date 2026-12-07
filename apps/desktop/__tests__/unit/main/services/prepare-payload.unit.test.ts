@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { preparePayloadForSend } from '@main/services/context/prepare-payload';
+import { listEnabledTaskTools, resetTaskScopedToolDiscovery } from '@main/services/toolsets';
 
 vi.mock('@main/services/agent-context', () => ({
   getAgentContext: () => ({ agent: {} }),
@@ -25,12 +26,24 @@ vi.mock('@main/services/user-skills', () => ({
     prompt: `Skill for ${userMessage}`, selectedSkillIds: [],
   }),
 }));
-vi.mock('@main/services/toolsets', () => ({
-  resolveRuntimeToolsetIds: () => [],
-  preEnableDeferredToolsetsForPrompt: () => {},
-  resolveToolDiscoveryRuntimeMetadata: () => ({ enabledToolsetIds: [] }),
-  resolveToolsets: () => ({ promptSummary: '' }),
-}));
+
+it('previews the same prompt and tool costs as sending, without enabling tools while typing', async () => {
+  const taskId = 'preview-tool-costs';
+  const scope = { taskId, deferredToolDiscoveryEnabled: true };
+  const turn = {
+    taskId, userMessage: 'List files in this repository', deferredToolDiscoveryOverride: true, requireApiKey: false,
+  };
+  try {
+    const preview = await preparePayloadForSend({ ...turn, previewOnly: true });
+    expect(listEnabledTaskTools(scope).runtime.enabledToolsetIds).toEqual(['chat_safe']);
+    const sent = await preparePayloadForSend(turn);
+    expect(listEnabledTaskTools(scope).runtime.enabledToolsetIds).toEqual(['chat_safe', 'coding']);
+    expect(preview.systemPromptAppend).toEqual(sent.systemPromptAppend);
+    expect(preview.estimate).toEqual(sent.estimate);
+  } finally {
+    resetTaskScopedToolDiscovery(scope);
+  }
+});
 
 it('batches only approved independent edits in Build and keeps project notes before variable skills', async () => {
   const prepare = (buildMode: boolean, userMessage: string) => preparePayloadForSend({
@@ -43,7 +56,30 @@ it('batches only approved independent edits in Build and keeps project notes bef
   expect(first).toContain('Never run concurrent writes to the same file');
   expect(first).toContain('Custom policy\n\nProject notes\n\nSkill for refactor');
   expect(second).toBe(first.replace('Skill for refactor', 'Skill for review'));
-  const chat = (await prepare(false, 'refactor')).systemPromptAppend;
-  expect(chat).not.toContain('independent files in one response');
-  expect(chat).toContain('Custom policy\n\nSkill for refactor\n\nAll notes');
+  expect((await prepare(false, 'refactor')).systemPromptAppend).not.toContain('independent files in one response');
+});
+
+it('keeps the full Chat memory in the common prefix across different skills', async () => {
+  const prepare = (userMessage: string) => preparePayloadForSend({
+    userMessage, baseSystemPromptAppend: 'Custom policy', requireApiKey: false,
+  });
+  const first = await prepare('refactor');
+  const followUp = await prepare('review');
+  for (const key of ['systemPromptAppend', 'resumeSystemPromptAppend'] as const) {
+    expect(first[key]).toContain('Custom policy\n\nAll notes\n\nSkill for refactor');
+    expect(followUp[key]).toBe(first[key].replace('Skill for refactor', 'Skill for review'));
+  }
+});
+
+it('omits saved memories and automatic skills on private previews, sends and follow-ups', async () => {
+  for (const previewOnly of [true, false]) {
+    const prepared = await preparePayloadForSend({
+      privacyMode: 'incognito', userMessage: 'private marker', requireApiKey: false, previewOnly,
+    });
+    for (const prompt of [prepared.systemPromptAppend, prepared.resumeSystemPromptAppend]) {
+      expect(prompt).not.toContain('All notes');
+      expect(prompt).not.toContain('Skill for private marker');
+    }
+    expect(prepared.selectedSkillIds).toEqual([]);
+  }
 });

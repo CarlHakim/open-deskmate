@@ -42,6 +42,7 @@ import type {
   UsageProjectSummary,
   UsageProjectUpdate,
   UsageProjectWorkItem,
+  WorkboardBuildTestResult,
   UsageProjectWorkItemInput,
   UsageProjectWorkItemUpdate,
   ChecklistListPromptGenerateRequest,
@@ -80,6 +81,7 @@ import type {
   AppConnectorRuntimeStatus,
   AppConnectorRuntimeTestResult,
   BuildBuildRequest,
+  BuildTokenBudgetStatus,
   BuildDiffEnforcementMode,
   BuildFileTreeNode,
   BuildGitActionResult,
@@ -231,7 +233,10 @@ export type TaskWindowInfo = {
 };
 
 // Define the API interface
+import type { HarnessLabCommand, HarnessLabScope, HarnessLabView } from '@accomplish/shared';
+
 interface AccomplishAPI {
+  harnessLab(scope: HarnessLabScope, command: HarnessLabCommand): Promise<HarnessLabView>;
   // App info
   getVersion(): Promise<string>;
   getPlatform(): Promise<string>;
@@ -270,6 +275,7 @@ interface AccomplishAPI {
   startTask(config: TaskConfig): Promise<Task>;
   cancelTask(taskId: string): Promise<void>;
   interruptTask(taskId: string): Promise<void>;
+  steerBuildTask(payload: { agentId: string; taskId: string; text: string }): Promise<void>;
   getTask(taskId: string, agentId?: string): Promise<Task | null>;
   listTasks(agentId?: string): Promise<Task[]>;
   deleteTask(taskId: string): Promise<void>;
@@ -315,6 +321,9 @@ interface AccomplishAPI {
       requiresBrowser?: boolean;
       buildMode?: boolean;
       buildWorkspaceRelativePath?: string;
+      buildBudgetScopeId?: string;
+      buildBaselineId?: string;
+      buildDeliverables?: TaskConfig['buildDeliverables'];
     }
   ): Promise<Task>;
 
@@ -331,6 +340,7 @@ interface AccomplishAPI {
 
   // Context window estimation (for live indicator)
   estimateContextWindow(payload: {
+    privacyMode?: 'normal' | 'incognito';
     prompt: string;
     taskId?: string;
     agentId?: string;
@@ -362,6 +372,7 @@ interface AccomplishAPI {
   getUsageProjectAnalytics(payload: { projectId: string; startsAt?: string; endsAt?: string | null; windowId?: string; days?: number }): Promise<UsageProjectAnalytics>;
   getUsageProjectBudgetStatus(payload?: { projectId?: string }): Promise<UsageProjectBudgetStatus[]>;
   listUsageProjectWorkItems(payload: { projectId: string; includeArchived?: boolean }): Promise<UsageProjectWorkItem[]>;
+  listWorkboardBuildTestResults(projectId: string): Promise<WorkboardBuildTestResult[]>;
   createUsageProjectWorkItem(input: UsageProjectWorkItemInput): Promise<UsageProjectWorkItem>;
   updateUsageProjectWorkItem(itemId: string, update: UsageProjectWorkItemUpdate): Promise<UsageProjectWorkItem>;
   archiveUsageProjectWorkItem(itemId: string, archived?: boolean): Promise<UsageProjectWorkItem>;
@@ -656,6 +667,10 @@ interface AccomplishAPI {
   openBuildWorkspacePath(payload: { agentId: string; relativePath?: string }): Promise<{ ok: boolean; path: string; error?: string }>;
   revealBuildWorkspacePath(payload: { agentId: string; relativePath?: string }): Promise<{ ok: boolean; path: string; error?: string }>;
   getBuildWorkspaceFingerprint(payload: { agentId: string; relativePath?: string }): Promise<BuildWorkspaceFingerprint>;
+  inspectBuildScope(payload: { agentId: string; relativePath?: string }): Promise<import('@accomplish/shared').BuildScopeInspection>;
+  checkBuildInputPaths(payload: { agentId: string; relativePath: string; paths: string[] }): Promise<string[]>;
+  saveBuildScope(payload: { agentId: string; relativePath: string; checkpoint: string; scopeId: string; record: import('@accomplish/shared').BuildScopeRecord }): Promise<void>;
+  decideBuildReview(payload: { agentId: string; taskId: string; reviewId: string; accept: boolean; feedback?: string }): Promise<Task>;
   getBuildWorkspaceTree(payload: { agentId: string; relativePath?: string; depth?: number; includeHidden?: boolean; maxEntries?: number }): Promise<BuildFileTreeNode>;
   readBuildWorkspaceFile(payload: { agentId: string; relativePath: string; workspaceRelativePath?: string }): Promise<BuildWorkspaceFileContent>;
   writeBuildWorkspaceFile(payload: { agentId: string; relativePath: string; content: string; workspaceRelativePath?: string }): Promise<{ relativePath: string; size: number; modifiedAt: string }>;
@@ -677,7 +692,8 @@ interface AccomplishAPI {
   getBuildGitMismatchSummary(payload: { agentId: string; relativePath?: string }): Promise<BuildGitMismatchSummary>;
   resolveBuildGitMismatch(payload: { agentId: string; relativePath?: string } & BuildGitResolveMismatchInput): Promise<BuildGitActionResult>;
   initBuildGitRepository(payload: { agentId: string; relativePath?: string }): Promise<BuildGitActionResult>;
-  commitBuildGitChanges(payload: { agentId: string; relativePath?: string; message: string }): Promise<BuildGitActionResult>;
+  getBuildTaskCommitSelection(payload: { agentId: string; relativePath?: string; baselineId: string }): Promise<Record<string, string>>;
+  commitBuildGitChanges(payload: { agentId: string; relativePath?: string; message: string; paths?: string[]; review?: { baselineId: string; files: Record<string, string> } }): Promise<BuildGitActionResult>;
   addBuildGitRemote(payload: { agentId: string; relativePath?: string } & BuildGitRemoteInput): Promise<BuildGitActionResult>;
   updateBuildGitRemote(payload: { agentId: string; relativePath?: string } & BuildGitRemoteInput): Promise<BuildGitActionResult>;
   fetchBuildGitRemote(payload: { agentId: string; relativePath?: string }): Promise<BuildGitActionResult>;
@@ -699,7 +715,8 @@ interface AccomplishAPI {
   listBuildGitBackupBranches(payload: { agentId: string; relativePath?: string }): Promise<{ branches: BuildGitBackupBranch[]; summary: BuildGitSummary }>;
   restoreBuildGitBackupBranch(payload: { agentId: string; relativePath?: string; branchName: string }): Promise<BuildGitActionResult>;
   listBuildGitReflog(payload: { agentId: string; relativePath?: string }): Promise<{ entries: BuildGitReflogEntry[]; summary: BuildGitSummary }>;
-  captureBuildWorkspaceBaseline(payload: { agentId: string; relativePath?: string }): Promise<BuildWorkspaceBaselineCaptureResult>;
+  captureBuildWorkspaceBaseline(payload: { agentId: string; relativePath?: string; scopeId?: string }): Promise<BuildWorkspaceBaselineCaptureResult>;
+  listBuildWorkspaceBaselines(payload: { agentId: string; relativePath: string; scopeId: string }): Promise<BuildWorkspaceBaselineCaptureResult[]>;
   resolveBuildWorkspaceBaseline(payload: { agentId: string; baselineId: string; decision: 'approve' | 'reject' }): Promise<BuildWorkspaceBaselineResolveResult>;
   exportBuildWorkspaceZip(payload: { agentId: string; relativePath?: string; suggestedName?: string }): Promise<{ ok: boolean; filePath?: string; cancelled?: boolean }>;
   listBuildPresets(payload: { agentId: string }): Promise<BuildProjectPresetListResult>;
@@ -708,6 +725,8 @@ interface AccomplishAPI {
   setActiveBuildPreset(payload: { agentId: string; presetId?: string | null }): Promise<{ activePresetId?: string }>;
   listBuildTaskHistorySessions(payload: BuildTaskHistoryListInput): Promise<BuildTaskSessionListResult>;
   getBuildTaskHistorySession(payload: { sessionId: string }): Promise<BuildTaskSession | null>;
+  getBuildTokenBudget(scopeId: string): Promise<BuildTokenBudgetStatus>;
+  setBuildTokenBudget(scopeId: string, limit: number): Promise<BuildTokenBudgetStatus>;
   createBuildTaskHistorySession(payload: BuildTaskSessionCreateInput): Promise<BuildTaskSession>;
   updateBuildTaskHistorySession(payload: BuildTaskSessionUpdateInput): Promise<BuildTaskSession>;
   renameBuildTaskHistorySession(payload: BuildTaskSessionRenameInput): Promise<BuildTaskSession>;

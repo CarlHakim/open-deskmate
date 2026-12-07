@@ -1,4 +1,5 @@
 import { getAgentContext, resolveSelectedModelForAgent } from '../agent-context';
+import { allowedSessionLog } from '../../runtime/private-session';
 import { INTERACTIVE_ANSWER_INSTRUCTIONS } from '@accomplish/shared';
 import { getOllamaConfig } from '../../store/appSettings';
 import { getApiKey } from '../../store/secureStorage';
@@ -23,8 +24,6 @@ import {
   buildDeferredToolDiscoveryPrompt,
   preEnableDeferredToolsetsForPrompt,
   resolveRuntimeToolsetIds,
-  resolveToolDiscoveryRuntimeMetadata,
-  resolveToolsets,
 } from '../toolsets';
 import {
   sanitizeHistoricalImagesFromSessionLines,
@@ -115,6 +114,8 @@ export async function preparePayloadForSend(params: {
   maxOutputTokensOverride?: number;
   headroomSafetyTokens?: number;
   requireApiKey?: boolean;
+  previewOnly?: boolean;
+  privacyMode?: 'normal' | 'incognito';
   requiresBrowser?: boolean;
   // When 'unsafeOnly', we only compact when the payload is truly unsafe (safeRemainingForReply < 0).
   // This is useful for "memory flush" turns where we want to preserve full history if it still fits.
@@ -155,31 +156,25 @@ export async function preparePayloadForSend(params: {
   const initialToolsetIds = Array.isArray(params.toolsetOverrideIds) && params.toolsetOverrideIds.length > 0
     ? params.toolsetOverrideIds
     : undefined;
-  await preEnableDeferredToolsetsForPrompt({
+  const toolDiscoveryRuntime = await preEnableDeferredToolsetsForPrompt({
     prompt: params.userMessage,
     agentId: agentContext.agentId,
     taskId: params.taskId,
     deferredToolDiscoveryEnabled,
     requestedToolsetIds: formalToolsetIds,
     initialToolsetIds,
+    previewOnly: params.previewOnly,
   });
-  const toolDiscoveryRuntime = resolveToolDiscoveryRuntimeMetadata({
-    agentId: agentContext.agentId,
-    taskId: params.taskId,
-    deferredToolDiscoveryEnabled,
-    requestedToolsetIds: formalToolsetIds,
-    initialToolsetIds,
-  });
-  const formalToolsetSummary = resolveToolsets(toolDiscoveryRuntime.enabledToolsetIds).promptSummary;
   const deferredToolDiscoverySummary = deferredToolDiscoveryEnabled
     ? buildDeferredToolDiscoveryPrompt(toolDiscoveryRuntime)
     : '';
 
-  const memoryPrompt = buildMemoryPrompt(params.agentId, params.buildMode
-    ? { prompt: params.userMessage, taskId: params.taskId }
-    : undefined);
-  ensureUserSkillsWatcher({ agentId: params.agentId });
-  const skillsBundle = buildUserSkillsPromptBundle({
+  const privateChat = params.privacyMode === 'incognito';
+  const buildMemory = params.buildMode ? { prompt: params.userMessage, taskId: params.taskId } : undefined;
+  const focusedChat = !params.buildMode && agentContext.agent.chatRecallMode === 'focused';
+  const memoryPrompt = privateChat ? '' : buildMemoryPrompt(params.agentId, buildMemory, focusedChat ? params.userMessage : undefined);
+  if (!privateChat) ensureUserSkillsWatcher({ agentId: params.agentId });
+  const skillsBundle = privateChat ? { prompt: '', selectedSkillIds: [] } : buildUserSkillsPromptBundle({
     agentId: params.agentId,
     userMessage: params.userMessage,
     maxSkills: 2,
@@ -194,12 +189,13 @@ export async function preparePayloadForSend(params: {
   const baseAppend = [
     params.buildMode ? BUILD_WORKFLOW_INSTRUCTIONS : '',
     params.baseSystemPromptAppend?.includes(INTERACTIVE_ANSWER_INSTRUCTIONS) ? '' : INTERACTIVE_ANSWER_INSTRUCTIONS,
-    formalToolsetSummary,
+    toolDiscoveryRuntime.promptSummary,
     deferredToolDiscoverySummary,
     (params.baseSystemPromptAppend || '').trim(),
   ].filter(Boolean).join('\n\n');
 
-  const rawHistoryLines = params.sessionFilePath ? readSessionLines(params.sessionFilePath) : [];
+  const sessionLog = allowedSessionLog(params.privacyMode, params.taskId, params.sessionFilePath);
+  const rawHistoryLines = sessionLog ? readSessionLines(sessionLog) : [];
   const historyLines = shouldStripHistoricalImagesForMiniMax({
     selectedModel,
     userMessage: params.userMessage,
@@ -217,9 +213,8 @@ export async function preparePayloadForSend(params: {
   const appendBlocksBeforeHistory = () => {
     const blocks: string[] = [];
     if (baseAppend) blocks.push(baseAppend);
-    // Skill selection can change with every goal. Keep stable project notes
-    // ahead of it so a different skill doesn't invalidate their cache prefix.
-    blocks.push(...(params.buildMode ? [memoryPrompt, skillsPrompt] : [skillsPrompt, memoryPrompt]));
+    // Keep workspace memory in the reusable prefix when a follow-up selects a different skill.
+    blocks.push(memoryPrompt, skillsPrompt);
     if (summaryText) blocks.push(summaryText);
     return blocks.filter(Boolean);
   };

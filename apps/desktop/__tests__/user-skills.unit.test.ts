@@ -168,6 +168,28 @@ describe('user-skills', () => {
     expect(mod.__test.resolveGithubZipUrl('https://github.com/a/b')).toContain('/archive/HEAD.zip');
   });
 
+  it('records only the enabled skill bodies that were actually injected and fills an unreadable first choice',async () => {
+    const userData = tmpDir('skill-selection-');
+    const appPath = tmpDir('skill-selection-app-');
+    vi.doMock('electron',()=>({app:{isPackaged:false,getPath:()=>userData,getAppPath:()=>appPath}}));
+    vi.doMock('../src/main/services/agent-context',()=>({getAgentContext:()=>({agentId:'main',workspaceRoot:''})}));
+    vi.doMock('../src/main/store/userSkillsConfig',()=>({getUserSkillsConfigStore:()=>({skills:{disabled:{enabled:false}}})}));
+    const mod = await import('../src/main/services/user-skills');
+    for (const id of ['disabled','broken','usable']) mod.createUserSkill({skillId:id,name:id,description:'Test invoicing'});
+    const read = fs.readFileSync.bind(fs);
+    let reads=0;
+    const spy=vi.spyOn(fs,'readFileSync').mockImplementation(((file:Parameters<typeof fs.readFileSync>[0],options:any) => {
+      if (String(file).endsWith(path.join('broken','SKILL.md')) && ++reads===2) throw new Error('File disappeared.');
+      return read(file,options);
+    }) as typeof fs.readFileSync);
+    try {
+      const bundle=mod.buildUserSkillsPromptBundle({agentId:'main',userMessage:'Invoicing broken disabled',maxSkills:1});
+      expect(bundle.selectedSkillIds).toEqual(['usable']);
+      expect(bundle.prompt).toContain('## usable');
+      expect(bundle.prompt).not.toContain('## disabled');
+    } finally { spy.mockRestore(); vi.doUnmock('../src/main/store/userSkillsConfig'); fs.rmSync(userData,{recursive:true,force:true}); fs.rmSync(appPath,{recursive:true,force:true}); }
+  });
+
   it('hasBinary detects Windows browser installs in standard locations (when running on win32)', async () => {
     if (process.platform !== 'win32') {
       expect(true).toBe(true);

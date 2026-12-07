@@ -1,9 +1,9 @@
 import { Input } from "@/components/ui/input";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { BuildTooltip } from "./BuildTooltip";
 import { cn } from "@/lib/utils";
 import type { BuildFileTreeNode } from "@accomplish/shared";
 import { ChevronDown, ChevronRight, File, FileCode, FilePlus, FileText, Folder, FolderOpen, FolderPlus } from "lucide-react";
-import type { ComponentProps, ReactElement, MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { useEffect, useMemo, useState } from "react";
 import { normalizeFsPath } from '../../lib/workspace-paths';
 
@@ -24,40 +24,6 @@ export type WorkspaceTreeClipboardEntry = {
   workspaceRelativePath: string;
   type: BuildFileTreeNode['type'];
 };
-
-export type BuildTooltipProps = {
-  content: ReactNode;
-  children: ReactElement;
-  side?: ComponentProps<typeof TooltipContent>['side'];
-  align?: ComponentProps<typeof TooltipContent>['align'];
-  sideOffset?: ComponentProps<typeof TooltipContent>['sideOffset'];
-  className?: string;
-};
-
-export function BuildTooltip({
-  content,
-  children,
-  side = 'top',
-  align = 'center',
-  sideOffset = 10,
-  className,
-}: BuildTooltipProps): ReactElement {
-  const tooltipKey = typeof content === 'string' ? content : undefined;
-  return (
-    <Tooltip key={tooltipKey}>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent
-        side={side}
-        align={align}
-        sideOffset={sideOffset}
-        collisionPadding={12}
-        className={cn('max-w-xs whitespace-pre-line text-[11px] leading-relaxed', className)}
-      >
-        {content}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
 
 export function canonicalizeWorkspaceRelativePath(value: string | null | undefined): string {
   const normalized = normalizeFsPath(value || '.');

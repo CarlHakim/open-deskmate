@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useState } from 'react';
 
 interface AttachmentState {
   files: string[];
@@ -7,7 +8,7 @@ interface AttachmentState {
   clearFiles: () => void;
 }
 
-export const useAttachmentStore = create<AttachmentState>((set) => ({
+const createAttachments = () => create<AttachmentState>((set) => ({
   files: [],
   addFiles: (files: string[]) => {
     const unique = Array.from(new Set(files.filter((f) => typeof f === 'string' && f.trim().length > 0)));
@@ -24,3 +25,11 @@ export const useAttachmentStore = create<AttachmentState>((set) => ({
     set({ files: [] });
   },
 }));
+
+export const useAttachmentStore = createAttachments();
+
+/** Private composers never read or write the regular chat's attachment queue. */
+export function useChatAttachmentStore(privateChat: boolean) {
+  const [privateStore] = useState(createAttachments);
+  return privateChat ? privateStore : useAttachmentStore;
+}
