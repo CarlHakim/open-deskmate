@@ -68,7 +68,8 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to fetch published releases for $repo."
 $previous = @(
     foreach ($page in (ConvertFrom-Json -InputObject ($allPages -join "`n") -NoEnumerate)) {
         foreach ($release in $page) {
-            if ($release.draft -or $release.prerelease -or $release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { continue }
+            # The project also publishes numbered Windows releases on GitHub's prerelease channel.
+            if ($release.draft -or $release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { continue }
             $numeric = [version]$Matches[1]
             if ($numeric -ge $candidate) { continue }
             $asset = $release.assets | Where-Object name -eq "OpenDeskmate-$numeric-win-x64-installer.exe" | Select-Object -First 1
@@ -80,15 +81,18 @@ if (!$previous -or $previous.Asset.digest -notmatch '^sha256:([a-f0-9]{64})$') {
     throw 'No earlier published Windows installer with a GitHub SHA-256 digest was available.'
 }
 $expectedHash = $Matches[1]
+Write-Output "Downloading the published $($previous.Tag) installer for the upgrade to v$ExpectedVersion."
 gh release download $previous.Tag --repo $repo --pattern $previous.Asset.name --dir $sandbox
 if ($LASTEXITCODE -ne 0) { throw 'Failed to download the previous release.' }
 $oldInstaller = Join-Path $sandbox $previous.Asset.name
 if ((Get-FileHash -LiteralPath $oldInstaller -Algorithm SHA256).Hash -ne $expectedHash) {
     throw 'Previous installer does not match the published release digest.'
 }
+Write-Output "Installing $($previous.Tag) and saving the upgrade conversation."
 Install-Build $oldInstaller -firstInstall
 $installedExe = Join-Path $installDir 'OpenDeskmate.exe'
 Test-App $installedExe $profile $previous.Version.ToString() 'seed'
+Write-Output "Installing v$ExpectedVersion over $($previous.Tag)."
 Install-Build $installer
 Assert-Publisher $installedExe
 Test-App $installedExe $profile $ExpectedVersion 'preserve'
