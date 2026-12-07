@@ -44,11 +44,17 @@ jobs:
       - run: pnpm -F @accomplish/desktop build
       - name: Create a disposable test identity
         if: github.event_name == 'pull_request' || !inputs.publisher_signing
+        timeout-minutes: 4
         run: |
+          Write-Host 'Creating the test code-signing certificate'
           $cert = New-SelfSignedCertificate -Subject 'CN=OpenDeskmate disposable CI test only' -Type CodeSigningCert -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(1)
           $public = Join-Path $env:RUNNER_TEMP 'opendeskmate-test.cer'
           Export-Certificate -Cert $cert -FilePath $public | Out-Null
-          Import-Certificate -FilePath $public -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+          # An import into CurrentUser\Root can open a desktop confirmation dialog.
+          Write-Host 'Trusting the public certificate on the disposable hosted VM'
+          certutil.exe -f -addstore Root $public
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to trust the test certificate on the hosted VM.' }
+          Write-Host 'Exporting the test identity for packaging'
           $password = [guid]::NewGuid().ToString()
           Write-Output "::add-mask::$password"
           $pfx = Join-Path $env:RUNNER_TEMP 'opendeskmate-test.pfx'
