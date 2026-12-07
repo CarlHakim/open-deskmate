@@ -63,7 +63,7 @@ function getAppBundleMtime(): Date | null {
   const execPath = app.getPath('exe');
 
   // Find the .app bundle path
-  const appBundleMatch = execPath.match(/^(.+\.app)/);
+  const appBundleMatch = execPath.match(/^(\/.+\.app)\/Contents\/MacOS\/[^/]+$/);
   if (!appBundleMatch) {
     console.log('[FreshInstall] Could not determine app bundle path from:', execPath);
     return null;

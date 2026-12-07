@@ -213,7 +213,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       };
       set((state) => ({
         currentTask: state.currentTask?.id === optimisticTaskId ? state.currentTask : optimisticTask,
-        tasks: [optimisticTask, ...state.tasks.filter((task) => task.id !== optimisticTaskId)],
+        tasks: optimisticTask.privacyMode === 'incognito' ? state.tasks
+          : [optimisticTask, ...state.tasks.filter((task) => task.id !== optimisticTaskId)],
         isLoading: true,
         error: null,
       }));
@@ -224,7 +225,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       void accomplish.logEvent({
         level: 'info',
         message: 'UI start task',
-        context: { prompt: config.prompt, taskId: config.taskId, agentId },
+        context: { taskId: config.taskId, agentId },
       });
       const task = await accomplish.startTask(finalConfig);
       const existingCurrent = get().currentTask;
@@ -248,7 +249,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       const currentTasks = get().tasks;
       set({
         currentTask: nextTask,
-        tasks: [nextTask, ...currentTasks.filter((t) => t.id !== nextTask.id)],
+        tasks: nextTask.privacyMode === 'incognito' ? currentTasks.filter(t => t.id !== nextTask.id)
+          : [nextTask, ...currentTasks.filter((t) => t.id !== nextTask.id)],
         // Keep loading state if queued (waiting for queue)
         isLoading: nextTask.status === 'queued',
       });
@@ -743,7 +745,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   },
 
   insertTask: (task: Task) => {
-    if (task.hiddenFromHistory) {
+    if (task.hiddenFromHistory || task.privacyMode === 'incognito') {
       return;
     }
     set((state) => {
@@ -763,7 +765,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       loadFolderAssignmentsFromIPC(),
     ]);
     // Apply folder assignments from main process
-    const tasksWithFolders = tasks.map((task) => ({
+    const tasksWithFolders = tasks.filter(task => task.privacyMode !== 'incognito').map((task) => ({
       ...task,
       folderId: folderAssignments[task.id] || task.folderId,
     }));

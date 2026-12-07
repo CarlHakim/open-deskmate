@@ -13,6 +13,7 @@ import type {
   BuildTaskSessionListResult,
   BuildTaskSessionRenameInput,
   BuildTaskSessionUpdateInput,
+  WorkboardBuildTestResult,
 } from '@accomplish/shared';
 
 const DEFAULT_MAX_SESSIONS_PER_AGENT = 200;
@@ -170,6 +171,23 @@ function touchRecent(agentId: string, sessionId: string): void {
 function removeFromIndexes(agentId: string, sessionId: string): void {
   setRecentIds(agentId, getRecentIds(agentId).filter((id) => id !== sessionId));
   setArchivedIds(agentId, getArchivedIds(agentId).filter((id) => id !== sessionId));
+}
+
+export function listWorkboardBuildTestResults(projectId: string): WorkboardBuildTestResult[] {
+  const results: WorkboardBuildTestResult[] = [];
+  for (const session of Object.values(getSessionMap())) {
+    if (session.execution?.usageProjectId !== projectId) continue;
+    const run = session.execution.latestQualityCheckRun;
+    const test = run?.checks?.find(check => check.kind === 'test' && check.status === 'success');
+    const completedAt = test?.completedAt || run?.completedAt;
+    if (run && test && completedAt) {
+      results.push({
+        kind: 'build-test', sessionId: session.id, runId: run.id, title: session.title,
+        completedAt, summary: test.summary.slice(0, 1000), command: test.command?.slice(0, 500),
+      });
+    }
+  }
+  return results.sort((a, b) => b.completedAt.localeCompare(a.completedAt));
 }
 
 export function listBuildTaskSessions(input: BuildTaskHistoryListInput): BuildTaskSessionListResult {

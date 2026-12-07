@@ -1,4 +1,5 @@
 import ContextInspector from "@/components/chat/ContextInspector";
+import { BuildTokenBudgetControl } from "./BuildTokenBudgetControl";
 import ActionShelf from "@/components/chat/ActionShelf";
 import ComposerOptions from "@/components/chat/ComposerOptions";
 import ContextWindowIndicator from "@/components/chat/ContextWindowIndicator";
@@ -64,6 +65,10 @@ export type BuildPromptComposerProps = {
   interruptingAiTask: boolean;
   autoRepairBusy: boolean;
   contextStats: ContextWindowEstimateResponse | null;
+  budgetScopeId?: string | null;
+  budgetPaused?: boolean;
+  draftTokenLimit?: number;
+  onDraftTokenLimitChange?: (limit: number) => void;
   agentId?: string | null;
   workspace?: string | null;
   usageProjectId?: string | null;
@@ -74,7 +79,8 @@ export type BuildPromptComposerProps = {
   onDraftChange?: (value: string) => void;
   onUsageProjectChange?: (projectId: string | null) => void;
   onAskAiToRunTestsChange: (enabled: boolean) => void;
-  onRun: (value: string) => void;
+  onRun: (value: string, resumeBudgetPause?: boolean) => void;
+  onSteer?: (value: string) => Promise<boolean>;
   onStop: () => void;
   onAttachFiles: () => void;
   onAddAttachedFiles: (files: string[]) => void;
@@ -94,6 +100,10 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
   interruptingAiTask,
   autoRepairBusy,
   contextStats,
+  budgetScopeId,
+  budgetPaused,
+  draftTokenLimit,
+  onDraftTokenLimitChange,
   agentId,
   workspace,
   usageProjectId,
@@ -105,6 +115,7 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
   onUsageProjectChange,
   onAskAiToRunTestsChange,
   onRun,
+  onSteer,
   onStop,
   onAttachFiles,
   onAddAttachedFiles,
@@ -117,6 +128,7 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
 }: BuildPromptComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const draftRef = useRef(initialValue);
+  const steering = useRef(false);
   const promptHistoryEntriesRef = useRef<string[]>([]);
   const promptHistoryCursorRef = useRef<number | null>(null);
   const promptHistoryDraftRef = useRef('');
@@ -273,11 +285,27 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
     resizeInput();
   }, [onDraftChange, resetPromptHistoryNavigation, resizeInput]);
 
-  const handleRun = useCallback(() => {
+  const handleRun = useCallback(async () => {
     const rawValue = textareaRef.current?.value ?? draftRef.current;
     const next = rawValue.trim();
-    if (!next || aiBusy) return;
-    onRun(next);
+    if (!next) return;
+    if (aiBusy) {
+      if (!onSteer || steering.current || interruptingAiTask || attachedFiles.length) return;
+      steering.current = true;
+      try {
+        if (!await onSteer(next)) return;
+        if (draftRef.current === rawValue) {
+          draftRef.current = '';
+          if (textareaRef.current) textareaRef.current.value = '';
+          onDraftChange?.('');
+          setSlashCommandInput('');
+          setCanRun(false);
+          resizeInput();
+        }
+      } finally { steering.current = false; }
+    } else {
+      onRun(next);
+    }
     promptHistoryEntriesRef.current = addPromptHistoryEntry(
       BUILD_PROMPT_HISTORY_STORAGE_KEY,
       next,
@@ -286,7 +314,7 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
     resetPromptHistoryNavigation();
     // The parent clears via resetKey only after the runner accepts the prompt.
     // Keep the draft if submission is rejected or an automatic turn is active.
-  }, [aiBusy, onRun, resetPromptHistoryNavigation]);
+  }, [aiBusy, attachedFiles.length, interruptingAiTask, onDraftChange, onRun, onSteer, resetPromptHistoryNavigation, resizeInput]);
 
   const handleExecuteSlashCommand = useCallback(async (command: SlashCommandDefinition) => {
     await command.execute();
@@ -390,7 +418,7 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
               }
             }
           }}
-            placeholder="Describe what to build or change…"
+            placeholder={aiBusy && onSteer ? 'Send a correction to this task…' : 'Describe what to build or change…'}
             className="min-h-8 resize-none overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-sm leading-5 shadow-none field-sizing-fixed focus-visible:ring-0 dark:bg-transparent"
           />
           <InlineSlashCommandMenu commands={filteredSlashCommands} selectedIndex={selectedSlashIndex} placement="top" onSelect={(command, index) => { setSelectedSlashIndex(index); void handleExecuteSlashCommand(command); }} />
@@ -417,6 +445,9 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
             {showWorkingFolder && workingFolderLabel && <div className="flex w-full min-w-0 items-center gap-1.5 rounded-md border border-border bg-muted/20 px-2 py-1 text-xs text-muted-foreground" title={workspace || workingFolderLabel}><Folder className="h-3.5 w-3.5 shrink-0" /><span className="shrink-0">Working in</span><span className="truncate text-foreground">{workspace || workingFolderLabel}</span></div>}
             {showProposedDiffPopupButton && <Button type="button" size="sm" variant="outline" onClick={onOpenProposedDiffPopup} aria-label="Open Changes & Git popup"><FileDiff className="mr-1 h-3.5 w-3.5" />Changes & Git</Button>}
           </ComposerOptions>
+          {aiBusy && onSteer && canRun && <Button type="button" size="sm" disabled={interruptingAiTask || attachedFiles.length > 0}
+            title={attachedFiles.length ? 'Remove attachments to send a text correction' : 'Apply this correction after the current tool finishes'}
+            onClick={handleRun} className="h-8 px-2">Steer</Button>}
           {aiBusy ? <Button type="button" size="sm" variant="outline" onClick={onStop} disabled={interruptingAiTask} aria-label={interruptingAiTask ? 'Stopping current build task' : 'Stop current build task'} title="Stop the current build task" className="h-8 gap-1 border-destructive/40 px-2 text-destructive hover:bg-destructive/10">
             {interruptingAiTask ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5 fill-current" />}{interruptingAiTask ? 'Stopping' : 'Stop'}
           </Button> : <Button type="button" size="sm" onClick={handleRun} disabled={!canRun} aria-label="Run AI task" title="Run task (Ctrl+Enter / Cmd+Enter)" className="h-8 gap-1 px-2"><Wrench className="h-3.5 w-3.5" />Run</Button>}
@@ -437,6 +468,11 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
             onManage={() => onOpenSavedPrompts('manage')}
           />
           <ContextWindowIndicator compact stats={contextStats} className="min-w-0 max-w-[43%]" />
+          {draftTokenLimit !== undefined && onDraftTokenLimitChange && (
+            <BuildTokenBudgetControl key={budgetScopeId ?? 'new'} scopeId={budgetScopeId} running={aiBusy}
+              draftLimit={draftTokenLimit} onDraftLimitChange={onDraftTokenLimitChange}
+              onResume={budgetPaused && !aiBusy ? () => onRun('Continue the current Build task from the last completed step.', true) : undefined} />
+          )}
       </div>
       {(autoRepairBusy || savedPromptFlash) && <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
         {autoRepairBusy && <span role="status" className="text-muted-foreground">Auto-repair queued…</span>}
@@ -451,6 +487,10 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
   && prev.interruptingAiTask === next.interruptingAiTask
   && prev.autoRepairBusy === next.autoRepairBusy
   && prev.contextStats === next.contextStats
+  && prev.budgetScopeId === next.budgetScopeId
+  && prev.budgetPaused === next.budgetPaused
+  && prev.draftTokenLimit === next.draftTokenLimit
+  && prev.onDraftTokenLimitChange === next.onDraftTokenLimitChange
   && prev.agentId === next.agentId
   && prev.workspace === next.workspace
   && prev.usageProjectId === next.usageProjectId
@@ -459,6 +499,7 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
   && prev.showProposedDiffPopupButton === next.showProposedDiffPopupButton
   && prev.promptsCount === next.promptsCount
   && prev.onRun === next.onRun
+  && prev.onSteer === next.onSteer
   && prev.onStop === next.onStop
   && prev.onAttachFiles === next.onAttachFiles
   && prev.onAddAttachedFiles === next.onAddAttachedFiles

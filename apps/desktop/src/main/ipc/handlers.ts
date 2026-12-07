@@ -1,3 +1,4 @@
+import { closeBuildTokenBudget } from '../services/build-mode/token-budget';
 import { consumeSubagentResults } from '../services/subagents/subagent-runtime';
 import type {
 AgentReactionMode, AppConnectorExtensionConfigInput,
@@ -73,10 +74,13 @@ uninstallManagedPlugin,
 import { listRegisteredPluginCommands } from '../plugins/plugin-runtime';
 import {
 cancelAgentEngineTask,
+getAgentEngineTaskConfig,
 hasActiveAgentEngineTask,
+injectAgentEngineTaskMessage,
 sendAgentEngineTaskResponse,
 stopAgentEngineTask,
 } from '../runtime/agent-engine';
+import { queueBuildCorrection, steeringDirectory } from '../services/build-mode/steering';
 import {
 cleanupDesktopEphemeralSessionFilesOnQuit,
 dropAndCleanupDesktopBatcher,
@@ -117,6 +121,7 @@ import { draftAutomationFromText } from '../services/automation-draft';
 import { buildDevProcessManager } from '../services/build-mode/dev-process-manager';
 import {
 captureWorkspaceBaseline,
+listPendingWorkspaceBaselines,
 createWorkspaceDirectory,
 createWorkspaceFile,
 deleteWorkspaceEntry,
@@ -138,6 +143,7 @@ addBuildGitRemote,
 applyBuildGitStash,
 checkoutBuildGitRemoteBranch,
 commitBuildGitChanges,
+getBuildTaskCommitSelection,
 createBuildGitBranch,
 createBuildGitPullRequest,
 createBuildGitRemoteRepository,
@@ -309,10 +315,12 @@ createBuildTaskSession,
 deleteBuildTaskSession,
 getBuildTaskSession,
 listBuildTaskSessions,
+listWorkboardBuildTestResults,
 renameBuildTaskSession,
 setPinnedBuildTaskSession,
 updateBuildTaskSession,
 } from '../store/buildTaskHistory';
+import { getBuildTokenBudget, setBuildTokenBudget } from '../services/build-mode/token-budget';
 import { listConnectorDeliveries } from '../store/connectorDeliveries';
 import { addDiscordDmAllowlistEntry, getDiscordConfig, setDiscordConfig } from '../store/discordConfig';
 import { approveDiscordPairing, listDiscordPairingRequests } from '../store/discordPairing';
@@ -499,6 +507,7 @@ const ALLOWED_AUDIT_CATEGORIES = new Set<AuditEventCategory>([
 ]);
 const API_KEY_VALIDATION_TIMEOUT_MS = 15000;
 app.once('before-quit', () => {
+  closeBuildTokenBudget();
   cleanupDesktopEphemeralSessionFilesOnQuit();
 });
 
@@ -1128,6 +1137,9 @@ function sanitizeWorkItemSources(input: unknown): UsageProjectWorkItemInput['sou
 
 function sanitizeWorkItemPayload(input: Partial<UsageProjectWorkItemInput | UsageProjectWorkItemUpdate>, includeMissing = false): Partial<UsageProjectWorkItemInput> {
   const output: Partial<UsageProjectWorkItemInput> = {};
+  if (Object.prototype.hasOwnProperty.call(input, 'acceptanceCriteria')) {
+    output.acceptanceCriteria = input.acceptanceCriteria;
+  }
   if (includeMissing || Object.prototype.hasOwnProperty.call(input, 'title')) {
     output.title = sanitizeOptionalText(input.title, 'title', 180).trim();
   }
@@ -1543,6 +1555,12 @@ function validateTaskConfig(config: TaskConfig): TaskConfig {
   }
   if (config.buildMode === true) {
     validated.buildMode = true;
+    if (config.buildBudgetScopeId) {
+      validated.buildBudgetScopeId = sanitizeString(config.buildBudgetScopeId, 'buildBudgetScopeId', 128);
+    }
+    if (config.buildBaselineId) {
+      validated.buildBaselineId = sanitizeString(config.buildBaselineId, 'buildBaselineId', 128);
+    }
   }
   if (config.buildWorkspaceRelativePath) {
     validated.buildWorkspaceRelativePath = sanitizeString(
@@ -1934,6 +1952,7 @@ export function registerIPCHandlers(): void {
         taskId?: string;
         agentId?: string;
         systemPromptAppend?: string;
+        privacyMode?: 'normal' | 'incognito';
         attachedFiles?: string[];
         maxOutputTokensOverride?: number;
         headroomSafetyTokens?: number;
@@ -1948,7 +1967,8 @@ export function registerIPCHandlers(): void {
 
       const config = applyAgentContext({ prompt, taskId, agentId, systemPromptAppend });
       const task = taskId ? getTask(taskId, config.agentId) : undefined;
-      const sessionFilePath = task?.sessionFilePath;
+      const privacyMode = payload.privacyMode ?? task?.privacyMode ?? 'normal';
+      const sessionFilePath = privacyMode === (task?.privacyMode ?? 'normal') ? task?.sessionFilePath : undefined;
 
       let retrievedText = '';
       if (Array.isArray(payload.attachedFiles) && payload.attachedFiles.length > 0) {
@@ -1965,12 +1985,14 @@ export function registerIPCHandlers(): void {
         agentId: config.agentId,
         taskId,
         sessionFilePath,
+        privacyMode,
         userMessage: prompt,
         retrievedText,
         baseSystemPromptAppend: config.systemPromptAppend,
         maxOutputTokensOverride: payload.maxOutputTokensOverride,
         headroomSafetyTokens: payload.headroomSafetyTokens,
         requireApiKey: false,
+        previewOnly: true,
       });
 
       return {
@@ -1987,6 +2009,18 @@ export function registerIPCHandlers(): void {
   );
 
   // Task: Cancel current task (running or queued)
+  handle('build-mode:steer', (_event: IpcMainInvokeEvent, payload: { agentId?: unknown; taskId?: unknown; text?: unknown }) => {
+    const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
+    const taskId = sanitizeString(payload?.taskId, 'taskId', 128);
+    const text = sanitizeString(payload?.text, 'correction', 32_000);
+    const config = getAgentEngineTaskConfig(taskId);
+    if (!config?.buildMode || config.agentId !== agentId || !hasActiveAgentEngineTask(taskId)) {
+      throw new Error('This Build task has finished. Send your correction as a follow-up.');
+    }
+    const id = queueBuildCorrection(steeringDirectory(taskId, config), text);
+    injectAgentEngineTaskMessage(taskId, { id, type: 'user', content: text, timestamp: new Date().toISOString() });
+  });
+
   handle('task:cancel', async (_event: IpcMainInvokeEvent, taskId?: string) => {
     if (!taskId) return;
 
@@ -2132,6 +2166,8 @@ export function registerIPCHandlers(): void {
         requiresBrowser?: boolean;
         buildMode?: boolean;
         buildWorkspaceRelativePath?: string;
+        buildBudgetScopeId?: string;
+        buildBaselineId?: string;
       }
     ) => {
       const window = assertTrustedWindow(BrowserWindow.fromWebContents(event.sender));
@@ -2162,6 +2198,12 @@ export function registerIPCHandlers(): void {
                 ? options.requiresBrowser
                 : undefined,
               buildMode: options.buildMode === true,
+              buildBudgetScopeId: options.buildMode && options.buildBudgetScopeId
+                ? sanitizeString(options.buildBudgetScopeId, 'resumeOptions.buildBudgetScopeId', 128)
+                : undefined,
+              buildBaselineId: options.buildMode && options.buildBaselineId
+                ? sanitizeString(options.buildBaselineId, 'resumeOptions.buildBaselineId', 128)
+                : undefined,
               buildWorkspaceRelativePath: options.buildWorkspaceRelativePath
                 ? sanitizeString(options.buildWorkspaceRelativePath, 'resumeOptions.buildWorkspaceRelativePath', 300)
                 : undefined,
@@ -3274,6 +3316,9 @@ export function registerIPCHandlers(): void {
     );
   });
 
+  handle('usage:project-work-items:test-results', (_event: IpcMainInvokeEvent, projectId: string) =>
+    listWorkboardBuildTestResults(sanitizeString(projectId, 'projectId', 128)));
+
   handle('usage:project-work-items:create', async (_event: IpcMainInvokeEvent, input: UsageProjectWorkItemInput) => {
     if (!input || typeof input !== 'object') throw new Error('Invalid work item input');
     const sanitized = sanitizeWorkItemPayload(input, true);
@@ -3629,6 +3674,7 @@ export function registerIPCHandlers(): void {
       autoSkillEnabled?: boolean;
       autoSkillAutoPromoteLowRisk?: boolean;
       skillAutomationMode?: 'automatic' | 'approval' | 'off';
+      chatRecallMode?: 'full' | 'focused';
       memoryWriteMode?: 'automatic' | 'approval' | 'off';
       memoryNotificationsEnabled?: boolean;
       subagentsEnabled?: boolean;
@@ -3715,6 +3761,7 @@ export function registerIPCHandlers(): void {
       autoSkillEnabled?: boolean;
       autoSkillAutoPromoteLowRisk?: boolean;
       skillAutomationMode?: 'automatic' | 'approval' | 'off';
+      chatRecallMode?: 'full' | 'focused';
       memoryWriteMode?: 'automatic' | 'approval' | 'off';
       memoryNotificationsEnabled?: boolean;
       subagentsEnabled?: boolean;
@@ -4055,6 +4102,12 @@ export function registerIPCHandlers(): void {
         throw new Error('skillAutomationMode must be automatic, approval, or off');
       }
       sanitizedConfig.skillAutomationMode = mode;
+    }
+    if (Object.prototype.hasOwnProperty.call(config, 'chatRecallMode')) {
+      if (config.chatRecallMode !== 'full' && config.chatRecallMode !== 'focused') {
+        throw new Error('chatRecallMode must be full or focused');
+      }
+      sanitizedConfig.chatRecallMode = config.chatRecallMode;
     }
     if (Object.prototype.hasOwnProperty.call(config, 'memoryWriteMode')) {
       const mode = sanitizeString(config.memoryWriteMode, 'memoryWriteMode', 24).toLowerCase();
@@ -5988,11 +6041,22 @@ export function registerIPCHandlers(): void {
     return initBuildGitRepository(agentId, relativePath);
   });
 
-  handle('build-mode:git:commit', async (_event: IpcMainInvokeEvent, payload: { agentId?: unknown; relativePath?: unknown; message?: unknown }) => {
+  handle('build-mode:git:commit-selection', (_event: IpcMainInvokeEvent, payload: { agentId?: unknown; relativePath?: unknown; baselineId?: unknown }) =>
+    getBuildTaskCommitSelection(sanitizeString(payload?.agentId, 'agentId', 64),
+      sanitizeOptionalText(payload?.relativePath, 'relativePath', 400) || '.', sanitizeString(payload?.baselineId, 'baselineId', 64)));
+
+  handle('build-mode:git:commit', async (_event: IpcMainInvokeEvent, payload: { agentId?: unknown; relativePath?: unknown; message?: unknown; paths?: unknown; review?: { baselineId: string; files: Record<string, string> } }) => {
     const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
     const relativePath = sanitizeOptionalText(payload?.relativePath, 'relativePath', 400) || '.';
     const message = sanitizeString(payload?.message, 'message', 500);
-    return commitBuildGitChanges(agentId, relativePath, message);
+    if (payload.paths !== undefined && (!Array.isArray(payload.paths) || !payload.paths.every(path => typeof path === 'string'))) {
+      throw new Error('Invalid commit file selection.');
+    }
+    if (payload.review && (typeof payload.review.baselineId !== 'string' || typeof payload.review.files !== 'object'
+      || !payload.review.files || Array.isArray(payload.review.files) || !Object.values(payload.review.files).every(value => typeof value === 'string'))) {
+      throw new Error('Invalid reviewed file selection.');
+    }
+    return commitBuildGitChanges(agentId, relativePath, message, payload.paths as string[] | undefined, payload.review);
   });
 
   handle('build-mode:git:remote:add', async (_event: IpcMainInvokeEvent, payload: { agentId?: unknown; relativePath?: unknown; remoteName?: unknown; remoteUrl?: unknown; provider?: unknown }) => {
@@ -6180,10 +6244,18 @@ export function registerIPCHandlers(): void {
     return listBuildGitReflog(agentId, relativePath);
   });
 
-  handle('build-mode:workspace:baseline:capture', async (_event: IpcMainInvokeEvent, payload: { agentId?: unknown; relativePath?: unknown }) => {
+  handle('build-mode:workspace:baseline:capture', async (_event: IpcMainInvokeEvent, payload: { agentId?: unknown; relativePath?: unknown; scopeId?: unknown }) => {
     const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
     const relativePath = sanitizeOptionalText(payload?.relativePath, 'relativePath', 400) || '.';
-    return captureWorkspaceBaseline(agentId, relativePath);
+    const scopeId = sanitizeOptionalText(payload?.scopeId, 'scopeId', 128) || undefined;
+    return captureWorkspaceBaseline(agentId, relativePath, scopeId);
+  });
+
+  handle('build-mode:workspace:baseline:list', async (_event: IpcMainInvokeEvent, payload: { agentId: string; relativePath: string; scopeId: string }) => {
+    const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
+    const relativePath = sanitizeOptionalText(payload?.relativePath, 'relativePath', 400) || '.';
+    const scopeId = sanitizeString(payload?.scopeId, 'scopeId', 128);
+    return listPendingWorkspaceBaselines(agentId, relativePath, scopeId);
   });
 
   handle(
@@ -6272,6 +6344,12 @@ export function registerIPCHandlers(): void {
     const sessionId = sanitizeString(payload?.sessionId, 'sessionId', 128);
     return getBuildTaskSession(sessionId);
   });
+
+  handle('build-mode:token-budget:get', async (_event: IpcMainInvokeEvent, scopeId: string) =>
+    getBuildTokenBudget(sanitizeString(scopeId, 'buildBudgetScopeId', 128)));
+
+  handle('build-mode:token-budget:set', async (_event: IpcMainInvokeEvent, scopeId: string, limit: number) =>
+    setBuildTokenBudget(sanitizeString(scopeId, 'buildBudgetScopeId', 128), limit));
 
   handle('build-mode:history:create', async (_event: IpcMainInvokeEvent, payload: BuildTaskSessionCreateInput) => {
     const agentId = sanitizeString(payload?.agentId, 'agentId', 64);

@@ -122,6 +122,7 @@ export interface OpenCodeErrorMessage extends OpenCodeMessageBase {
   type: 'error';
   error: string;
   code?: string;
+  buildNoRequestsDispatched?: boolean;
 }
 
 /** All OpenCode message types */

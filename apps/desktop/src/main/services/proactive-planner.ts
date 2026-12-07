@@ -48,7 +48,7 @@ function topKeywords(text: string, limit = 5): string[] {
 }
 
 function compactTaskHistory(agentId?: string): string {
-  const tasks = getTasks(agentId).slice(0, 30);
+  const tasks = getTasks(agentId).filter(task => task.privacyMode !== 'incognito').slice(0, 30);
   if (tasks.length === 0) return '[No task history found]';
   return tasks
     .map((t, idx) => {
@@ -61,7 +61,7 @@ function compactTaskHistory(agentId?: string): string {
 function fallbackSuggestionsFromRecentWork(agentId?: string): ProactiveSuggestion[] {
   try {
     const tasks = getTasks(agentId)
-      .filter((t) => typeof t.prompt === 'string' && t.prompt.trim().length > 0)
+      .filter((t) => t.privacyMode !== 'incognito' && typeof t.prompt === 'string' && t.prompt.trim().length > 0)
       .slice(0, 30);
     if (tasks.length === 0) return [];
 

@@ -89,6 +89,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Install memory MCP for provider integration tests
+        run: npm ci --prefix apps/desktop/skills/memory-tools --omit=dev
+
       - name: Run integration tests
         run: pnpm -F @accomplish/desktop test:integration
 

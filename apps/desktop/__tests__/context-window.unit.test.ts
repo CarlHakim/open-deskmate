@@ -3,7 +3,7 @@ import { computeContextStats } from '@main/services/context/context-math';
 import { computeCompactionThresholds } from '@main/services/context/compaction-thresholds';
 import { trimHistoryToFit } from '@main/services/context/trim-history';
 import { compactSessionLines, type SessionLine } from '@main/services/context/session-history';
-import { normalizeOpenCodeUsage } from '@main/services/context/usage-normalize';
+import { normalizeOpenCodeUsage, normalizeProviderUsage } from '@main/services/context/usage-normalize';
 import type { OpenCodeStepFinishMessage } from '@accomplish/shared';
 
 describe('compactSessionLines', () => {
@@ -121,4 +121,20 @@ describe('normalizeOpenCodeUsage', () => {
     expect(usage?.inputMissTokens).toBe(10);
     expect(usage?.estimated).toBe(false);
   });
+});
+
+it('counts cache and reasoning once across separate and inclusive provider fields', () => {
+  const openai = normalizeProviderUsage('openai', {
+    prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 900 },
+    completion_tokens: 10, completion_tokens_details: { reasoning_tokens: 4 },
+  });
+  const anthropic = normalizeProviderUsage('anthropic', {
+    input_tokens: 80, cache_creation_input_tokens: 20, cache_read_input_tokens: 900, output_tokens: 10,
+  });
+  const openCode = normalizeOpenCodeUsage({ type: 'step_finish', part: {
+    tokens: { input: 80, cache: { read: 900, write: 20 }, output: 6, reasoning: 4 },
+  } } as OpenCodeStepFinishMessage);
+  for (const usage of [openai, anthropic, openCode]) {
+    expect(usage).toMatchObject({ totalTokens: 1010, inputHitTokens: 900, outputTokens: 10 });
+  }
 });

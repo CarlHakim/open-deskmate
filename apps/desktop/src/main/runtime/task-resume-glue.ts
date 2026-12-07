@@ -1,9 +1,11 @@
+import { privateSessionLog } from './private-session';
 import type { TaskMessage } from '@accomplish/shared';
 import { updateTaskMemoryFlush, updateTaskSessionFilePath } from '../store/taskHistory';
 import { initSessionLog } from '../services/memory';
 import { appendSessionLogMessage } from '../services/context/session-log';
 
 type ExistingTaskSnapshot = {
+  privacyMode?: 'normal' | 'incognito';
   sessionFilePath?: string;
   memoryFlushCount?: number;
 };
@@ -13,7 +15,8 @@ export function resolveResumeSessionFilePath(params: {
   agentId: string;
   taskId: string;
 }): string {
-  const sessionFilePath = params.existingTask?.sessionFilePath || initSessionLog(params.agentId, params.taskId);
+  const sessionFilePath = params.existingTask?.sessionFilePath || (params.existingTask?.privacyMode === 'incognito'
+    ? privateSessionLog(params.taskId) : initSessionLog(params.agentId, params.taskId));
   if (!params.existingTask?.sessionFilePath) {
     updateTaskSessionFilePath(params.taskId, sessionFilePath);
   }

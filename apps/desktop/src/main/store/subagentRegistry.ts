@@ -1,4 +1,5 @@
 import Store from 'electron-store';
+import { onPrivateSessionForgotten } from '../runtime/private-session';
 import { EventEmitter } from 'node:events';
 import type { SubagentRunRecord } from '@accomplish/shared';
 
@@ -20,15 +21,27 @@ const subagentRegistryStore = new Store<SubagentRegistrySchema>({
   },
 });
 
+const privateRuns = new Map<string, SubagentRunRecord>();
+onPrivateSessionForgotten(taskId => {
+  for (const [runId, run] of privateRuns) {
+    if (run.parentTaskId === taskId || run.childTaskId === taskId) privateRuns.delete(runId);
+  }
+});
+
 function readAll(): Record<string, SubagentRunRecord> {
   const current = subagentRegistryStore.get('runs');
-  return current && typeof current === 'object' ? current : {};
+  return { ...(current && typeof current === 'object' ? current : {}), ...Object.fromEntries(privateRuns) };
 }
 
 function writeAll(next: Record<string, SubagentRunRecord>): void {
-  const values = Object.values(next);
+  const persistent: Record<string, SubagentRunRecord> = {};
+  for (const run of Object.values(next)) {
+    if (run.inheritedContext?.privacyMode === 'incognito') privateRuns.set(run.runId, run);
+    else persistent[run.runId] = run;
+  }
+  const values = Object.values(persistent);
   if (values.length <= MAX_SUBAGENT_RUNS) {
-    subagentRegistryStore.set('runs', next);
+    subagentRegistryStore.set('runs', persistent);
     return;
   }
   values.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -58,6 +71,9 @@ export function patchSubagentRun(
   const next: SubagentRunRecord = {
     ...existing,
     ...patch,
+    ...(existing.inheritedContext?.privacyMode === 'incognito' && {
+      inheritedContext: { ...existing.inheritedContext, ...patch.inheritedContext, privacyMode: 'incognito' },
+    }),
     runId: existing.runId,
     updatedAt: patch.updatedAt ?? new Date().toISOString(),
   };

@@ -129,13 +129,14 @@ function formatFileLine(file: SubagentBuildHandoffChangedFile): string {
 export async function captureSubagentBuildHandoffBaseline(params: {
   workspaceAgentId: string;
   workspaceRelativePath?: string;
+  scopeId?: string;
   reason?: string;
 }): Promise<SubagentBuildHandoffBundle | undefined> {
   const workspaceAgentId = String(params.workspaceAgentId || '').trim();
   if (!workspaceAgentId) return undefined;
   const workspaceRelativePath = normalizeWorkspaceRelativePath(params.workspaceRelativePath);
   try {
-    const baseline = await captureWorkspaceBaseline(workspaceAgentId, workspaceRelativePath);
+    const baseline = await captureWorkspaceBaseline(workspaceAgentId, workspaceRelativePath, params.scopeId);
     return {
       workspaceAgentId,
       workspaceRelativePath,

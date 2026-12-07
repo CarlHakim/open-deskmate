@@ -1,4 +1,5 @@
 import Store from 'electron-store';
+import { closePrivateSessions, forgetPrivateSession } from '../runtime/private-session';
 import fs from 'fs';
 import type { Task, TaskActivityEvent, TaskMessage, TaskStatus } from '@accomplish/shared';
 import { getDefaultAgentId } from './agents';
@@ -30,6 +31,8 @@ export interface StoredTask {
   hiddenFromHistory?: boolean;
   parentTaskId?: string;
   buildMode?: boolean;
+  buildBudgetScopeId?: string;
+  buildBaselineId?: string;
   buildWorkspaceRelativePath?: string;
   miniMaxHistoricalImageSessionResetAt?: string;
 }
@@ -62,6 +65,11 @@ function scheduleIncognitoTaskExpiry(taskId: string): void {
   }
   const delay = Math.max(5_000, entry.expiresAt - Date.now());
   const timer = setTimeout(() => {
+    if (['running', 'queued', 'waiting_permission'].includes(entry.task.status)) {
+      touchIncognitoTask(taskId);
+      return;
+    }
+    forgetPrivateSession(taskId);
     incognitoTasks.delete(taskId);
   }, delay);
   timer.unref?.();
@@ -71,8 +79,9 @@ function scheduleIncognitoTaskExpiry(taskId: string): void {
 
 function pruneIncognitoTasks(now = Date.now()): void {
   for (const [taskId, entry] of incognitoTasks.entries()) {
-    if (entry.expiresAt <= now) {
+    if (entry.expiresAt <= now && !['running', 'queued', 'waiting_permission'].includes(entry.task.status)) {
       if (entry.timer) clearTimeout(entry.timer);
+      forgetPrivateSession(taskId);
       incognitoTasks.delete(taskId);
     }
   }
@@ -215,16 +224,18 @@ function compactTaskForList(task: StoredTask): StoredTask {
     hiddenFromHistory: task.hiddenFromHistory,
     parentTaskId: task.parentTaskId,
     buildMode: task.buildMode,
+    buildBudgetScopeId: task.buildBudgetScopeId,
+    buildBaselineId: task.buildBaselineId,
     buildWorkspaceRelativePath: task.buildWorkspaceRelativePath,
   };
 }
 
 export function getTaskList(agentId?: string): StoredTask[] {
-  return getTasks(agentId).map(compactTaskForList);
+  return getTasks(agentId).filter(task => task.privacyMode !== 'incognito').map(compactTaskForList);
 }
 
 export function getLatestTask(agentId?: string): StoredTask | undefined {
-  const tasks = getTasks(agentId);
+  const tasks = getTasks(agentId).filter(task => task.privacyMode !== 'incognito');
   if (tasks.length === 0) return undefined;
   return [...tasks].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 }
@@ -275,6 +286,8 @@ export function saveTask(task: Task): void {
       hiddenFromHistory: task.hiddenFromHistory,
       parentTaskId: task.parentTaskId,
       buildMode: task.buildMode,
+      buildBudgetScopeId: task.buildBudgetScopeId,
+      buildBaselineId: task.buildBaselineId,
       buildWorkspaceRelativePath: task.buildWorkspaceRelativePath,
     };
     const previous = incognitoTasks.get(task.id)?.task;
@@ -296,6 +309,8 @@ export function saveTask(task: Task): void {
       storedTask.createdAt = previous.createdAt;
       storedTask.startedAt = previous.startedAt ?? storedTask.startedAt;
       storedTask.buildMode = storedTask.buildMode ?? previous.buildMode;
+      storedTask.buildBudgetScopeId ??= previous.buildBudgetScopeId;
+      storedTask.buildBaselineId ??= previous.buildBaselineId;
       storedTask.buildWorkspaceRelativePath = storedTask.buildWorkspaceRelativePath ?? previous.buildWorkspaceRelativePath;
       storedTask.miniMaxHistoricalImageSessionResetAt =
         storedTask.miniMaxHistoricalImageSessionResetAt ?? previous.miniMaxHistoricalImageSessionResetAt;
@@ -330,6 +345,8 @@ export function saveTask(task: Task): void {
     hiddenFromHistory: task.hiddenFromHistory,
     parentTaskId: task.parentTaskId,
     buildMode: task.buildMode,
+    buildBudgetScopeId: task.buildBudgetScopeId,
+    buildBaselineId: task.buildBaselineId,
     buildWorkspaceRelativePath: task.buildWorkspaceRelativePath,
     createdAt: task.createdAt,
     startedAt: task.startedAt,
@@ -351,6 +368,8 @@ export function saveTask(task: Task): void {
       messages: mergedMessages,
       activity: mergeTaskActivity(existing.activity, storedTask.activity),
       buildMode: storedTask.buildMode ?? existing.buildMode,
+      buildBudgetScopeId: storedTask.buildBudgetScopeId ?? existing.buildBudgetScopeId,
+      buildBaselineId: storedTask.buildBaselineId ?? existing.buildBaselineId,
       buildWorkspaceRelativePath: storedTask.buildWorkspaceRelativePath ?? existing.buildWorkspaceRelativePath,
       miniMaxHistoricalImageSessionResetAt: storedTask.miniMaxHistoricalImageSessionResetAt ?? existing.miniMaxHistoricalImageSessionResetAt,
       createdAt: existing.createdAt,
@@ -520,6 +539,19 @@ export function updateTaskSessionId(taskId: string, sessionId: string): void {
   }
 }
 
+export function updateBuildTaskScope(taskId: string, scope?: string, baseline?: string, attachedFiles?: string[]): void {
+  if (!scope && !baseline) return;
+  const privateTask = incognitoTasks.get(taskId)?.task;
+  const tasks = getCurrentTasks();
+  const task = privateTask ?? tasks.find(entry => entry.id === taskId);
+  if (!task) return;
+  task.buildBudgetScopeId ??= scope;
+  task.buildMode = true;
+  task.attachedFiles = attachedFiles;
+  if (baseline) task.buildBaselineId = baseline;
+  if (!privateTask) schedulePersist([...tasks]);
+}
+
 export function updateTaskSessionFilePath(taskId: string, sessionFilePath: string): void {
   pruneIncognitoTasks();
   const incognito = incognitoTasks.get(taskId);
@@ -651,6 +683,7 @@ export function deleteTask(taskId: string): void {
   if (entry?.timer) {
     clearTimeout(entry.timer);
   }
+  forgetPrivateSession(taskId);
   incognitoTasks.delete(taskId);
   const tasks = getCurrentTasks();
   const filteredTasks = tasks.filter((t) => t.id !== taskId);
@@ -665,11 +698,13 @@ export function clearHistory(agentId?: string): void {
     for (const entry of incognitoTasks.values()) {
       if (entry.timer) clearTimeout(entry.timer);
     }
+    closePrivateSessions();
     incognitoTasks.clear();
   } else {
     for (const [taskId, entry] of incognitoTasks.entries()) {
       if (entry.task.agentId === agentId) {
         if (entry.timer) clearTimeout(entry.timer);
+        forgetPrivateSession(taskId);
         incognitoTasks.delete(taskId);
       }
     }
@@ -713,5 +748,6 @@ export function clearTaskHistoryStore(): void {
   for (const entry of incognitoTasks.values()) {
     if (entry.timer) clearTimeout(entry.timer);
   }
+  closePrivateSessions();
   incognitoTasks.clear();
 }

@@ -3,6 +3,7 @@ import type { SubagentSpawnMode } from './subagents';
 import type { PermissionPolicyAction } from './permissions';
 import type { ToolsetId } from './toolsets';
 
+export type AgentChatRecallMode = 'full' | 'focused';
 export type AgentMemoryWriteMode = 'automatic' | 'approval' | 'off';
 export type AgentSkillAutomationMode = 'automatic' | 'approval' | 'off';
 export type AgentReactionMode = 'off' | 'minimal' | 'standard' | 'playful';
@@ -65,6 +66,7 @@ export interface AgentConfig {
   autoSkillEnabled?: boolean;
   autoSkillAutoPromoteLowRisk?: boolean;
   skillAutomationMode?: AgentSkillAutomationMode;
+  chatRecallMode?: AgentChatRecallMode;
   memoryWriteMode?: AgentMemoryWriteMode;
   memoryNotificationsEnabled?: boolean;
   subagentsEnabled?: boolean;
@@ -114,6 +116,7 @@ export interface AgentProfile {
   autoSkillEnabled?: boolean;
   autoSkillAutoPromoteLowRisk?: boolean;
   skillAutomationMode?: AgentSkillAutomationMode;
+  chatRecallMode?: AgentChatRecallMode;
   memoryWriteMode?: AgentMemoryWriteMode;
   memoryNotificationsEnabled?: boolean;
   subagentsEnabled?: boolean;

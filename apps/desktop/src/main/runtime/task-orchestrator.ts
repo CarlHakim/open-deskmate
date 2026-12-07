@@ -1,3 +1,4 @@
+import { privateSessionLog } from './private-session';
 import type {
   Task,
   TaskConfig,
@@ -165,6 +166,8 @@ export interface DispatchTaskOptions {
     requiresBrowser?: boolean;
     buildMode?: boolean;
     buildWorkspaceRelativePath?: string;
+    buildBudgetScopeId?: string;
+    buildBaselineId?: string;
     toolsetOverrideIds?: import('@accomplish/shared').ToolsetId[];
     deferredToolDiscoveryOverride?: boolean;
   };
@@ -208,8 +211,10 @@ export async function dispatchTask(
   const effectivePrompt = joinPromptParts(hookResult.promptPrefix, validatedPrompt) || validatedPrompt;
   const patchedConfig = applyTaskHookInputPatch(config, hookResult.inputPatch);
   const requestSystemPromptAppend = joinPromptParts(config.systemPromptAppend, hookResult.systemPromptAppend);
-  const sessionFilePath = initSessionLog(agentContext.agentId, taskId);
-  const previousTask = getLatestTask(agentContext.agentId);
+  const privateChat = patchedConfig.privacyMode === 'incognito';
+  if (privateChat) delete patchedConfig.sessionId;
+  const sessionFilePath = privateChat ? privateSessionLog(taskId) : initSessionLog(agentContext.agentId, taskId);
+  const previousTask = privateChat ? undefined : getLatestTask(agentContext.agentId);
   maybeReuseWarmSession({
     config,
     taskId,
@@ -242,6 +247,7 @@ export async function dispatchTask(
     agentId: agentContext.agentId,
     taskId,
     sessionFilePath,
+    privacyMode: patchedConfig.privacyMode,
     userMessage: effectivePrompt,
     retrievedText,
     baseSystemPromptAppend,
@@ -270,8 +276,8 @@ export async function dispatchTask(
   };
 
   const gatewaySession = createGatewaySessionContext({
-    sessionKey: gatewaySessionKey,
-    route: gatewayRoute,
+    sessionKey: validatedConfig.privacyMode === 'incognito' ? undefined : gatewaySessionKey,
+    route: validatedConfig.privacyMode === 'incognito' ? undefined : gatewayRoute,
     agentId: agentContext.agentId,
     taskId,
     sessionId: validatedConfig.sessionId,
@@ -396,6 +402,15 @@ export async function resumeTaskSession(
   const taskId = existingTaskId ? sanitizeString(existingTaskId, 'taskId', 128) : createTaskId('task');
   const hiddenPrompt = options?.internal?.hiddenPrompt === true;
   const existingTask = existingTaskId ? getTask(existingTaskId) : undefined;
+  const privateMode = options?.resume?.privacyMode ?? existingTask?.privacyMode ?? 'normal';
+  if (existingTask && privateMode !== (existingTask.privacyMode ?? 'normal')) {
+    return dispatchTask({ prompt: validatedPrompt, agentId: agentIdOverride ?? existingTask.agentId,
+      workingDirectory: options?.resume?.workingDirectory, attachedFiles: options?.resume?.attachedFiles,
+      privacyMode: privateMode }, options);
+  }
+  if (privateMode === 'incognito' && (!existingTask || existingTask.sessionId !== validatedSessionId)) {
+    throw new Error('This private conversation is no longer available. Start a new Incognito chat.');
+  }
   const agentContext = getAgentContext(agentIdOverride ?? existingTask?.agentId);
   await assertOllamaReadyForAgent(agentContext.agentId);
   const hookResult = await runRuntimeHooks({
@@ -452,8 +467,8 @@ export async function resumeTaskSession(
   });
 
   const gatewaySession = createGatewaySessionContext({
-    sessionKey: gatewaySessionKey,
-    route: gatewayRoute,
+    sessionKey: validatedConfig.privacyMode === 'incognito' ? undefined : gatewaySessionKey,
+    route: validatedConfig.privacyMode === 'incognito' ? undefined : gatewayRoute,
     agentId: agentContext.agentId,
     taskId,
     sessionId: validatedSessionId,

@@ -23,6 +23,7 @@ import { GlobalUsageBanner } from './components/usage/GlobalUsageBanner';
 import { useTaskStore } from './stores/taskStore';
 
 const ExecutionPage = lazy(() => import('./pages/Execution'));
+const PrivateChatDraft = lazy(() => import('./pages/PrivateChatDraft'));
 const HelpPage = lazy(() => import('./pages/Help'));
 const BuildPage = lazy(() => import('./pages/Build'));
 const SubagentsPage = lazy(() => import('./pages/Subagents'));
@@ -210,6 +211,7 @@ export default function App() {
                   </div>
                 }
               />
+              <Route path="/incognito" element={<PrivateChatDraft />} />
               <Route
                 path="/execution/:id"
                 element={

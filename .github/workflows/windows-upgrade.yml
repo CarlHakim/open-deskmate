@@ -1,0 +1,93 @@
+name: Verify Windows upgrade
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-upgrade.yml'
+      - 'apps/desktop/package.json'
+      - 'apps/desktop/scripts/*win*'
+      - 'apps/desktop/scripts/package.cjs'
+      - 'apps/desktop/scripts/after-pack.cjs'
+  workflow_dispatch:
+    inputs:
+      publisher_signing:
+        description: 'Verify with the configured Windows publisher certificate'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -F @accomplish/desktop build
+      - name: Create a disposable test identity
+        if: github.event_name == 'pull_request' || !inputs.publisher_signing
+        run: |
+          $cert = New-SelfSignedCertificate -Subject 'CN=OpenDeskmate disposable CI test only' -Type CodeSigningCert -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(1)
+          $public = Join-Path $env:RUNNER_TEMP 'opendeskmate-test.cer'
+          Export-Certificate -Cert $cert -FilePath $public | Out-Null
+          Import-Certificate -FilePath $public -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+          $password = [guid]::NewGuid().ToString()
+          Write-Output "::add-mask::$password"
+          $pfx = Join-Path $env:RUNNER_TEMP 'opendeskmate-test.pfx'
+          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          "WIN_CSC_LINK=$pfx" >> $env:GITHUB_ENV
+          "WIN_CSC_KEY_PASSWORD=$password" >> $env:GITHUB_ENV
+          "EXPECTED_SIGNER_SHA256=$($cert.GetCertHashString('SHA256'))" >> $env:GITHUB_ENV
+      - name: Build fixture-signed installer and portable
+        if: github.event_name == 'pull_request' || !inputs.publisher_signing
+        working-directory: apps/desktop
+        run: node scripts/package.cjs --win --x64 --config.forceCodeSigning=true --publish never
+      - name: Build publisher-signed installer and portable
+        if: github.event_name == 'workflow_dispatch' && inputs.publisher_signing
+        working-directory: apps/desktop
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          EXPECTED_SIGNER_SHA256: ${{ vars.WINDOWS_SIGNER_SHA256 }}
+        run: |
+          if (!$env:WIN_CSC_LINK -or $env:EXPECTED_SIGNER_SHA256 -notmatch '^[0-9a-fA-F]{64}$') {
+            throw 'Configure the Windows signing certificate and expected fingerprint before publisher verification.'
+          }
+          "EXPECTED_SIGNER_SHA256=$env:EXPECTED_SIGNER_SHA256" >> $env:GITHUB_ENV
+          node scripts/package.cjs --win --x64 --config.forceCodeSigning=true --publish never
+      - name: Verify the update manifest and perform an installed upgrade
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: apps/desktop
+        run: |
+          python -m pip install PyYAML==6.0.3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          python scripts/verify-windows-manifest.py release $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/verify-windows-upgrade.ps1 -Artifacts release -ExpectedVersion $version -SignerSha256 $env:EXPECTED_SIGNER_SHA256
+      - name: Save verified publisher artifacts
+        if: github.event_name == 'workflow_dispatch' && inputs.publisher_signing
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenDeskmate-verified-Windows-x64
+          path: |
+            apps/desktop/release/*-win-x64-installer.exe
+            apps/desktop/release/*-win-x64-installer.exe.blockmap
+            apps/desktop/release/*-win-x64-portable.exe
+            apps/desktop/release/latest.yml
+          if-no-files-found: error
+          retention-days: 7

@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef, useMemo, memo, type CSSProper
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import TaskInputBar, { type TaskInputBarHandle } from '../components/landing/TaskInputBar';
+import { forgetRegularChatDraft, preparePrivateChatDraft, readRegularChatDraft } from '@/lib/private-chat-draft';
 import { DeferredSettingsDialog as SettingsDialog } from '../components/layout/DeferredDialogs';
 import ModeSwitch from '../components/layout/ModeSwitch';
 import BuildRuntimeIndicator from '../components/layout/BuildRuntimeIndicator';
@@ -187,7 +188,9 @@ export default function HomePage() {
   >([]);
   const [globalWorkspace, setGlobalWorkspace] = useState<string | null>(null);
   const [globalSelectedModel, setGlobalSelectedModel] = useState<SelectedModel | null>(null);
-  const [privacyMode, setPrivacyMode] = useState<'normal' | 'incognito'>('normal');
+  const privacyMode = 'normal';
+  const [initialText] = useState(() => readRegularChatDraft());
+  useEffect(() => { forgetRegularChatDraft(); }, []);
   const { startTask, isLoading, addTaskUpdate, error } = useTaskStore();
   const { agents, activeAgentId, loadAgents, upsertAgent } = useAgentStore();
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
@@ -527,11 +530,16 @@ export default function HomePage() {
                 autoFocus={true}
                 defaultWorkingFolder={defaultWorkspace}
                 initialWorkingFolder={typeof location.state?.buildWorkspace === 'string' ? location.state.buildWorkspace : undefined}
+                initialText={initialText}
                 onPlanNextJobs={handlePlanNextJobs}
                 planningJobs={planningJobs}
                 agentId={activeAgentId}
                 privacyMode={privacyMode}
-                onPrivacyModeChange={setPrivacyMode}
+                onPrivacyModeChange={mode => {
+                  if (mode === 'incognito') {
+                    navigate('/incognito', { state: preparePrivateChatDraft(undefined, activeAgentId, taskInputRef.current?.getValue() ?? '') });
+                  }
+                }}
                 slashCommands={homeSlashCommands}
               />
               {planningJobs && (

@@ -573,6 +573,27 @@ export type UsageProjectWorkItemSourceLink = {
   updatedAt?: string;
 };
 
+export type WorkboardBuildTestResult = {
+  kind: 'build-test';
+  sessionId: string;
+  runId: string;
+  title: string;
+  completedAt: string;
+  summary: string;
+  command?: string;
+};
+
+export type WorkItemEvidence =
+  | { kind: 'test' | 'review'; url: string }
+  | WorkboardBuildTestResult
+  | { kind: 'workboard'; itemId: string };
+
+export type WorkItemAcceptanceCriterion = {
+  id: string;
+  text: string;
+  evidence?: WorkItemEvidence;
+};
+
 export type UsageProjectWorkItem = {
   id: string;
   usageProjectId: string;
@@ -591,6 +612,7 @@ export type UsageProjectWorkItem = {
   blockedReason?: string;
   tags: string[];
   checklist: UsageProjectWorkItemChecklistItem[];
+  acceptanceCriteria?: WorkItemAcceptanceCriterion[];
   checklistLists?: UsageProjectWorkItemChecklistList[];
   notes: UsageProjectWorkItemNote[];
   drawings?: UsageProjectWorkItemDrawing[];
@@ -618,6 +640,7 @@ export type UsageProjectWorkItemInput = {
   blockedReason?: string;
   tags?: string[];
   checklist?: UsageProjectWorkItemChecklistItem[];
+  acceptanceCriteria?: WorkItemAcceptanceCriterion[];
   checklistLists?: UsageProjectWorkItemChecklistList[];
   notes?: UsageProjectWorkItemNote[];
   drawings?: UsageProjectWorkItemDrawing[];

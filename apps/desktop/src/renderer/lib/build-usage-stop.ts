@@ -11,7 +11,7 @@ function isAbort(detail: unknown): boolean {
 }
 
 export function getBuildUsageStop(task: Pick<Task, 'status' | 'activity' | 'result'> | null): string | null {
-  if (task?.status !== 'failed') return null;
+  if (!task || (task.status !== 'failed' && task.status !== 'interrupted')) return null;
   const error = task.result?.error;
   if (error && !isAbort(error)) return usageMessage(error);
 

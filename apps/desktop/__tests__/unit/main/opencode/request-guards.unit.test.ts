@@ -3,7 +3,6 @@ import requestGuards from '../../../../src/main/opencode/request-guards';
 
 async function setup(build = true) {
   vi.stubEnv('OPENDESKMATE_BUILD_REQUEST', build ? '1' : '0');
-  vi.stubEnv('OPENDESKMATE_BUILD_TOKEN_BUDGET', '120');
   const abort = vi.fn(async () => {});
   const hooks = await requestGuards({ client: { session: { abort } } });
   return { hooks, abort };
@@ -26,41 +25,6 @@ it('stops on explicit quota exhaustion once, but allows transient retries in Cha
   await retry('insufficient_quota');
   expect(abort).toHaveBeenCalledTimes(1);
   expect(write).toHaveBeenCalledWith(expect.stringContaining('exhausted usage quota'));
-});
-
-it('excludes cache reads while counting fresh input, output, reasoning and cache writes once', async () => {
-  const { hooks, abort } = await setup();
-  vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-  const request = () => hooks['chat.params']({ sessionID: 'main' });
-  const step = (id: string, total?: number) => hooks.event({ event: { type: 'message.part.updated', properties: {
-    part: { id, type: 'step-finish', tokens: { total, input: 5, output: 4, reasoning: 1, cache: { read: 1000, write: 50 } } },
-  } } });
-  await request();
-  await step('one', 1060);
-  await step('one', 1060);
-  await request();
-  await step('two');
-  await expect(request()).rejects.toThrow('120 tokens excluding cache reads');
-  expect(abort).toHaveBeenCalledWith({ path: { id: 'main' } });
-});
-
-it('allows a long cached run and still enforces a reported total without a breakdown', async () => {
-  const { hooks, abort } = await setup();
-  vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-  const request = () => hooks['chat.params']({ sessionID: 'main' });
-  for (let i = 0; i < 50; i++) {
-    await hooks.event({ event: { type: 'message.part.updated', properties: {
-      part: { id: String(i), type: 'step-finish', tokens: {
-        total: 10_002, input: 1, output: 1, reasoning: 0, cache: { read: 10_000, write: 0 },
-      } },
-    } } });
-    await request();
-  }
-  expect(abort).not.toHaveBeenCalled();
-  await hooks.event({ event: { type: 'message.part.updated', properties: {
-    part: { id: 'last', type: 'step-finish', tokens: { total: 20, input: 0, output: 0, reasoning: 0 } },
-  } } });
-  await expect(request()).rejects.toThrow('120 tokens excluding cache reads');
 });
 
 it.each([true, false])('defaults only unbounded Build reads (build=%s)', async build => {
@@ -135,4 +99,13 @@ it.each([true, false])('aligns read instructions with the Build override (build=
   await hooks['tool.definition']({ toolID: 'read' }, tool);
   expect(tool.description).toContain(build ? 'up to 100 lines' : 'up to 2000 lines');
   expect(tool.description).toContain('2000 characters');
+});
+
+it('pauses Build before dispatch when the budget transport has not loaded', async () => {
+  const { hooks, abort } = await setup();
+  vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  await expect(hooks['chat.params']({ sessionID: 'build' })).rejects.toThrow('token limit could not be verified');
+  expect(abort).toHaveBeenCalledOnce();
+  const chat = await setup(false);
+  await expect(chat.hooks['chat.params']({ sessionID: 'regular' })).resolves.toBeUndefined();
 });

@@ -658,14 +658,16 @@ export function resetAllTaskScopedToolDiscovery(): void {
   TASK_SCOPED_DISCOVERY_STATE.clear();
 }
 
-export function resolveToolDiscoveryRuntimeMetadata(params: {
+type ToolDiscoveryScope = {
   agentId?: string;
   taskId?: string;
   deferredToolDiscoveryEnabled?: boolean;
   requestedToolsetIds?: unknown;
   initialToolsetIds?: unknown;
   unknownRequestedToolsetIds?: readonly string[];
-} = {}): ToolDiscoveryRuntimeMetadata {
+};
+
+function readToolDiscoveryRuntimeMetadata(params: ToolDiscoveryScope): ToolDiscoveryRuntimeMetadata {
   const mode: ToolDiscoveryRuntimeMetadata['mode'] = params.deferredToolDiscoveryEnabled ? 'deferred' : 'full';
   const requestedResolution = resolveToolsets(params.requestedToolsetIds, DEFAULT_AGENT_TOOLSET_IDS);
   const initialToolsetIds = mode === 'deferred'
@@ -685,7 +687,7 @@ export function resolveToolDiscoveryRuntimeMetadata(params: {
   const enabledToolsetIds = mode === 'deferred'
     ? uniqueToolsetIds([...initialToolsetIds, ...existingEnabled])
     : availableToolsetIds;
-  const runtime = buildRuntimeMetadata({
+  return buildRuntimeMetadata({
     mode,
     agentId: params.agentId,
     taskId: params.taskId,
@@ -698,6 +700,10 @@ export function resolveToolDiscoveryRuntimeMetadata(params: {
     ],
     mcpConfigRegeneration: existingMcpConfigRegeneration,
   });
+}
+
+export function resolveToolDiscoveryRuntimeMetadata(params: ToolDiscoveryScope = {}): ToolDiscoveryRuntimeMetadata {
+  const runtime = readToolDiscoveryRuntimeMetadata(params);
   persistRuntimeMetadata(runtime);
   return runtime;
 }
@@ -709,7 +715,7 @@ export function listEnabledTaskTools(params: {
   requestedToolsetIds?: unknown;
   initialToolsetIds?: unknown;
 } = {}): ToolDiscoveryEnabledListResult {
-  const runtime = resolveToolDiscoveryRuntimeMetadata(params);
+  const runtime = readToolDiscoveryRuntimeMetadata(params);
   const resolution = resolveToolsets(runtime.enabledToolsetIds);
   return {
     runtime,
@@ -923,22 +929,14 @@ export async function enableTaskScopedTools(params: {
   return result;
 }
 
-export async function preEnableDeferredToolsetsForPrompt(params: {
+export async function preEnableDeferredToolsetsForPrompt(params: ToolDiscoveryScope & {
   prompt: string;
-  agentId?: string;
-  taskId?: string;
-  deferredToolDiscoveryEnabled?: boolean;
-  requestedToolsetIds?: unknown;
-  initialToolsetIds?: unknown;
+  previewOnly?: boolean;
   now?: () => string;
 }): Promise<ToolDiscoveryRuntimeMetadata> {
-  const runtime = resolveToolDiscoveryRuntimeMetadata({
-    agentId: params.agentId,
-    taskId: params.taskId,
-    deferredToolDiscoveryEnabled: params.deferredToolDiscoveryEnabled,
-    requestedToolsetIds: params.requestedToolsetIds,
-    initialToolsetIds: params.initialToolsetIds,
-  });
+  const runtime = params.previewOnly
+    ? readToolDiscoveryRuntimeMetadata(params)
+    : resolveToolDiscoveryRuntimeMetadata(params);
   if (runtime.mode !== 'deferred') {
     return runtime;
   }
@@ -948,6 +946,15 @@ export async function preEnableDeferredToolsetsForPrompt(params: {
     .filter((id) => !runtime.enabledToolsetIds.includes(id));
   if (inferredToolsetIds.length === 0) {
     return runtime;
+  }
+
+  if (params.previewOnly) {
+    // Predict the tool list for this draft without enabling or auditing tools on the live task.
+    return buildRuntimeMetadata({
+      ...runtime,
+      enabledToolsetIds: [...runtime.enabledToolsetIds, ...inferredToolsetIds],
+      mcpConfigRegeneration: buildEmptyMcpRegenerationContract(),
+    });
   }
 
   const result = await enableTaskScopedTools({

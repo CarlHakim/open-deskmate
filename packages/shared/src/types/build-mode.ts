@@ -2,6 +2,17 @@ import type { ToolsetId } from './toolsets';
 
 export type BuildStudioMode = 'chat' | 'build';
 
+export const DEFAULT_BUILD_TOKEN_LIMIT = 500_000;
+
+export interface BuildTokenBudgetStatus {
+  limit: number;
+  used: number;
+  /** Confirmed cached input included in used tokens, when reported by the provider. */
+  cachedInput?: number;
+  reserved: number;
+  remaining: number;
+}
+
 export type BuildProjectCategory = 'web' | 'backend' | 'desktop' | 'node' | 'generic';
 
 export type BuildPreviewStrategy = 'iframe' | 'logs-only' | 'external-window';
@@ -160,6 +171,11 @@ export interface BuildWorkspaceDiffFile {
 
 export interface BuildWorkspaceDiffFileContent {
   relativePath: string;
+  /** Last recorded version written by the task, absent for a recorded deletion. */
+  agentContent?: string;
+  agentContentKnown?: boolean;
+  /** Observations around the most recent file tool. Unknown shell edits have no record. */
+  lastToolWrite?: { before: string | null; after: string | null; verified: boolean };
   beforeContent?: string;
   afterContent?: string;
   beforeAvailable: boolean;
@@ -183,6 +199,7 @@ export type BuildGitChangedFileStatus =
 
 export interface BuildGitChangedFile {
   relativePath: string;
+  originalPath?: string;
   status: BuildGitChangedFileStatus;
   indexStatus: string;
   workingTreeStatus: string;
@@ -480,6 +497,7 @@ export interface BuildWorkspaceBaselineCaptureResult {
   capturedAt: string;
   fileCount: number;
   totalBytes: number;
+  reviewFiles?: string[];
 }
 
 export type BuildWorkspaceBaselineDecision = 'approve' | 'reject';
@@ -490,6 +508,7 @@ export interface BuildWorkspaceBaselineResolveResult {
   decision: BuildWorkspaceBaselineDecision;
   restoredFiles?: number;
   deletedFiles?: number;
+  reviewFiles?: string[];
   message?: string;
 }
 

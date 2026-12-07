@@ -1,17 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as usageProjects from '@main/store/usageProjects';
+import * as history from '@main/store/buildTaskHistory';
+import * as workboard from '@main/services/workboard-agent-tools';
+import * as audit from '@main/services/audit';
 
 const mockStores = vi.hoisted(() => new Map<string, Record<string, unknown>>());
 
 vi.mock('electron-store', () => {
   class MockStore<T extends Record<string, unknown>> {
-    private data: Record<string, unknown>;
+    private name: string;
+    private defaults: Partial<T>;
 
     constructor(options?: { name?: string; defaults?: T }) {
-      const name = options?.name || 'default';
-      if (!mockStores.has(name)) {
-        mockStores.set(name, { ...(options?.defaults || {}) });
-      }
-      this.data = mockStores.get(name) as Record<string, unknown>;
+      this.name = options?.name || 'default';
+      this.defaults = options?.defaults ?? {};
+    }
+
+    private get data(): Record<string, unknown> {
+      if (!mockStores.has(this.name)) mockStores.set(this.name, structuredClone(this.defaults));
+      return mockStores.get(this.name)!;
     }
 
     get(key: string) {
@@ -26,16 +33,8 @@ vi.mock('electron-store', () => {
   return { default: MockStore };
 });
 
-async function importModules() {
-  const usageProjects = await import('@main/store/usageProjects');
-  const workboard = await import('@main/services/workboard-agent-tools');
-  const audit = await import('@main/services/audit');
-  return { usageProjects, workboard, audit };
-}
-
 describe('workboard agent tools', () => {
   beforeEach(() => {
-    vi.resetModules();
     mockStores.clear();
   });
 
@@ -44,7 +43,6 @@ describe('workboard agent tools', () => {
   });
 
   it('mutates usage project work items and records contextual audit entries', async () => {
-    const { usageProjects, workboard, audit } = await importModules();
     const project = usageProjects.createUsageProject({ name: 'Hermes board', trackingEnabled: true });
 
     const created = workboard.executeWorkboardAgentTool('create', {
@@ -124,8 +122,75 @@ describe('workboard agent tools', () => {
     expect(events.find((event) => event.action === 'workboard.block')?.status).toBe('warning');
   }, 10_000);
 
+  it('requires evidence on completion through the editor, status columns and agent tools', async () => {
+    const project = usageProjects.createUsageProject({ name: 'Release' });
+    const projectId = project.id;
+    const columns = usageProjects.listUsageProjectKanbanColumns(projectId);
+    const done = columns.find(column => column.doneState)!;
+    const { item } = workboard.executeWorkboardAgentTool('create', {
+      projectId, title: 'Update the app', acceptanceCriteria: [{ text: 'Upgrade keeps existing chats' }],
+    });
+    const itemId = (item as { id: string }).id;
+    const getItem = () => usageProjects.listUsageProjectWorkItems(projectId).find(card => card.id === itemId)!;
+    const criterion = getItem().acceptanceCriteria![0];
+    expect(criterion.id).toBeTruthy();
+    const missing = /Link a test result or review.*Upgrade keeps existing chats/;
+    expect(() => usageProjects.updateUsageProjectWorkItem(itemId, { statusId: done.id, completedAt: null })).toThrow(missing);
+    expect(() => usageProjects.updateUsageProjectWorkItem(itemId, { completedAt: new Date().toISOString() })).toThrow(missing);
+    expect(() => usageProjects.updateUsageProjectKanbanColumn(getItem().statusId, { doneState: true })).toThrow(missing);
+    expect(() => workboard.executeWorkboardAgentTool('complete', { itemId })).toThrow(missing);
+    expect(getItem().statusId).not.toBe(done.id);
+    expect(() => workboard.executeWorkboardAgentTool('update', {
+      itemId, acceptanceCriteria: [{ ...criterion, evidence: { kind: 'test', url: 'file:///local' } }],
+    })).toThrow(/http/);
+    expect(() => workboard.executeWorkboardAgentTool('update', {
+      itemId, acceptanceCriteria: [{ ...criterion, evidence: { kind: 'workboard', itemId } }],
+    })).toThrow(/another item/);
+    const review = usageProjects.createUsageProjectWorkItem({ usageProjectId: projectId, title: 'Review upgrade log' });
+    const other = usageProjects.createUsageProject({ name: 'Another project' });
+    const otherReview = usageProjects.createUsageProjectWorkItem({ usageProjectId: other.id, title: 'Different release' });
+    expect(() => workboard.executeWorkboardAgentTool('update', {
+      itemId, acceptanceCriteria: [{ ...criterion, evidence: { kind: 'workboard', itemId: otherReview.id } }],
+    })).toThrow(/this project/);
+    workboard.executeWorkboardAgentTool('update', {
+      itemId, acceptanceCriteria: [
+        { ...criterion, evidence: { kind: 'test', url: 'https://ci.example/runs/12' } },
+        { text: 'Changes reviewed', evidence: { kind: 'workboard', itemId: review.id } },
+      ],
+    });
+    workboard.executeWorkboardAgentTool('complete', { itemId });
+    expect(getItem().completedAt).toBeTruthy();
+    expect(getItem().acceptanceCriteria).toEqual([
+      { ...criterion, evidence: { kind: 'test', url: 'https://ci.example/runs/12' } },
+      { id: expect.any(String), text: 'Changes reviewed', evidence: { kind: 'workboard', itemId: review.id } },
+    ]);
+    expect(() => usageProjects.updateUsageProjectWorkItem(review.id, { usageProjectId: other.id })).toThrow(/links/);
+  });
+
+  it('attaches the recorded passing Build test and retains the receipt when the next run replaces it', async () => {
+    const project = usageProjects.createUsageProject({ name: 'Checkout' });
+    const session = history.createBuildTaskSession({ agentId: 'designer', titleSourcePrompt: 'Build checkout', goalPrompt: 'Build checkout',
+      workspaceRelativePath: '.', usageProjectId: project.id });
+    const timestamp = new Date().toISOString();
+    history.updateBuildTaskSession({ sessionId: session.id, latestQualityCheckRun: {
+      id: 'win-12', agentId: 'designer', workspaceRoot: 'work', workspaceRelativePath: '.', startedAt: timestamp,
+      completedAt: timestamp, status: 'success', checks: [{ kind: 'test', label: 'Unit tests', status: 'success', command: 'pnpm test', summary: '8 passed' }],
+    } });
+    const item = usageProjects.createUsageProjectWorkItem({ usageProjectId: project.id, title: 'Checkout works' });
+    const shown = workboard.executeWorkboardAgentTool('show', { itemId: item.id, includeTestResults: true });
+    expect(shown.testResults).toEqual([expect.objectContaining({ runId: 'win-12', summary: '8 passed' })]);
+    const criterion = { id: 'c', text: 'Checkout succeeds', evidence: { kind: 'build-test', runId: 'win-12', sessionId: session.id, summary: 'unverified' } };
+    const attached = workboard.executeWorkboardAgentTool('update', { itemId: item.id, acceptanceCriteria: [criterion] });
+    expect(attached.item).toMatchObject({ acceptanceCriteria: [{ evidence: { summary: '8 passed', command: 'pnpm test' } }] });
+    history.updateBuildTaskSession({ sessionId: session.id, latestQualityCheckRun: null });
+    expect(history.listWorkboardBuildTestResults(project.id)).toEqual([]);
+    workboard.executeWorkboardAgentTool('update', { itemId: item.id, acceptanceCriteria: [criterion] });
+    const completed = workboard.executeWorkboardAgentTool('complete', { itemId: item.id });
+    expect(completed.item).toMatchObject({ acceptanceCriteria: [{ evidence: { runId: 'win-12', summary: '8 passed' } }] });
+    expect(() => workboard.executeWorkboardAgentTool('create', { projectId: project.id, title: 'Other card', acceptanceCriteria: [criterion] })).toThrow(/recorded passing Build test/);
+  });
+
   it('lists and shows boards without mutating item content', async () => {
-    const { usageProjects, workboard, audit } = await importModules();
     const project = usageProjects.createUsageProject({ name: 'Read board', trackingEnabled: true });
     const created = workboard.executeWorkboardAgentTool('create', {
       projectId: project.id,

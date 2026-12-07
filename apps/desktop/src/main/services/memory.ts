@@ -716,14 +716,6 @@ function slugify(text: string): string {
   return words.join('-').slice(0, 32);
 }
 
-function pickSessionSlug(task: StoredTask): string {
-  const base = task.summary || task.prompt || '';
-  const slug = slugify(base);
-  if (slug) return slug;
-  const fallback = formatUtcTime(new Date());
-  return fallback.replace(/:/g, '').slice(0, 4) || 'session';
-}
-
 function buildSessionTranscript(task: StoredTask, limit = 15): string {
   const messages = task.messages ?? [];
   const relevant = messages.filter((m) => m.type === 'user' || m.type === 'assistant');
@@ -997,7 +989,36 @@ function buildWorkspaceFromPrompt(prompt: string): string | undefined {
   return start < 0 ? undefined : prompt.slice(start + marker.length).split('\n', 1)[0].trim();
 }
 
-export function buildMemoryPrompt(agentId?: string, build?: { prompt: string; taskId?: string }): string {
+function recallTerms(text: string): Set<string> {
+  return new Set(text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []);
+}
+
+const recallStopwords = new Set('an and are as at be been by did do does for from how if in is it its my of on or our that the their them there this to was we what when where which who why with you your'.split(' '));
+
+function chooseMatchingSnapshots(prompt: string, snapshots: { fileName: string; block: string }[]): string[] {
+  const query = recallTerms(prompt);
+  const candidates = snapshots.map(snapshot => ({
+    ...snapshot,
+    title: recallTerms(snapshot.fileName.replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/\.md$/, '')),
+    body: recallTerms(snapshot.block),
+    score: 0,
+  }));
+  for (const term of query) {
+    if (recallStopwords.has(term)) continue;
+    // Shared boilerplate ("session", "the", dates) conveys little about which conversation was meant.
+    const matches = candidates.filter(item => item.body.has(term));
+    if (!matches.length) continue;
+    const weight = Math.log((candidates.length + 1) / matches.length);
+    for (const item of matches) item.score += weight * (item.title.has(term) ? 3 : 1);
+  }
+  for (const item of candidates) {
+    if (prompt.toLowerCase().includes(item.fileName.toLowerCase())) item.score = Infinity;
+  }
+  return candidates.filter(item => item.score >= Math.log(2))
+    .sort((a, b) => b.score - a.score).slice(0, 2).map(item => item.block);
+}
+
+export function buildMemoryPrompt(agentId?: string, build?: { prompt: string; taskId?: string }, focusedChatPrompt?: string): string {
   // Avoid getMemoryState here: its UI index reads every historical file,
   // even though prompts need only a few recent entries.
   let paths: ReturnType<typeof resolvePaths>;
@@ -1038,11 +1059,16 @@ export function buildMemoryPrompt(agentId?: string, build?: { prompt: string; ta
     blocks.push(`memory/${yesterday}.md\n${yesterdayContent}`);
   }
   const workspace = build && buildWorkspaceFromPrompt(build.prompt);
+  const chatSnapshots: { fileName: string; block: string }[] = [];
   let latestProject: { stamp: string; block: string; explicit: boolean } | undefined;
   for (const fileName of recentSnapshots) {
     const content = readTextIfExists(path.join(paths.memoryDir, fileName)).trim();
     if (!content) continue;
     const block = `memory/${fileName}\n${truncate(content, 1500)}`;
+    if (!build && focusedChatPrompt !== undefined) {
+      chatSnapshots.push({ fileName, block });
+      continue;
+    }
     const stamp = build && content.match(/^# Session: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC/)?.[1];
     const taskId = stamp && parseSnapshotMetadata(content).taskId;
     // Keep Chat, curated notes, and explicitly named snapshots intact.
@@ -1060,6 +1086,7 @@ export function buildMemoryPrompt(agentId?: string, build?: { prompt: string; ta
     }
   }
   if (latestProject && !latestProject.explicit) blocks.push(latestProject.block);
+  if (focusedChatPrompt !== undefined) blocks.push(...chooseMatchingSnapshots(focusedChatPrompt, chatSnapshots));
 
   if (blocks.length === 0) return '';
   return [
@@ -1096,10 +1123,6 @@ export async function saveSessionMemorySnapshot(
   const now = new Date();
   const dateStr = formatUtcDate(now);
   const timeStr = formatUtcTime(now);
-  // Build already has a local title. Avoid sending a transcript just to
-  // name a snapshot, or leaking prompt text into the filename.
-  let slug = task.buildMode ? `build-${slugify(task.id) || 'session'}` : pickSessionSlug(task);
-
   let sessionContent =
     (task.sessionFilePath && getRecentSessionContentFromFile(task.sessionFilePath)) || null;
   if (!sessionContent) {
@@ -1108,17 +1131,19 @@ export async function saveSessionMemorySnapshot(
   sessionContent = sanitizeMemorySourceText(sessionContent || '', 8000);
   const safePrompt = sanitizeMemorySourceText(task.prompt || '', 4000);
 
-  try {
-    if (sessionContent && !task.buildMode) {
-      const summary = await generateTaskSummary(sessionContent, agentId);
-      const candidate = slugify(summary);
-      if (candidate) {
-        slug = candidate;
-      }
+  // Chat already generates a history title on the first turn. Reuse it when
+  // available and keep Build filenames independent of user prompt text.
+  let slug = task.buildMode
+    ? `build-${slugify(task.id) || 'session'}`
+    : slugify(sanitizeMemorySourceText(task.summary || ''));
+  if (!slug && sessionContent) {
+    try {
+      slug = slugify(sanitizeMemorySourceText(await generateTaskSummary(sessionContent, agentId)));
+    } catch {
+      // The snapshot can still be saved using the local fallback.
     }
-  } catch {
-    // ignore LLM failures, keep slug fallback
   }
+  if (!slug) slug = slugify(safePrompt) || timeStr.replace(/:/g, '').slice(0, 4);
 
   const finalFilename = path.basename(ensureUniquePath(path.join(memoryDir, `${dateStr}-${slug}.md`)));
 

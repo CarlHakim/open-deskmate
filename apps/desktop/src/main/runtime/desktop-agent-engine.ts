@@ -2,7 +2,8 @@ import { findSubagentRunByChildTaskId } from '../store/subagentRegistry';
 import { findReusableWarmSession } from './warm-session';
 import { app, type BrowserWindow, type WebContents } from 'electron';
 import fs from 'fs';
-import os from 'os';
+import { closePrivateSessions, privateSessionDirectory, privateSessionLog } from './private-session';
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import type {
   OpenCodeMessage,
@@ -28,6 +29,7 @@ import {
   saveTask,
   updateTaskSessionFilePath,
   updateTaskSessionId,
+  updateBuildTaskScope,
   updateTaskSessionMemorySaved,
   markTaskMiniMaxHistoricalImageSessionReset,
   updateTaskStatus,
@@ -62,6 +64,7 @@ import {
   detectScenarioFromPrompt,
 } from '../test-utils/mock-task-flow';
 import { TaskActivityRuntime } from './task-activity';
+import { finalizeTaskTurnTracking, type ActiveTurnRecord } from './task-execution-bootstrap';
 import { schedulePostTaskLearning } from './post-task-learning';
 import { buildAssistantContentWithReasoning } from './task-message-reasoning';
 import { resolveSelectedModelForAgent } from '../services/agent-context';
@@ -70,11 +73,8 @@ import {
   isMiniMaxHistoricalImageSessionResetReason,
 } from '../services/context/image-history-policy';
 
-const INCOGNITO_SESSION_LOG_TTL_MS = Number(process.env.OPENDESKMATE_INCOGNITO_SESSION_LOG_TTL_MS || 30 * 60 * 1000);
 const MESSAGE_BATCH_DELAY_MS = 50;
 const IGNORED_TASK_TTL_MS = 30_000;
-
-const ephemeralSessionFiles = new Set<string>();
 
 function assertUsageBudgetAllowsRun(agentId?: string, usageProjectId?: string | null): void {
   const blocking = getUsageBudgetStatus(agentId).find((status) => status.blocking);
@@ -98,32 +98,15 @@ function assertUsageBudgetAllowsRun(agentId?: string, usageProjectId?: string | 
   );
 }
 
-type TurnUsageAccumulator = {
-  inputTokens: number;
-  inputHitTokens?: number;
-  inputMissTokens?: number;
-  outputTokens: number;
-  cachedInputTokens?: number;
-  costUsd?: number;
-};
-
 type MessageBatcher = {
   pendingMessages: TaskMessage[];
+  sentFirstAnswer: boolean;
   timeout: NodeJS.Timeout | null;
   taskId: string;
   flush: () => void;
 };
 
-const activeTurnByTaskId = new Map<
-  string,
-  {
-    turnId: string;
-    promptTokensEst: number;
-    acc: TurnUsageAccumulator;
-    outputTokensEst: number;
-    textLensByMessageId: Record<string, number>;
-  }
->();
+const activeTurnByTaskId = new Map<string, ActiveTurnRecord>();
 
 const activeSkillRunByTaskId = new Map<
   string,
@@ -140,23 +123,6 @@ const ignoredTaskIds = new Set<string>();
 let desktopPermissionApiInitialized = false;
 let desktopNodeToolsApiInitialized = false;
 
-function scheduleEphemeralFileCleanup(filePath: string, ttlMs = INCOGNITO_SESSION_LOG_TTL_MS): void {
-  ephemeralSessionFiles.add(filePath);
-  const timer = setTimeout(() => {
-    ephemeralSessionFiles.delete(filePath);
-    cleanupDesktopTempFile(filePath);
-  }, Math.max(5_000, ttlMs));
-  timer.unref?.();
-}
-
-export function initDesktopEphemeralSessionLog(taskId: string): string {
-  const dir = path.join(os.tmpdir(), 'opendeskmate-incognito-sessions');
-  fs.mkdirSync(dir, { recursive: true });
-  const filePath = path.join(dir, `session-${taskId}-${Date.now()}.jsonl`);
-  scheduleEphemeralFileCleanup(filePath);
-  return filePath;
-}
-
 export function cleanupDesktopTempFile(filePath: string | null): void {
   if (!filePath) return;
   try {
@@ -166,21 +132,16 @@ export function cleanupDesktopTempFile(filePath: string | null): void {
   }
 }
 
-export function cleanupDesktopEphemeralSessionFilesOnQuit(): void {
-  for (const filePath of ephemeralSessionFiles) {
-    cleanupDesktopTempFile(filePath);
-  }
-  ephemeralSessionFiles.clear();
-}
+export const cleanupDesktopEphemeralSessionFilesOnQuit = closePrivateSessions;
 
-function writeAttachmentsTempFile(content: string): string {
-  const tempDir = app.getPath('temp');
-  const tempFile = path.join(tempDir, `opencode-attachments-${Date.now()}.txt`);
-  fs.writeFileSync(tempFile, content, 'utf-8');
+function writeAttachmentsTempFile(content: string, privateTaskId?: string): string {
+  const tempDir = privateTaskId ? privateSessionDirectory(privateTaskId) : app.getPath('temp');
+  const tempFile = path.join(tempDir, `opencode-attachments-${randomUUID()}.txt`);
+  fs.writeFileSync(tempFile, content, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
   return tempFile;
 }
 
-export async function prepareDesktopAttachedFiles(attachedFiles?: string[]): Promise<{
+export async function prepareDesktopAttachedFiles(attachedFiles?: string[], privateTaskId?: string): Promise<{
   attachmentMeta: FileAttachmentMeta[];
   attachmentTempFile: string | null;
   attachmentContentForEstimate: string;
@@ -200,7 +161,7 @@ export async function prepareDesktopAttachedFiles(attachedFiles?: string[]): Pro
     attachmentMeta = meta;
     attachmentContentForEstimate = attachmentContent;
     if (attachmentContent.trim().length > 0) {
-      attachmentTempFile = writeAttachmentsTempFile(attachmentContent);
+      attachmentTempFile = writeAttachmentsTempFile(attachmentContent, privateTaskId);
       runtimeAttachedFiles = [attachmentTempFile];
     } else {
       runtimeAttachedFiles = undefined;
@@ -327,6 +288,7 @@ export function maybeStartDesktopMockTask(window: BrowserWindow, validatedConfig
   const taskId = validatedConfig.taskId || createDesktopTaskId();
   validatedConfig.taskId = taskId;
   const mockTask = createMockTask(taskId, validatedConfig.prompt, validatedConfig.agentId);
+  mockTask.privacyMode = validatedConfig.privacyMode;
   const scenario = detectScenarioFromPrompt(validatedConfig.prompt);
   saveTask(mockTask);
   void executeMockTaskFlow(window, {
@@ -370,6 +332,7 @@ function createMessageBatcher(
 ): MessageBatcher {
   const batcher: MessageBatcher = {
     pendingMessages: [],
+    sentFirstAnswer: false,
     timeout: null,
     taskId,
     flush: () => {
@@ -408,14 +371,13 @@ function queueDesktopMessage(
   }
 
   batcher.pendingMessages.push(message);
-
-  if (batcher.timeout) {
-    clearTimeout(batcher.timeout);
-  }
-
-  batcher.timeout = setTimeout(() => {
+  if (message.type === 'assistant' && !batcher.sentFirstAnswer) {
+    batcher.sentFirstAnswer = true;
     batcher.flush();
-  }, MESSAGE_BATCH_DELAY_MS);
+  } else if (!batcher.timeout) {
+    // Keep an upper bound on delivery time even if tools keep producing events.
+    batcher.timeout = setTimeout(batcher.flush, MESSAGE_BATCH_DELAY_MS);
+  }
 }
 
 function flushAndCleanupDesktopBatcher(taskId: string): void {
@@ -724,45 +686,6 @@ function toDesktopTaskMessage(message: OpenCodeMessage): TaskMessage | null {
   return null;
 }
 
-function finalizeDesktopTurnUsage(taskId: string): {
-  inputTokens?: number;
-  outputTokens?: number;
-} {
-  const active = activeTurnByTaskId.get(taskId);
-  if (!active) return {};
-
-  let inputTokens: number | undefined;
-  let outputTokens: number | undefined;
-  if (active.acc.inputTokens > 0 || active.acc.outputTokens > 0 || typeof active.acc.cachedInputTokens === 'number') {
-    const inputHitTokens = active.acc.inputHitTokens ?? active.acc.cachedInputTokens;
-    const inputMissTokens = active.acc.inputMissTokens ?? Math.max(0, active.acc.inputTokens - (inputHitTokens ?? 0));
-    const billableInputTokens = (inputHitTokens ?? 0) + inputMissTokens;
-    updateTurnUsage(active.turnId, {
-      inputTokens: active.acc.inputTokens,
-      outputTokens: active.acc.outputTokens,
-      totalTokens: billableInputTokens + active.acc.outputTokens,
-      cachedInputTokens: active.acc.cachedInputTokens,
-      inputHitTokens,
-      inputMissTokens,
-      costUsd: active.acc.costUsd,
-      estimated: false,
-    });
-    inputTokens = active.acc.inputTokens;
-    outputTokens = active.acc.outputTokens;
-  } else {
-    updateTurnUsage(active.turnId, {
-      inputTokens: active.promptTokensEst,
-      outputTokens: active.outputTokensEst,
-      totalTokens: active.promptTokensEst + active.outputTokensEst,
-      estimated: true,
-    });
-    inputTokens = active.promptTokensEst;
-    outputTokens = active.outputTokensEst;
-  }
-  activeTurnByTaskId.delete(taskId);
-  return { inputTokens, outputTokens };
-}
-
 function createDesktopTaskCallbacks(params: {
   taskId: string;
   agentId?: string;
@@ -870,7 +793,9 @@ function createDesktopTaskCallbacks(params: {
       cleanupDesktopTempFile(attachmentTempFile);
       clearTaskFilePermissionPolicy(taskId);
 
-      const { inputTokens, outputTokens } = finalizeDesktopTurnUsage(taskId);
+      const { inputTokens, outputTokens } = finalizeTaskTurnTracking({
+        taskId, activeTurnByTaskId, buildNoRequestsDispatched: result.buildNoRequestsDispatched,
+      });
       const wasSuccess = result.status === 'success';
       finalizeDesktopTaskSkillRun(taskId, {
         success: wasSuccess,
@@ -993,9 +918,10 @@ export async function startDesktopTaskFlow(params: {
   } = params;
 
   const sessionFilePath = isIncognito
-    ? initDesktopEphemeralSessionLog(taskId)
+    ? privateSessionLog(taskId)
     : initSessionLog(validatedConfig.agentId, taskId);
-  const previousTask = getLatestTask(validatedConfig.agentId);
+  if (isIncognito) delete validatedConfig.sessionId;
+  const previousTask = isIncognito ? undefined : getLatestTask(validatedConfig.agentId);
   if (!isIncognito && !validatedConfig.buildMode) {
     validatedConfig.sessionId = maybeReuseDesktopWarmSession(taskId, validatedConfig.sessionId, previousTask, {
       agentId: validatedConfig.agentId,
@@ -1026,6 +952,7 @@ export async function startDesktopTaskFlow(params: {
     agentId: validatedConfig.agentId,
     taskId,
     sessionFilePath,
+    privacyMode: validatedConfig.privacyMode,
     userMessage: validatedConfig.prompt,
     retrievedText: attachmentContentForEstimate,
     baseSystemPromptAppend: validatedConfig.systemPromptAppend,
@@ -1099,6 +1026,11 @@ export async function startDesktopTaskFlow(params: {
   }
   task.agentId = validatedConfig.agentId;
   task.privacyMode = privacyMode;
+  task.attachedFiles = currentAttachedFiles;
+  task.buildMode = validatedConfig.buildMode;
+  task.buildWorkspaceRelativePath = validatedConfig.buildWorkspaceRelativePath;
+  task.buildBudgetScopeId = validatedConfig.buildBudgetScopeId;
+  task.buildBaselineId = validatedConfig.buildBaselineId;
   task.usageProjectId = validatedConfig.usageProjectId;
   (task as Task & { sessionFilePath?: string }).sessionFilePath = sessionFilePath;
 
@@ -1151,15 +1083,15 @@ export async function startDesktopTaskRequest(params: {
     ? [...validatedConfig.attachedFiles]
     : undefined;
   assertUsageBudgetAllowsRun(validatedConfig.agentId, validatedConfig.usageProjectId);
+  const taskId = validatedConfig.taskId || createDesktopTaskId();
   const {
     attachmentMeta,
     attachmentTempFile,
     attachmentContentForEstimate,
     runtimeAttachedFiles,
-  } = await prepareDesktopAttachedFiles(validatedConfig.attachedFiles);
+  } = await prepareDesktopAttachedFiles(validatedConfig.attachedFiles, isIncognito ? taskId : undefined);
   validatedConfig.attachedFiles = runtimeAttachedFiles;
 
-  const taskId = validatedConfig.taskId || createDesktopTaskId();
   validatedConfig.taskId = taskId;
 
   return startDesktopTaskFlow({
@@ -1212,7 +1144,7 @@ export async function resumeDesktopSessionFlow(params: {
   const taskId = validatedExistingTaskId || createDesktopTaskId();
   const isIncognito = effectivePrivacyMode === 'incognito';
   const sessionFilePath = existingTask?.sessionFilePath || (isIncognito
-    ? initDesktopEphemeralSessionLog(taskId)
+    ? privateSessionLog(taskId)
     : initSessionLog(existingTask?.agentId, taskId));
   if (!existingTask?.sessionFilePath) {
     updateTaskSessionFilePath(taskId, sessionFilePath);
@@ -1242,6 +1174,7 @@ export async function resumeDesktopSessionFlow(params: {
     agentId: resumeConfig.agentId,
     taskId,
     sessionFilePath,
+    privacyMode: effectivePrivacyMode,
     userMessage: resumeConfig.prompt,
     retrievedText: attachmentContentForEstimate,
     baseSystemPromptAppend: resumeConfig.systemPromptAppend,
@@ -1249,7 +1182,7 @@ export async function resumeDesktopSessionFlow(params: {
     buildMode: resumeConfig.buildMode,
     requireApiKey: true,
   });
-  const sessionIntegrity = inspectOpenCodeSessionIntegrity(validatedSessionId);
+  const sessionIntegrity = isIncognito ? { healthy: true, issues: [] } : inspectOpenCodeSessionIntegrity(validatedSessionId);
   const sessionResetReason = sessionIntegrity.healthy
     ? (getMiniMaxHistoricalImageSessionResetReason({
         selectedModel: resolveSelectedModelForAgent(resumeConfig.agentId),
@@ -1331,6 +1264,11 @@ export async function resumeDesktopSessionFlow(params: {
   }
   task.agentId = resumeConfig.agentId;
   task.privacyMode = effectivePrivacyMode;
+  task.attachedFiles = currentAttachedFiles;
+  task.buildMode = resumeConfig.buildMode;
+  task.buildBudgetScopeId = resumeConfig.buildBudgetScopeId;
+  task.buildBaselineId = resumeConfig.buildBaselineId;
+  updateBuildTaskScope(taskId, resumeConfig.buildBudgetScopeId, resumeConfig.buildBaselineId, currentAttachedFiles);
   task.usageProjectId = resumeConfig.usageProjectId;
   (task as Task & { sessionFilePath?: string }).sessionFilePath = sessionFilePath;
   updateTaskSessionFilePath(taskId, sessionFilePath);
@@ -1374,6 +1312,8 @@ export async function resumeDesktopSessionRequest(params: {
     requiresBrowser?: boolean;
     buildMode?: boolean;
     buildWorkspaceRelativePath?: string;
+    buildBudgetScopeId?: string;
+    buildBaselineId?: string;
   };
   applyAgentContext: (config: TaskConfig) => TaskConfig;
 }): Promise<Task> {
@@ -1397,17 +1337,29 @@ export async function resumeDesktopSessionRequest(params: {
     throw new Error('The agent is still working on this task. Wait for it to finish or stop it before sending another prompt.');
   }
 
+  const taskId = validatedExistingTaskId || createDesktopTaskId();
+  const existingTask = validatedExistingTaskId ? getTask(validatedExistingTaskId) : undefined;
+  const effectivePrivacyMode: 'normal' | 'incognito' =
+    privacyMode || existingTask?.privacyMode || 'normal';
+
+  if (existingTask && effectivePrivacyMode !== (existingTask.privacyMode ?? 'normal')) {
+    return startDesktopTaskRequest({
+      window, sender, validatedConfig: applyAgentContext({
+        prompt: validatedPrompt, agentId: existingTask.agentId, attachedFiles,
+        workingDirectory: resumeOptions?.workingDirectory, privacyMode: effectivePrivacyMode, usageProjectId,
+      }),
+    });
+  }
+  if (effectivePrivacyMode === 'incognito' && (!existingTask || existingTask.sessionId !== validatedSessionId)) {
+    throw new Error('This private conversation is no longer available. Start a new Incognito chat.');
+  }
+
   const {
     attachmentMeta,
     attachmentTempFile,
     attachmentContentForEstimate,
     runtimeAttachedFiles,
-  } = await prepareDesktopAttachedFiles(attachedFiles);
-
-  const taskId = validatedExistingTaskId || createDesktopTaskId();
-  const existingTask = validatedExistingTaskId ? getTask(validatedExistingTaskId) : undefined;
-  const effectivePrivacyMode: 'normal' | 'incognito' =
-    privacyMode || existingTask?.privacyMode || 'normal';
+  } = await prepareDesktopAttachedFiles(attachedFiles, effectivePrivacyMode === 'incognito' ? taskId : undefined);
 
   const resumeConfig = applyAgentContext({
     prompt: validatedPrompt,
@@ -1419,7 +1371,9 @@ export async function resumeDesktopSessionRequest(params: {
     privacyMode: effectivePrivacyMode,
     usageProjectId: usageProjectId ?? existingTask?.usageProjectId ?? null,
     requiresBrowser: resumeOptions?.requiresBrowser,
-    buildMode: resumeOptions?.buildMode === true ? true : undefined,
+    buildMode: existingTask?.buildMode || resumeOptions?.buildMode || undefined,
+    buildBudgetScopeId: existingTask?.buildBudgetScopeId ?? resumeOptions?.buildBudgetScopeId,
+    buildBaselineId: resumeOptions?.buildBaselineId ?? existingTask?.buildBaselineId,
     buildWorkspaceRelativePath: resumeOptions?.buildWorkspaceRelativePath,
   });
   assertUsageBudgetAllowsRun(resumeConfig.agentId, resumeConfig.usageProjectId);

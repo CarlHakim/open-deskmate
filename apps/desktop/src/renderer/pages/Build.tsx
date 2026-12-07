@@ -12,7 +12,11 @@ import { GuidanceContext } from '../components/chat/GuidanceChoices';
 import BuildSubagentTreeList from '../components/subagents/SubagentTreeList';
 import { useSubagentRefresh } from '../hooks/useSubagentRefresh';
 import { isBuildTaskActive, useBuildTaskActivity } from '../hooks/useBuildTaskActivity';
-import { BuildTooltip, canonicalizeWorkspaceRelativePath, getFileExtension, getFileIcon, TreeNode, WorkspaceTreeClipboardEntry } from '../components/build/BuildFileTree';
+import { useBuildCheckpoints } from '../hooks/useBuildCheckpoints';
+import { canonicalizeWorkspaceRelativePath, getFileExtension, getFileIcon, TreeNode, WorkspaceTreeClipboardEntry } from '../components/build/BuildFileTree';
+import { BuildTooltip } from '../components/build/BuildTooltip';
+import { BuildCheckpointSelector } from '../components/build/BuildCheckpointSelector';
+import { DEFAULT_BUILD_TOKEN_LIMIT } from '@accomplish/shared';
 import { BuildPresetFieldHelp, BuildPromptComposer } from '../components/build/BuildPromptComposer';
 import { BuildTerminalPane } from '../components/build/BuildTerminalPane';
 import { useVisiblePolling } from '../hooks/useVisiblePolling';
@@ -43,6 +47,7 @@ import { isAgentCharacterAvatar } from '@/lib/agent-character-gallery';
 import { APP_COMMAND_EVENTS, createAppSlashCommands } from '@/lib/app-commands';
 import { buildAiTestsInstruction } from '@/lib/build-ai-tests-instruction';
 import { getBuildUsageStop } from '@/lib/build-usage-stop';
+import { dispatchBuildTask } from '@/lib/dispatch-build-task';
 import {
 BUILD_RECIPE_CATEGORIES,
 BUILD_RECIPES,
@@ -1519,6 +1524,7 @@ interface BuildChangedFilesSummaryResult {
 
 interface BuildChangedFilesSummaryMessagePayload {
   kind: 'build_changed_files_summary';
+  baselineId?: string;
   runId: string;
   diffSignature?: string;
   createdAt: string;
@@ -1851,6 +1857,8 @@ function buildSideBySideDiffRowsFromPatchSection(patchSection: string): BuildSid
 
 interface BuildSideBySideDiffViewerProps {
   filePath?: string | null;
+  beforeLabel?: string;
+  afterLabel?: string;
   beforeContent?: string;
   afterContent?: string;
   beforeUnavailableReason?: string;
@@ -1891,6 +1899,8 @@ function renderDiffLine(line: BuildSideBySideDiffLine, key: string): ReactElemen
 
 function BuildSideBySideDiffViewer({
   filePath,
+  beforeLabel = 'Before',
+  afterLabel = 'After',
   beforeContent,
   afterContent,
   beforeUnavailableReason,
@@ -1994,7 +2004,7 @@ function BuildSideBySideDiffViewer({
     return (
       <div className="min-w-0 min-h-0 flex flex-col">
         <div className="flex h-7 shrink-0 items-center justify-between border-b border-border/50 px-2 text-[10px] font-medium uppercase text-muted-foreground">
-          <span>{side === 'before' ? 'Before' : 'After'}</span>
+          <span>{side === 'before' ? beforeLabel : afterLabel}</span>
           {content === undefined && unavailableReason ? (
             <span className="truncate normal-case" title={unavailableReason}>{unavailableReason}</span>
           ) : null}
@@ -2309,6 +2319,7 @@ function buildChangedFilesSummary(diff: BuildWorkspaceDiff | null, gitSummary?: 
 
 function createBuildChangedFilesSummaryMessage(params: {
   runId: string;
+  baselineId?: string;
   summary: BuildChangedFilesSummaryResult;
   diffSignature?: string;
 }): TaskMessage {
@@ -2316,6 +2327,7 @@ function createBuildChangedFilesSummaryMessage(params: {
   const payload: BuildChangedFilesSummaryMessagePayload = {
     kind: 'build_changed_files_summary',
     runId: params.runId,
+    baselineId: params.baselineId,
     diffSignature: params.diffSignature,
     createdAt,
     summary: params.summary,
@@ -2338,6 +2350,7 @@ function parseBuildChangedFilesSummaryMessage(message: TaskMessage): BuildChange
     return {
       kind: 'build_changed_files_summary',
       runId: String(parsed.runId),
+      baselineId: typeof parsed.baselineId === 'string' ? parsed.baselineId : undefined,
       diffSignature: typeof parsed.diffSignature === 'string' ? parsed.diffSignature : undefined,
       createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : message.timestamp,
       summary: {
@@ -2377,6 +2390,7 @@ function appendBuildChangedFilesSummaryMessage(
     ...messages,
     createBuildChangedFilesSummaryMessage({
       runId: params.runId,
+      baselineId: params.diff?.baselineId,
       summary,
       diffSignature: getBuildReviewDiffSignature(params.diff),
     }),
@@ -3979,7 +3993,6 @@ export default function BuildPage() {
   const [runtimeScreenshotAnnotationClipboardReady, setRuntimeScreenshotAnnotationClipboardReady] = useState(false);
   const [diff, setDiff] = useState<BuildWorkspaceDiff | null>(null);
   const [buildDiffEnforcementMode, setBuildDiffEnforcementMode] = useState<BuildDiffEnforcementMode>('preview-only');
-  const [pendingDiffBaselineId, setPendingDiffBaselineId] = useState<string | null>(null);
   const [selectedDiffFilePath, setSelectedDiffFilePath] = useState<string | null>(null);
   const [selectedDiffFileContent, setSelectedDiffFileContent] = useState<BuildWorkspaceDiffFileContent | null>(null);
   const [selectedDiffFileContentBusy, setSelectedDiffFileContentBusy] = useState(false);
@@ -4014,6 +4027,8 @@ export default function BuildPage() {
   const [gitCommitMessage, setGitCommitMessage] = useState('');
   const [gitCommitPushAfter, setGitCommitPushAfter] = useState(false);
   const [gitCommitDialogOpen, setGitCommitDialogOpen] = useState(false);
+  const [gitCommitPaths, setGitCommitPaths] = useState<string[]>([]);
+  const [gitCommitReview, setGitCommitReview] = useState<{ baselineId: string; files: Record<string, string> }>();
   const [gitRemoteDialogOpen, setGitRemoteDialogOpen] = useState(false);
   const [gitRemoteProvider, setGitRemoteProvider] = useState<BuildGitRemoteProvider>('github');
   const [gitRemoteName, setGitRemoteName] = useState('origin');
@@ -4065,6 +4080,10 @@ export default function BuildPage() {
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historySessions, setHistorySessions] = useState<BuildTaskSessionListItem[]>([]);
   const [activeHistorySessionId, setActiveHistorySessionId] = useState<string | null>(null);
+  const { checkpoints, pendingDiffBaselineId, capture: captureCheckpoint, select: selectCheckpoint,
+    applyResolution, listError: checkpointError } = useBuildCheckpoints(activeAgentId, workspaceRelativePath, activeHistorySessionId);
+  const [draftTokenLimit, setDraftTokenLimit] = useState(DEFAULT_BUILD_TOKEN_LIMIT);
+  const creatingHistorySession = useRef<Promise<string> | null>(null);
   const [activeHistoryRunTaskId, setActiveHistoryRunTaskId] = useState<string | null>(null);
   const [activeHistorySessionToken, setActiveHistorySessionToken] = useState<string | null>(null);
   const [buildHistorySessionStateReady, setBuildHistorySessionStateReady] = useState(false);
@@ -4271,7 +4290,7 @@ export default function BuildPage() {
   const restoreHistorySessionRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
   const activeBuildTooltipElementRef = useRef<HTMLElement | null>(null);
   const buildTooltipElementRef = useRef<HTMLDivElement | null>(null);
-  const runAiGoalActionRef = useRef<(value: string) => void>(() => {});
+  const runAiGoalActionRef = useRef<(value: string, resumeBudgetPause?: boolean) => void>(() => {});
   const interruptBuildTaskActionRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -5082,9 +5101,10 @@ export default function BuildPage() {
   const currentDiffSignature = useMemo(() => getBuildReviewDiffSignature(diff), [diff]);
   const changedDiffFiles = diff?.files || [];
   const changedFilesSummary = useMemo(() => buildChangedFilesSummary(diff, gitSummary), [diff, gitSummary]);
-  const reviewFilesForGitPanel = useMemo(() => (
-    gitSummary?.files.length
-      ? gitSummary.files
+  const selectedCheckpoint = checkpoints.find(item => item.baselineId === pendingDiffBaselineId);
+  const reviewFilesForGitPanel = useMemo(() => {
+    const files = gitSummary?.files.length
+      ? [...gitSummary.files]
       : changedFilesSummary.files.map((file) => ({
         relativePath: file.relativePath,
         status: file.changeType || 'modified',
@@ -5095,8 +5115,15 @@ export default function BuildPage() {
         untracked: false,
         addedLines: file.addedLines,
         deletedLines: file.deletedLines,
-      }))
-  ), [changedFilesSummary.files, gitSummary?.files]);
+      }));
+    for (const relativePath of selectedCheckpoint?.reviewFiles ?? []) {
+      if (!files.some(file => file.relativePath === relativePath)) {
+        files.push({ relativePath, status: 'modified', indexStatus: '', workingTreeStatus: '',
+          staged: false, unstaged: true, untracked: false, addedLines: 0, deletedLines: 0 });
+      }
+    }
+    return files;
+  }, [changedFilesSummary.files, gitSummary?.files, selectedCheckpoint]);
   const selectedReviewFilePath = useMemo(() => {
     if (selectedDiffFilePath && reviewFilesForGitPanel.some((file) => file.relativePath === selectedDiffFilePath)) {
       return selectedDiffFilePath;
@@ -6290,21 +6317,6 @@ export default function BuildPage() {
         }
       }
 
-      if (
-        options?.includeBaseline !== false
-        && buildDiffEnforcementMode === 'approval'
-        && pendingDiffBaselineId
-        && result.mode === 'synthetic'
-        && (result.files || []).length === 0
-        && !aiBusy
-      ) {
-        await accomplish.resolveBuildWorkspaceBaseline({
-          agentId: activeAgentId,
-          baselineId: pendingDiffBaselineId,
-          decision: 'approve',
-        });
-        setPendingDiffBaselineId(null);
-      }
     } catch {
       if (options?.includeBaseline === false) return;
       setDiff((current) => (current === null ? current : null));
@@ -6390,6 +6402,10 @@ export default function BuildPage() {
       refreshFingerprint,
     };
   }, [refreshSnapshot, refreshTree, refreshDiff, refreshGitSummary, refreshFingerprint]);
+
+  useEffect(() => {
+    if (pendingDiffBaselineId) void workspaceRefreshersRef.current.refreshDiff({ baselineId: pendingDiffBaselineId });
+  }, [pendingDiffBaselineId]);
 
   const refreshLogs = useCallback(async () => {
     if (!activeAgentId) return;
@@ -6705,19 +6721,6 @@ export default function BuildPage() {
   }, [activeAgentId, historyQuery, refreshHistorySessions]);
 
   useEffect(() => {
-    if (buildDiffEnforcementMode !== 'auto-apply' || !pendingDiffBaselineId || !activeAgentId) return;
-    void accomplish.resolveBuildWorkspaceBaseline({
-      agentId: activeAgentId,
-      baselineId: pendingDiffBaselineId,
-      decision: 'approve',
-    }).catch(() => {
-      // Best effort: if baseline already gone this can fail harmlessly.
-    });
-    activeRunDiffBaselineIdRef.current = null;
-    setPendingDiffBaselineId(null);
-  }, [accomplish, activeAgentId, buildDiffEnforcementMode, pendingDiffBaselineId]);
-
-  useEffect(() => {
     if (!presetsLoaded) return;
     if (!selectedPreset) {
       setPresetNameInput('');
@@ -6806,7 +6809,6 @@ export default function BuildPage() {
     setLogCursor(0);
     setWorkspaceTree(null);
     activeRunDiffBaselineIdRef.current = null;
-    setPendingDiffBaselineId(null);
     setSelectedDiffFilePath(null);
     setWorkspaceFingerprint(null);
     setGitSummary(null);
@@ -7120,7 +7122,7 @@ export default function BuildPage() {
               now - lastRunningGitSummaryRefreshAtRef.current > BUILD_RUNNING_GIT_SUMMARY_REFRESH_INTERVAL_MS
               && !runningChangeRefreshInFlightRef.current
             ) {
-              const activeRunBaselineId = activeRunDiffBaselineIdRef.current || pendingDiffBaselineId;
+              const activeRunBaselineId = task.buildBaselineId || activeRunDiffBaselineIdRef.current;
               lastRunningGitSummaryRefreshAtRef.current = now;
               runningChangeRefreshInFlightRef.current = true;
               void Promise.allSettled([
@@ -7140,7 +7142,7 @@ export default function BuildPage() {
             runningChangeRefreshInFlightRef.current = false;
             let completedMessages = mergedMessages;
             let completedDiff = diff;
-            const activeRunBaselineId = activeRunDiffBaselineIdRef.current || pendingDiffBaselineId;
+            const activeRunBaselineId = task.buildBaselineId || activeRunDiffBaselineIdRef.current;
             const [finalDiffResult, finalGitSummaryResult] = await Promise.allSettled([
               accomplish.getBuildWorkspaceDiff({
                 agentId: activeAgentId,
@@ -7334,10 +7336,53 @@ export default function BuildPage() {
     return () => clearTimeout(timeout);
   }, [accomplish, activeHistorySessionId, goalPrompt, selectedPresetId, workspaceRelativePath]);
 
+  const ensureBuildHistorySession = useCallback(async (prompt: string) => {
+    if (activeHistorySessionId) return activeHistorySessionId;
+    if (!activeAgentId) throw new Error('Choose a Build agent first.');
+    if (creatingHistorySession.current) return creatingHistorySession.current;
+    const creation = (async () => {
+      const session = await accomplish.createBuildTaskHistorySession({
+        agentId: activeAgentId,
+        titleSourcePrompt: prompt,
+        goalPrompt: prompt,
+        workspaceRelativePath: workspaceRelativePath || '.',
+        selectedPresetId: selectedPresetId || null,
+        usageProjectId: selectedBuildProjectId ?? null,
+      });
+      if (draftTokenLimit !== DEFAULT_BUILD_TOKEN_LIMIT) {
+        await accomplish.setBuildTokenBudget(session.id, draftTokenLimit);
+      }
+      setActiveHistorySessionId(session.id);
+      setDraftTokenLimit(DEFAULT_BUILD_TOKEN_LIMIT);
+      return session.id;
+    })();
+    creatingHistorySession.current = creation;
+    try {
+      return await creation;
+    } finally {
+      creatingHistorySession.current = null;
+    }
+  }, [accomplish, activeAgentId, activeHistorySessionId, draftTokenLimit, selectedBuildProjectId, selectedPresetId, workspaceRelativePath]);
+
+  const checkLatestBuildApproval = useCallback(async () => {
+    if (buildDiffEnforcementMode !== 'approval' || !activeAgentId || !activeHistorySessionId) return true;
+    const [latest] = await accomplish.listBuildWorkspaceBaselines({
+      agentId: activeAgentId, relativePath: workspaceRelativePath || '.', scopeId: activeHistorySessionId,
+    });
+    // A prior Undo already resolved this checkpoint. The remaining files stay in the review list.
+    if (!latest || latest.reviewFiles?.length) return true;
+    const latestDiff = await accomplish.getBuildWorkspaceDiff({
+      agentId: activeAgentId, relativePath: workspaceRelativePath || '.', baselineId: latest.baselineId,
+    });
+    if (!latestDiff.needsApproval && !latestDiff.files?.length) return true;
+    selectCheckpoint(latest.baselineId);
+    setDiff(latestDiff);
+    return false;
+  }, [accomplish, activeAgentId, activeHistorySessionId, buildDiffEnforcementMode, selectCheckpoint, workspaceRelativePath]);
+
   // AI-first automatic repair loop when runtime errors are detected.
   useEffect(() => {
     if (usageStop || !autoRepairEnabled || autoRepairBusy || aiBusy || !snapshot || !activeAgentId) return;
-    if (buildDiffEnforcementMode === 'approval' && pendingDiffBaselineId && (diff?.files || []).length > 0) return;
     if (!snapshot.runtime.suggestedRepairPrompt || !snapshot.runtime.autoRepairRequestedAt) return;
 
     const fingerprint = `${snapshot.runtime.autoRepairRequestedAt}:${snapshot.runtime.lastError || ''}`;
@@ -7348,6 +7393,7 @@ export default function BuildPage() {
 
     void (async () => {
       try {
+        if (!(await checkLatestBuildApproval())) return;
         setAiMessages((current) => {
           const attemptNumber = getNextAutoRepairAttemptNumber(current);
           const attemptTimestamp = new Date().toISOString();
@@ -7364,26 +7410,33 @@ export default function BuildPage() {
           return [...current, attemptMessage];
         });
 
-        if (buildDiffEnforcementMode !== 'auto-apply' && !pendingDiffBaselineId) {
-          const baseline = await accomplish.captureBuildWorkspaceBaseline({
-            agentId: activeAgentId,
-            relativePath: workspaceRelativePath,
-          });
-          activeRunDiffBaselineIdRef.current = baseline.baselineId;
-          setPendingDiffBaselineId(baseline.baselineId);
-          setSelectedDiffFilePath(null);
-        }
-        const task = await accomplish.startTask({
-          prompt: snapshot.runtime.suggestedRepairPrompt || 'Diagnose and fix runtime failure in this workspace.',
+        const repairPrompt = snapshot.runtime.suggestedRepairPrompt || 'Diagnose and fix runtime failure in this workspace.';
+        const sessionId = await ensureBuildHistorySession(repairPrompt);
+        const baselineId = buildDiffEnforcementMode === 'auto-apply' ? undefined : await captureCheckpoint(sessionId);
+        activeRunDiffBaselineIdRef.current = baselineId ?? null;
+        setSelectedDiffFilePath(null);
+        const task = await dispatchBuildTask(accomplish, {
+          prompt: repairPrompt,
+          scopeId: sessionId,
           agentId: activeAgentId,
           workingDirectory: snapshot.workspaceRoot,
           usageProjectId: selectedBuildProjectId ?? null,
-          buildMode: true,
-          buildWorkspaceRelativePath: workspaceRelativePath || '.',
+          baselineId,
+          workspaceRelativePath,
         });
         setAiTaskId(task.id);
+        setJourneyTask(task);
+        setActiveHistoryRunTaskId(task.id);
+        setActiveHistorySessionToken(task.sessionId || null);
+        const runId = `repair-${task.id}`;
+        activeRunSummaryIdRef.current = runId;
         setAiMessages((current) => mergeIncomingWithLocalBuildGoalMessages(current, task.messages || []));
         setAiBusy(true);
+        await accomplish.updateBuildTaskHistorySession({
+          sessionId,
+          activeRun: { id: runId, taskId: task.id, sessionId: task.sessionId, status: task.status,
+            startedAt: task.startedAt || task.createdAt },
+        });
       } catch (err) {
         setError(`Automatic AI repair could not start. Your typed prompt was not rejected. ${err instanceof Error ? err.message : String(err)}`);
       } finally {
@@ -7396,7 +7449,11 @@ export default function BuildPage() {
     aiBusy,
     autoRepairBusy,
     autoRepairEnabled,
+    checkLatestBuildApproval,
+    captureCheckpoint,
+    ensureBuildHistorySession,
     usageStop,
+    selectedCheckpoint,
     buildDiffEnforcementMode,
     diff?.files,
     lastRepairFingerprint,
@@ -8415,23 +8472,28 @@ export default function BuildPage() {
     }
   }, [accomplish, activeAgentId, activeTerminalSession, createBuildTerminalTab, terminalPaneSessionIds]);
 
-  const resolvePendingDiffBaseline = useCallback(async (decision: 'approve' | 'reject') => {
-    if (!activeAgentId || !pendingDiffBaselineId) return;
+  const resolvePendingDiffBaseline = useCallback(async (decision: 'approve' | 'reject', baselineId = pendingDiffBaselineId) => {
+    if (aiBusyRef.current || !activeAgentId || !baselineId || !checkpoints.some(entry => entry.baselineId === baselineId)) return;
     setResolvingDiffDecision(decision);
     setError(null);
     try {
       const result = await accomplish.resolveBuildWorkspaceBaseline({
         agentId: activeAgentId,
-        baselineId: pendingDiffBaselineId,
+        baselineId,
         decision,
       });
       if (!result.ok) {
         throw new Error(result.message || 'Failed to resolve pending diff baseline.');
       }
       activeRunDiffBaselineIdRef.current = null;
-      setPendingDiffBaselineId(null);
-      setSelectedDiffFilePath(null);
-      await Promise.all([refreshTree(), refreshDiff(), refreshGitSummary(), refreshSnapshot(), refreshFingerprint()]);
+      applyResolution(result);
+      setSelectedDiffFilePath(result.reviewFiles?.[0] ?? null);
+      if (result.reviewFiles?.length) {
+        setGitReviewTab('files');
+        setGitReviewDialogOpen(true);
+      }
+      const nextId = result.reviewFiles?.length ? baselineId : checkpoints.find(entry => entry.baselineId !== baselineId)?.baselineId;
+      await Promise.all([refreshTree(), refreshDiff({ baselineId: nextId ?? null }), refreshGitSummary(), refreshSnapshot(), refreshFingerprint()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -8441,6 +8503,8 @@ export default function BuildPage() {
     accomplish,
     activeAgentId,
     pendingDiffBaselineId,
+    checkpoints,
+    applyResolution,
     refreshDiff,
     refreshFingerprint,
     refreshSnapshot,
@@ -8460,7 +8524,7 @@ export default function BuildPage() {
     });
   }, [reviewFilesForGitPanel, selectedDiffFilePath]);
 
-  const openGitPrimaryActionDialog = useCallback(() => {
+  const openGitPrimaryActionDialog = useCallback(async () => {
     if (!gitSummary) return;
     const cta = getBuildGitPrimaryCta(gitSummary);
     setGitActionNotice(null);
@@ -8475,6 +8539,17 @@ export default function BuildPage() {
       return;
     }
     if (gitSummary.nextAction.kind === 'commit') {
+      try {
+        const review = activeAgentId && pendingDiffBaselineId ? {
+          baselineId: pendingDiffBaselineId,
+          files: await accomplish.getBuildTaskCommitSelection({ agentId: activeAgentId, relativePath: workspaceRelativePath, baselineId: pendingDiffBaselineId }),
+        } : undefined;
+        setGitCommitReview(review);
+        setGitCommitPaths(Object.keys(review?.files ?? {}));
+      } catch (error) {
+        setError(error instanceof Error ? error.message : String(error));
+        return;
+      }
       setGitCommitMessage((current) => current.trim() || defaultCommitMessage);
       setGitCommitPushAfter(cta.label === 'Commit & push updates');
       setGitCommitDialogOpen(true);
@@ -8513,7 +8588,7 @@ export default function BuildPage() {
         }
       })();
     }
-  }, [accomplish, activeAgentId, defaultCommitMessage, gitSummary, refreshGitSummary, workspaceRelativePath]);
+  }, [accomplish, activeAgentId, defaultCommitMessage, gitSummary, pendingDiffBaselineId, refreshGitSummary, workspaceRelativePath]);
 
   const handleRunBuildGitInit = useCallback(async () => {
     if (!activeAgentId) return;
@@ -8551,6 +8626,11 @@ export default function BuildPage() {
         agentId: activeAgentId,
         relativePath: workspaceRelativePath,
         message: gitCommitMessage,
+        paths: gitCommitPaths,
+        review: gitCommitReview && {
+          baselineId: gitCommitReview.baselineId,
+          files: Object.fromEntries(Object.entries(gitCommitReview.files).filter(([name]) => gitCommitPaths.includes(name))),
+        },
       });
       if (result.summary) setGitSummary(result.summary);
       setGitActionNotice(result.message);
@@ -8582,6 +8662,8 @@ export default function BuildPage() {
     activeAgentId,
     gitCommitPushAfter,
     gitCommitMessage,
+    gitCommitPaths,
+    gitCommitReview,
     gitPushBranchName,
     refreshDiff,
     refreshFingerprint,
@@ -9197,15 +9279,10 @@ export default function BuildPage() {
     workspaceRelativePath,
   ]);
 
-  const runAiGoal = useCallback(async (promptOverride?: string) => {
+  const runAiGoal = useCallback(async (promptOverride?: string, resumeBudgetPause = false) => {
     const currentPromptValue = promptOverride ?? goalPromptDraftRef.current ?? goalPrompt;
     if (!activeAgentId || !snapshot || !currentPromptValue.trim()) return;
     if (submittingBuildPromptRef.current || aiBusyRef.current) return;
-    if (buildDiffEnforcementMode === 'approval' && pendingDiffBaselineId && (diff?.needsApproval || (diff?.files || []).length > 0)) {
-      setError('Resolve pending changes in Changes & Git first (Approve or Reject) before starting a new AI task.');
-      return;
-    }
-
     setError(null);
     submittingBuildPromptRef.current = true;
     aiBusyRef.current = true;
@@ -9213,6 +9290,7 @@ export default function BuildPage() {
     try {
       // Recheck the parent before changing history or capturing a new baseline.
       // It may have resumed between rendering the idle controls and this click.
+      let pausedTask = resumeBudgetPause ? journeyTask : null;
       if (activeHistoryRunTaskId) {
         const currentTask = await accomplish.getTask(activeHistoryRunTaskId, activeAgentId);
         if (currentTask && isBuildTaskActive(currentTask)) {
@@ -9220,6 +9298,21 @@ export default function BuildPage() {
           if (currentTask.sessionId) setActiveHistorySessionToken(currentTask.sessionId);
           return; // Keep the user's draft ready for the next turn.
         }
+        if (resumeBudgetPause && currentTask) pausedTask = currentTask;
+      }
+      if (resumeBudgetPause && (!pausedTask || pausedTask.id !== activeHistoryRunTaskId
+          || !getBuildUsageStop(pausedTask)?.startsWith('Build paused'))) {
+        throw new Error('This Build task is no longer paused at its token limit.');
+      }
+      const pausedCheckpoint = pausedTask?.buildBaselineId && activeHistorySessionId
+        ? (await accomplish.listBuildWorkspaceBaselines({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', scopeId: activeHistorySessionId }))
+          .find(checkpoint => checkpoint.baselineId === pausedTask?.buildBaselineId && !checkpoint.reviewFiles?.length)
+        : undefined;
+      if (!pausedCheckpoint && !(await checkLatestBuildApproval())) {
+        aiBusyRef.current = false;
+        setAiBusy(false);
+        setError('Review the latest changes in Changes & Git before starting another run.');
+        return;
       }
       activeRunDiffBaselineIdRef.current = null;
       lastRunningGitSummaryRefreshAtRef.current = 0;
@@ -9242,52 +9335,9 @@ export default function BuildPage() {
         scrollAssistantMessagesToBottom('auto');
       });
 
-      if (buildDiffEnforcementMode !== 'auto-apply') {
-        if (pendingDiffBaselineId) {
-          try {
-            await accomplish.resolveBuildWorkspaceBaseline({
-              agentId: activeAgentId,
-              baselineId: pendingDiffBaselineId,
-              decision: 'approve',
-            });
-          } catch {
-            // Best effort cleanup of old baseline before creating a new one.
-          }
-        }
-        const baseline = await accomplish.captureBuildWorkspaceBaseline({
-          agentId: activeAgentId,
-          relativePath: workspaceRelativePath,
-        });
-        activeRunDiffBaselineIdRef.current = baseline.baselineId;
-        setPendingDiffBaselineId(baseline.baselineId);
-        setSelectedDiffFilePath(null);
-      } else if (pendingDiffBaselineId) {
-        try {
-          await accomplish.resolveBuildWorkspaceBaseline({
-            agentId: activeAgentId,
-            baselineId: pendingDiffBaselineId,
-            decision: 'approve',
-          });
-        } catch {
-          // Ignore baseline cleanup failure in auto-apply mode.
-        }
-        activeRunDiffBaselineIdRef.current = null;
-        setPendingDiffBaselineId(null);
-      }
-
-      let sessionId = activeHistorySessionId;
-      if (!sessionId) {
-        const created = await accomplish.createBuildTaskHistorySession({
-          agentId: activeAgentId,
-          titleSourcePrompt: userGoalPrompt,
-          goalPrompt: userGoalPrompt,
-          workspaceRelativePath: workspaceRelativePath || '.',
-          selectedPresetId: selectedPresetId || null,
-          usageProjectId: selectedBuildProjectId ?? null,
-        });
-        sessionId = created.id;
-        setActiveHistorySessionId(created.id);
-      }
+      const sessionId = await ensureBuildHistorySession(userGoalPrompt);
+      const baselineId = pausedCheckpoint?.baselineId ?? (buildDiffEnforcementMode === 'auto-apply' ? undefined : await captureCheckpoint(sessionId));
+      activeRunDiffBaselineIdRef.current = baselineId ?? null;
 
       const testsInstruction = buildAiTestsInstruction(askAiToRunTests);
       const compiledPrompt = [
@@ -9301,32 +9351,19 @@ export default function BuildPage() {
         testsInstruction,
       ].filter((line): line is string => typeof line === 'string').join('\n');
 
-      let task: Task;
-      if (activeHistorySessionToken && activeHistoryRunTaskId) {
-        task = await accomplish.resumeSession(
-          activeHistorySessionToken,
-          compiledPrompt,
-          activeHistoryRunTaskId,
-          promptAttachedFiles.length > 0 ? promptAttachedFiles : undefined,
-          undefined,
-          selectedBuildProjectId ?? null,
-          {
-            workingDirectory: snapshot.workspaceRoot,
-            buildMode: true,
-            buildWorkspaceRelativePath: workspaceRelativePath || '.',
-          },
-        );
-      } else {
-        task = await accomplish.startTask({
-          prompt: compiledPrompt,
-          agentId: activeAgentId,
-          workingDirectory: snapshot.workspaceRoot,
-          attachedFiles: promptAttachedFiles.length > 0 ? promptAttachedFiles : undefined,
-          usageProjectId: selectedBuildProjectId ?? null,
-          buildMode: true,
-          buildWorkspaceRelativePath: workspaceRelativePath || '.',
-        });
-      }
+      const task = await dispatchBuildTask(accomplish, {
+        prompt: compiledPrompt,
+        budgetPausedTask: pausedTask ?? undefined,
+        scopeId: sessionId,
+        agentId: activeAgentId,
+        workingDirectory: snapshot.workspaceRoot,
+        workspaceRelativePath,
+        baselineId,
+        attachedFiles: promptAttachedFiles.length ? promptAttachedFiles : undefined,
+        usageProjectId: selectedBuildProjectId ?? null,
+        resume: activeHistorySessionToken && activeHistoryRunTaskId
+          ? { sessionId: activeHistorySessionToken, taskId: activeHistoryRunTaskId } : undefined,
+      });
 
       setJourneyTask(task);
       setAiTaskId(task.id);
@@ -9339,7 +9376,7 @@ export default function BuildPage() {
       if (sessionId) {
         await accomplish.updateBuildTaskHistorySession({
           sessionId,
-          goalPrompt: userGoalPrompt,
+          ...(resumeBudgetPause ? {} : { goalPrompt: userGoalPrompt }),
           workspaceRelativePath: workspaceRelativePath || '.',
           selectedPresetId: selectedPresetId || null,
           usageProjectId: selectedBuildProjectId ?? null,
@@ -9380,6 +9417,11 @@ export default function BuildPage() {
     activeHistorySessionId,
     activeHistorySessionToken,
     askAiToRunTests,
+    journeyTask,
+    captureCheckpoint,
+    ensureBuildHistorySession,
+    checkLatestBuildApproval,
+    selectedCheckpoint,
     diff,
     goalPrompt,
     logs,
@@ -9451,12 +9493,13 @@ export default function BuildPage() {
       { id: 'git', label: 'Git' },
       { id: 'sources', label: 'Sources' },
     ];
-    const canApproveOrReject = Boolean(
-      buildDiffEnforcementMode === 'approval'
-      && pendingDiffBaselineId
-      && diff?.mode === 'synthetic'
-      && changedDiffFiles.length > 0
-    );
+    const canApproveOrReject = !aiBusy && Boolean(selectedCheckpoint);
+    const checkpointSelector = <BuildCheckpointSelector items={checkpoints} selected={pendingDiffBaselineId}
+      disabled={aiBusy || resolvingDiffDecision !== null} onSelect={selectCheckpoint}
+      onReview={path => { setSelectedDiffFilePath(path); setGitReviewTab('files'); if (!inDialog) setGitReviewDialogOpen(true); }} />;
+    const reviewingMixedFile = Boolean(selectedReviewFilePath && selectedCheckpoint?.reviewFiles?.includes(selectedReviewFilePath));
+    const agentFile = reviewingMixedFile && selectedDiffFileContent?.baselineId === pendingDiffBaselineId
+      && selectedDiffFileContent?.relativePath === selectedReviewFilePath ? selectedDiffFileContent : undefined;
     const gitPrimaryCta = getBuildGitPrimaryCta(gitSummary);
 
     const overview = (
@@ -9937,7 +9980,7 @@ export default function BuildPage() {
                   title="Approve pending AI changes and keep them."
                 >
                   {resolvingDiffDecision === 'approve' ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
-                  Approve
+                {selectedCheckpoint?.reviewFiles?.length ? 'Keep reviewed files' : 'Approve'}
                 </Button>
                 <Button
                   size="sm"
@@ -9945,7 +9988,7 @@ export default function BuildPage() {
                   className="h-7 flex-1 px-2 text-[11px]"
                   disabled={resolvingDiffDecision !== null}
                   onClick={() => void resolvePendingDiffBaseline('reject')}
-                  title="Reject pending AI changes and restore baseline files."
+                  title="Undo changes attributed to this task and keep independently edited files for review."
                 >
                   {resolvingDiffDecision === 'reject' ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : null}
                   Reject
@@ -10010,8 +10053,24 @@ export default function BuildPage() {
             <div className="px-2 py-1 text-[11px] text-muted-foreground">No changed files detected.</div>
           )}
         </div>
+        <div className="min-h-0 min-w-0 space-y-2 overflow-auto">
+        {reviewingMixedFile && <p className="text-xs">Undo kept this file for review.</p>}
+        {agentFile?.lastToolWrite ? (
+          <BuildSideBySideDiffViewer filePath={selectedReviewFilePath}
+            beforeLabel={agentFile.lastToolWrite.verified ? 'Before agent edit' : 'Observed before tool'}
+            afterLabel={agentFile.lastToolWrite.verified ? 'After agent edit' : 'Observed after tool'}
+            beforeContent={agentFile.lastToolWrite.before ?? undefined} afterContent={agentFile.lastToolWrite.after ?? undefined}
+            beforeUnavailableReason="No file was recorded before this tool call."
+            afterUnavailableReason="No file was recorded after this tool call." />
+        ) : agentFile?.agentContentKnown ? (
+          <BuildSideBySideDiffViewer filePath={selectedReviewFilePath} beforeLabel="Before the task" afterLabel="Agent version"
+            beforeContent={agentFile.beforeContent} afterContent={agentFile.agentContent}
+            afterUnavailableReason={agentFile.agentContent === undefined ? 'The task deleted this file.' : undefined} />
+        ) : agentFile && <p className="text-xs text-muted-foreground">The agent’s exact edit could not be identified. Compare the checkpoint with the current file below.</p>}
         <BuildSideBySideDiffViewer
           filePath={selectedReviewFilePath}
+          beforeLabel="Before the task"
+          afterLabel="Current file"
           beforeContent={selectedDiffFileContent?.relativePath === selectedReviewFilePath
             ? selectedDiffFileContent.beforeContent
             : selectedDiffFile?.relativePath === selectedReviewFilePath
@@ -10035,6 +10094,7 @@ export default function BuildPage() {
           loading={selectedDiffFileContentBusy}
           error={selectedDiffFileContentError}
         />
+        </div>
       </div>
     );
 
@@ -10215,7 +10275,7 @@ export default function BuildPage() {
     );
 
     if (compact) {
-      return overview;
+      return <div className="space-y-2">{checkpointError && <p role="alert">{checkpointError}</p>}{checkpointSelector}{overview}</div>;
     }
 
     const tabContent = gitReviewTab === 'overview'
@@ -10230,6 +10290,8 @@ export default function BuildPage() {
 
     return (
       <div className={cn('flex min-h-0 flex-col gap-2', inDialog && 'h-full')}>
+        {checkpointError && <p role="alert">{checkpointError}</p>}
+        {checkpointSelector}
         <div className="flex shrink-0 flex-wrap items-center gap-1 rounded-md border border-border/60 bg-muted/10 p-1">
           {tabs.map((tab) => (
             <button
@@ -10254,6 +10316,11 @@ export default function BuildPage() {
     activeAgentId,
     buildDiffEnforcementMode,
     buildReviewRuntimeDetail,
+    aiBusy,
+    checkpoints,
+    checkpointError,
+    selectedCheckpoint,
+    selectCheckpoint,
     buildReviewRuntimeLabel,
     buildReviewRuntimeStatus,
     changedDiffFiles,
@@ -10304,8 +10371,8 @@ export default function BuildPage() {
   ]);
 
   useEffect(() => {
-    runAiGoalActionRef.current = (value: string) => {
-      void runAiGoal(value);
+    runAiGoalActionRef.current = (value: string, resumeBudgetPause?: boolean) => {
+      void runAiGoal(value, resumeBudgetPause);
     };
   }, [runAiGoal]);
 
@@ -10319,13 +10386,25 @@ export default function BuildPage() {
     };
   }, [interruptBuildTask]);
 
-  const handleRunPrompt = useCallback((value: string) => {
-    runAiGoalActionRef.current(value);
+  const handleRunPrompt = useCallback((value: string, resumeBudgetPause?: boolean) => {
+    runAiGoalActionRef.current(value, resumeBudgetPause);
   }, []);
 
   const handleStopPrompt = useCallback(() => {
     interruptBuildTaskActionRef.current();
   }, []);
+
+  const steerRunningTask = useCallback(async (text: string) => {
+    if (!activeAgentId || !aiTaskIdRef.current) return false;
+    try {
+      await accomplish.steerBuildTask({ taskId: aiTaskIdRef.current, agentId: activeAgentId, text });
+      setError(null);
+      return true;
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  }, [accomplish, activeAgentId]);
 
   const pluginSlashCommands = usePluginSlashCommands();
 
@@ -10509,6 +10588,7 @@ export default function BuildPage() {
   }, [accomplish, activeHistorySessionId, refreshHistorySessions]);
 
   const handleStartNewHistorySession = useCallback(() => {
+    setDraftTokenLimit(DEFAULT_BUILD_TOKEN_LIMIT);
     setActiveHistorySessionId(null);
     setActiveHistoryRunTaskId(null);
     activeRunSummaryIdRef.current = null;
@@ -13382,15 +13462,15 @@ export default function BuildPage() {
       }}>
         <DialogContent className="w-[92vw] max-w-xl">
           <DialogHeader>
-            <DialogTitle>Commit workspace changes?</DialogTitle>
+            <DialogTitle>Commit selected files</DialogTitle>
             <DialogDescription>
-              This stages and commits the changed files in the selected Build workspace only. It does not push to a remote.
+              Each selected file is committed as it appears in your workspace, including any earlier edits to that file.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="rounded-md border border-border/60 bg-muted/20 p-3 text-sm">
               <div className="font-medium text-foreground">
-                {effectiveChangedFileCount} changed file{effectiveChangedFileCount === 1 ? '' : 's'}
+                {gitCommitPaths.length} of {gitSummary?.files.length ?? 0} files selected
               </div>
               <div className="mt-1 text-xs text-muted-foreground">
                 <span className="text-emerald-500">+{effectiveAddedLines}</span>
@@ -13399,6 +13479,24 @@ export default function BuildPage() {
                 {gitSummary?.untrackedCount ? ` · ${gitSummary.untrackedCount} untracked` : ''}
               </div>
             </div>
+            <fieldset disabled={gitActionBusy === 'commit'} className="space-y-1">
+              <legend className="sr-only">Files to commit</legend>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox"
+                checked={!!gitSummary?.files.length && gitSummary.files.every(file => gitCommitPaths.includes(file.relativePath))}
+                onChange={event => setGitCommitPaths(event.target.checked ? gitSummary?.files.map(file => file.relativePath) ?? [] : [])}
+              />Select all changed files</label>
+              <div className="max-h-[28vh] overflow-y-auto rounded-md border border-border/60 p-2">
+                {gitSummary?.files.map(file => (
+                  <label key={file.relativePath} className="flex items-start gap-2 py-1 text-xs">
+                    <input type="checkbox" checked={gitCommitPaths.includes(file.relativePath)}
+                      onChange={() => setGitCommitPaths(current => current.includes(file.relativePath)
+                        ? current.filter(path => path !== file.relativePath) : [...current, file.relativePath])} />
+                    <span className="min-w-0 flex-1 break-all">{file.originalPath ? `${file.originalPath} → ` : ''}{file.relativePath}</span>
+                    <span className="text-muted-foreground">{Object.hasOwn(gitCommitReview?.files ?? {}, file.relativePath) ? 'Task edit' : file.status}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
             {gitSummary?.isRepository && !gitSummary.remoteName ? (
               <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
                 This will create a local commit only. No GitHub repository or other remote is configured, so nothing will be uploaded.
@@ -13441,7 +13539,7 @@ export default function BuildPage() {
             <Button variant="outline" disabled={gitActionBusy === 'commit'} onClick={() => setGitCommitDialogOpen(false)}>
               Cancel
             </Button>
-            <Button disabled={gitActionBusy === 'commit' || !gitCommitMessage.trim()} onClick={() => void handleRunBuildGitCommit()}>
+            <Button disabled={gitActionBusy === 'commit' || !gitCommitMessage.trim() || !gitCommitPaths.length} onClick={() => void handleRunBuildGitCommit()}>
               {gitActionBusy === 'commit' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-1.5 h-4 w-4" />}
               {gitCommitPushAfter ? 'Commit and push' : 'Commit'}
             </Button>
@@ -15809,6 +15907,8 @@ export default function BuildPage() {
                         itemContent={(index, message) => {
                           const disclosure = activityDisclosures.get(message.id);
                           const changedFilesPayload = parseBuildChangedFilesSummaryMessage(message);
+                          const summaryCheckpoint = changedFilesPayload?.baselineId
+                            ?? (changedFilesPayload?.runId === activeRunSummaryIdRef.current ? pendingDiffBaselineId : null);
                           const relayedSubagentMeta = getRelayedSubagentCompletionMeta(message);
                           const relayedSubagentAgent = relayedSubagentMeta
                             ? agentById.get(relayedSubagentMeta.childAgentId)
@@ -15819,14 +15919,13 @@ export default function BuildPage() {
                               {!hiddenMessages.has(message.id) && (changedFilesPayload ? (
                                 <BuildChangedFilesSummaryCard
                                   summary={changedFilesPayload.summary}
-                                  canUndo={Boolean(
-                                    pendingDiffBaselineId
-                                    && diff?.mode === 'synthetic'
-                                    && changedFilesPayload.runId === activeRunSummaryIdRef.current
-                                  )}
+                                  canUndo={!aiBusy && checkpoints.some(item => item.baselineId === summaryCheckpoint)}
                                   undoBusy={resolvingDiffDecision === 'reject'}
-                                  onUndo={() => void resolvePendingDiffBaseline('reject')}
-                                  onReview={handleOpenChangedFilesReview}
+                                  onUndo={() => void resolvePendingDiffBaseline('reject', summaryCheckpoint)}
+                                  onReview={path => {
+                                    if (summaryCheckpoint && !aiBusy) selectCheckpoint(summaryCheckpoint);
+                                    handleOpenChangedFilesReview(path);
+                                  }}
                                 />
                               ) : (
                                 <BuildAssistantMessageItem
@@ -15887,6 +15986,10 @@ export default function BuildPage() {
                 interruptingAiTask={interruptingAiTask}
                 autoRepairBusy={autoRepairBusy}
                 contextStats={contextStats}
+                budgetScopeId={activeHistorySessionId}
+                budgetPaused={usageStop?.startsWith('Build paused') === true}
+                draftTokenLimit={draftTokenLimit}
+                onDraftTokenLimitChange={setDraftTokenLimit}
                 agentId={activeAgentId}
                 workspace={snapshot?.workspaceRoot || agentWorkspaceRoot}
                 usageProjectId={selectedBuildProjectId}
@@ -15898,6 +16001,7 @@ export default function BuildPage() {
                 onUsageProjectChange={handleBuildUsageProjectChange}
                 onAskAiToRunTestsChange={setAskAiToRunTests}
                 onRun={handleRunPrompt}
+                onSteer={aiTaskId ? steerRunningTask : undefined}
                 onStop={handleStopPrompt}
                 onAttachFiles={() => {
                   void handleSelectPromptFiles();

@@ -242,21 +242,51 @@ describe('OpenCode Config Generator Integration', () => {
       expect(prompt.trimEnd().endsWith('Current workspace instructions')).toBe(true);
       expect(config.tool_output.max_bytes).toBe(8192);
       expect(fs.readFileSync(new URL(config.plugin[0]), 'utf8')).toContain('session.status');
-      expect(JSON.parse(fs.readFileSync(chat, 'utf8')).tool_output).toBeUndefined();
+      const regular = JSON.parse(fs.readFileSync(chat, 'utf8'));
+      expect(regular.tool_output).toBeUndefined();
+      expect(regular.plugin.some((file: string) => file.endsWith('/build-budget-transport.ts'))).toBe(false);
+      expect(config.plugin.some((file: string) => file.endsWith('/build-budget-transport.ts'))).toBe(true);
     });
 
-    it('avoids repeating the discovery manual already prepared for a Build request', async () => {
+    it.each([false, true])('includes the current discovery manual once and preserves the prepared context (build=%s)', async (buildMode) => {
       const { generateOpenCodeConfig, ACCOMPLISH_AGENT_NAME } = await import('@main/opencode/config-generator');
-      const options = { buildMode: true, deferredToolDiscoveryOverride: true, taskId: 'test-build-discovery' };
+      const options = { buildMode, deferredToolDiscoveryOverride: true, taskId: 'test-discovery' };
       const getPrompt = async (systemPromptAppend?: string): Promise<string> => {
         const file = await generateOpenCodeConfig({ ...options, systemPromptAppend });
         return JSON.parse(fs.readFileSync(file, 'utf8')).agent[ACCOMPLISH_AGENT_NAME].prompt;
       };
       const manual = (await getPrompt()).match(/<deferred_tool_discovery>[\s\S]*?<\/deferred_tool_discovery>/)?.[0];
       expect(manual).toBeTruthy();
-      const result = await getPrompt(`${manual}\n\nCustom workflow`);
+      const context = 'Recent conversation:\nuser: Use the green theme.\nassistant: I saved your choice.';
+      const result = await getPrompt(`${manual}\n\n${context}`);
       expect(result.match(/<deferred_tool_discovery>/g)).toHaveLength(1);
-      expect(result.trimEnd().endsWith('Custom workflow')).toBe(true);
+      expect(result.trimEnd().endsWith(`${manual}\n\n${context}`)).toBe(true);
+
+      const partial = '<deferred_tool_discovery>Custom workflow</deferred_tool_discovery>';
+      const withPartial = await getPrompt(partial);
+      expect(withPartial).toContain(manual);
+      expect(withPartial.trimEnd().endsWith(partial)).toBe(true);
+    });
+
+    it('keeps private model data, transcript, config and memory tools separate from regular Chat', async () => {
+      const { generateOpenCodeConfig } = await import('@main/opencode/config-generator');
+      const { privateSessionDirectory, privateSessionLog, privateSessionEnvironment, closePrivateSessions } =
+        await import('@main/runtime/private-session');
+      const normalPath = await generateOpenCodeConfig({ systemPromptAppend: 'regular-marker' });
+      const folder = privateSessionDirectory('private-id');
+      const privatePath = await generateOpenCodeConfig({ taskId: 'private-id', privateDirectory: folder, systemPromptAppend: 'private-marker' });
+      expect(privateSessionDirectory('private-id')).toBe(folder);
+      expect(privateSessionDirectory('second-private-id')).not.toBe(folder);
+      const config = JSON.parse(fs.readFileSync(privatePath, 'utf8'));
+      expect(config.mcp['memory-tools']).toBeUndefined();
+      expect(JSON.stringify(config)).not.toContain('regular-marker');
+      expect(process.env.OPENCODE_CONFIG).toBe(normalPath);
+      expect(fs.readFileSync(normalPath, 'utf8')).not.toContain('private-marker');
+      expect(path.dirname(privateSessionEnvironment('private-id').OPENCODE_DB!)).toBe(folder);
+      fs.writeFileSync(privateSessionLog('private-id'), 'private-follow-up');
+      closePrivateSessions();
+      expect(fs.existsSync(folder)).toBe(false);
+      expect(fs.existsSync(normalPath)).toBe(true);
     });
 
     it('should return the config file path', async () => {

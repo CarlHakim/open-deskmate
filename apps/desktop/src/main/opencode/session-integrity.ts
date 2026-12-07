@@ -7,6 +7,16 @@ export interface OpenCodeSessionIntegrityResult {
   issues: string[];
 }
 
+// Remember only filesystem metadata for JSON objects we've validated in this process.
+const MAX_VALIDATED_FILES = 16384;
+// Some filesystems give multiple quick writes the same change timestamp.
+const TIMESTAMP_SETTLE_NS = 2_000_000_000n;
+const validatedFiles = new Map<string, string>();
+
+function fileSignature(stat: fs.BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
 function getOpenCodeStorageRoot(): string {
   return path.join(app.getPath('home'), '.local', 'share', 'opencode', 'storage');
 }
@@ -25,8 +35,11 @@ function listJsonFiles(dirPath: string): string[] {
 function validateJsonFile(filePath: string, label: string, issues: string[]): void {
   if (issues.length >= 12) return;
   try {
-    const stat = fs.statSync(filePath);
-    if (stat.size <= 0) {
+    const stat = fs.statSync(filePath, { bigint: true });
+    const signature = fileSignature(stat);
+    if (validatedFiles.get(filePath) === signature) return;
+    validatedFiles.delete(filePath);
+    if (stat.size === 0n) {
       issues.push(`${label} is empty`);
       return;
     }
@@ -40,6 +53,18 @@ function validateJsonFile(filePath: string, label: string, issues: string[]): vo
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       issues.push(`${label} is not a JSON object`);
+      return;
+    }
+
+    // Cache only stable reads with usable file identity and change timestamps.
+    const settled = stat.ino !== 0n && stat.ctimeNs > 0n
+      && BigInt(Date.now()) * 1_000_000n - stat.ctimeNs > TIMESTAMP_SETTLE_NS;
+    if (settled && signature === fileSignature(fs.statSync(filePath, { bigint: true }))) {
+      if (validatedFiles.size >= MAX_VALIDATED_FILES) {
+        const oldest = validatedFiles.keys().next();
+        if (!oldest.done) validatedFiles.delete(oldest.value);
+      }
+      validatedFiles.set(filePath, signature);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'invalid JSON';

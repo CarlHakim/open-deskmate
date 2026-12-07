@@ -113,6 +113,7 @@ export function createTaskExecutionCallbacks(params: {
       const { inputTokens: finalInputTokens, outputTokens: finalOutputTokens } = finalizeTaskTurnTracking({
         taskId: params.taskId,
         activeTurnByTaskId: params.activeTurnByTaskId,
+        buildNoRequestsDispatched: result.buildNoRequestsDispatched,
       });
 
       const wasSuccess = result.status === 'success';

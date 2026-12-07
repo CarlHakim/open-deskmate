@@ -27,6 +27,8 @@ function shouldSkipTask(task: ReturnType<typeof getTask> | undefined): boolean {
   if (!task) return true;
   if (task.status !== 'completed') return true;
   if (task.privacyMode === 'incognito') return true;
+  // These optional background requests use a separate model client outside Build's allowance.
+  if (task.buildMode || task.buildBudgetScopeId) return true;
   if (task.hiddenFromHistory) return true;
   return false;
 }

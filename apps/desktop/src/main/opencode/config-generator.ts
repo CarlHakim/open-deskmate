@@ -3,6 +3,8 @@ import path from 'path';
 import fs from 'fs';
 import { pathToFileURL } from 'node:url';
 import requestGuards from './request-guards.ts?raw';
+import checkpointPlugin from './checkpoint-plugin.ts?raw';
+import buildBudgetTransport from './build-budget-transport.ts?raw';
 import { PERMISSION_API_PORT } from '../permission-api';
 import { NODE_TOOLS_API_PORT } from '../node-tools-api';
 import { BUILD_RUNTIME_TOOLS_API_PORT } from '../build-runtime-tools-api';
@@ -1217,6 +1219,7 @@ function normalizeOpenAICompatibleBaseUrl(providerId: string, baseUrl: string): 
  * from ~/.config/opencode/opencode.json
  */
 export async function generateOpenCodeConfig(options?: {
+  privateDirectory?: string;
   agentId?: string;
   taskId?: string;
   systemPromptAppend?: string;
@@ -1282,7 +1285,7 @@ export async function generateOpenCodeConfig(options?: {
   const systemPromptAppend = [
     buildRuntimeToolsPromptEnabled ? BUILD_RUNTIME_TOOLS_PROMPT : undefined,
     formalToolsetSummary,
-    options?.buildMode && deferredToolDiscoverySummary && options.systemPromptAppend?.includes(deferredToolDiscoverySummary)
+    deferredToolDiscoverySummary && options?.systemPromptAppend?.includes(deferredToolDiscoverySummary)
       ? undefined : deferredToolDiscoverySummary,
     options?.systemPromptAppend,
   ].filter((part): part is string => Boolean(part && part.trim())).join('\n\n');
@@ -1296,7 +1299,7 @@ export async function generateOpenCodeConfig(options?: {
   );
   const workspaceRoot = agentContext.workspaceRoot || '';
   const agentId = normalizeAgentIdForStore(options?.agentId ?? 'main');
-  const configDir = path.join(app.getPath('userData'), 'opencode', 'agents', agentId);
+  const configDir = options?.privateDirectory ?? path.join(app.getPath('userData'), 'opencode', 'agents', agentId);
   const configPath = path.join(configDir, options?.buildMode ? 'opencode-build.json' : 'opencode.json');
 
   // Ensure directory exists
@@ -1636,6 +1639,7 @@ export async function generateOpenCodeConfig(options?: {
     }
   }
 
+  if (options?.privateDirectory) delete mergedMcp['memory-tools'];
   const openCodePermission = buildOpenCodePermissionRules(globalPermissionSettings);
   const agentPermissionOverride = buildOpenCodeAgentPermissionOverride(
     globalPermissionSettings,
@@ -1654,8 +1658,15 @@ export async function generateOpenCodeConfig(options?: {
 
   const pluginPath = path.join(configDir, 'request-guards.ts');
   fs.writeFileSync(pluginPath, requestGuards);
+  const checkpointPluginPath = path.join(configDir, 'build-checkpoint.ts');
+  if (options?.buildMode) fs.writeFileSync(checkpointPluginPath, checkpointPlugin);
+  const budgetPluginPath = path.join(configDir, 'build-budget-transport.ts');
+  if (options?.buildMode) fs.writeFileSync(budgetPluginPath, buildBudgetTransport);
   const config: OpenCodeConfig = {
-    plugin: [pathToFileURL(pluginPath).href],
+    plugin: [
+      pathToFileURL(pluginPath).href,
+      ...(options?.buildMode ? [pathToFileURL(budgetPluginPath).href, pathToFileURL(checkpointPluginPath).href] : []),
+    ],
     ...(options?.buildMode ? { tool_output: { max_lines: 160, max_bytes: 8192 } } : {}),
     $schema: 'https://opencode.ai/config.json',
     default_agent: ACCOMPLISH_AGENT_NAME,
@@ -1682,7 +1693,7 @@ export async function generateOpenCodeConfig(options?: {
   fs.writeFileSync(configPath, configJson);
 
   // Set environment variable for OpenCode to find the config
-  process.env.OPENCODE_CONFIG = configPath;
+  if (!options?.privateDirectory) process.env.OPENCODE_CONFIG = configPath;
 
   console.log('[OpenCode Config] Generated config at:', configPath);
   // Avoid logging the full config by default (it is very large and slows task startup).
@@ -1704,7 +1715,7 @@ export async function generateOpenCodeConfig(options?: {
       promptChars: systemPrompt.length,
     });
   }
-  if (process.env.OPENDESKMATE_LOG_OPENCODE_CONFIG === '1') {
+  if (!options?.privateDirectory && process.env.OPENDESKMATE_LOG_OPENCODE_CONFIG === '1') {
     console.log('[OpenCode Config] Full config:', configJson);
   }
   console.log('[OpenCode Config] OPENCODE_CONFIG env set to:', process.env.OPENCODE_CONFIG);

@@ -1,0 +1,229 @@
+const { chromium } = require('@playwright/test');
+const { spawn, execFileSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const assert = require('node:assert/strict');
+const { readFile, writeFile, mkdir, readdir } = require('node:fs/promises');
+const { dirname, join, isAbsolute } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+
+const promptPrefix = 'Windows upgrade verification chat ';
+const dirtyFile = 'release-check.txt';
+
+function git(workspace, ...args) {
+  return execFileSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd: workspace, encoding: 'utf8' }).trimEnd();
+}
+
+async function checkProfile(page, profile, action) {
+  const sandbox = dirname(profile);
+  const manifest = join(sandbox, 'upgrade-fixture.json');
+  if (action === 'portable') {
+    const state = await page.evaluate(async () => ({
+      debug: await window.accomplish.getDebugMode(),
+      tasks: await window.accomplish.listTasks(),
+      workspace: (await window.accomplish.getAppSettings()).workspaceRoot,
+    }));
+    assert.equal(state.debug, false, 'The portable profile should start with the default debug preference');
+    assert.ok(!state.tasks.some(task => task.prompt?.startsWith(promptPrefix)), 'The portable profile loaded the installed chat');
+    assert.notEqual(state.workspace, join(sandbox, 'dirty-workspace'), 'The portable profile inherited the installed workspace');
+    return;
+  }
+  if (action === 'seed') {
+    const workspace = join(sandbox, 'dirty-workspace');
+    await mkdir(workspace);
+    const file = join(workspace, dirtyFile);
+    await writeFile(file, 'original content\n');
+    git(workspace, 'init', '--quiet');
+    git(workspace, 'add', dirtyFile);
+    git(workspace, '-c', 'user.name=OpenDeskmate upgrade test', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Initial workspace');
+    const changed = `Unsaved to Git: ${randomUUID()}\n`;
+    await writeFile(file, changed);
+    const prompt = promptPrefix + randomUUID();
+    const id = await page.evaluate(async ({ prompt, workspace }) => {
+      await window.accomplish.setDebugMode(true);
+      await window.accomplish.setWorkspaceRoot(workspace);
+      const task = await window.accomplish.startTask({ prompt });
+      return task.id;
+    }, { prompt, workspace });
+    const chat = await waitForCompletedTask(() => page.evaluate(id => window.accomplish.getTask(id), id));
+    const messages = conversationMessages(chat);
+    assert.ok(messages.some(message => message.type === 'user' && message.content === prompt),
+      'The previous build must persist the chat in its task history');
+    console.log(`Previous build persisted ${messages.filter(message => message.type === 'assistant').length} assistant replies.`);
+    await writeFile(manifest, JSON.stringify({
+      id, prompt, messages, workspace, changed, head: git(workspace, 'rev-parse', 'HEAD'),
+    }), { flag: 'wx' });
+    return;
+  }
+  const fixture = JSON.parse(await readFile(manifest, 'utf8'));
+  const state = await page.evaluate(async id => ({
+    debug: await window.accomplish.getDebugMode(),
+    workspace: (await window.accomplish.getAppSettings()).workspaceRoot,
+    task: await window.accomplish.getTask(id),
+  }), fixture.id);
+  assert.equal(state.debug, true, 'The upgrade must retain the saved debug preference');
+  assert.equal(state.workspace, fixture.workspace, 'The upgrade must retain the selected workspace');
+  assert.equal(state.task?.id, fixture.id);
+  assert.deepEqual(conversationMessages(state.task), fixture.messages,
+    'The upgrade must retain the saved prompts and assistant replies in order');
+  assert.equal(await readFile(join(fixture.workspace, dirtyFile), 'utf8'), fixture.changed);
+  assert.equal(git(fixture.workspace, 'rev-parse', 'HEAD'), fixture.head);
+  assert.equal(git(fixture.workspace, 'status', '--porcelain', '--', dirtyFile), ` M ${dirtyFile}`);
+}
+
+async function unusedLoopbackPort() {
+  const net = require('node:net');
+  const server = net.createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const port = server.address().port;
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function waitForCompletedTask(readTask, timeoutMs = 30000, pollMs = 150) {
+  const deadline = Date.now() + timeoutMs;
+  const timeoutMessage = 'Timed out waiting for the seeded chat to complete';
+  let remaining = timeoutMs;
+  while (remaining > 0) {
+    const task = await withTimeout(readTask(), remaining, timeoutMessage);
+    if (task?.status === 'completed') return task;
+    if (['failed', 'cancelled', 'interrupted'].includes(task?.status)) {
+      throw new Error(`The seeded chat ended with status ${task.status}`);
+    }
+    await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+    remaining = deadline - Date.now();
+  }
+  throw new Error(timeoutMessage);
+}
+
+function conversationMessages(task) {
+  return task.messages.filter(message => message.type === 'user' || message.type === 'assistant')
+    .map(({ type, content }) => ({ type, content }));
+}
+
+function usesInstalledProfile(scope, action, platform, environment) {
+  if (scope === undefined) return false;
+  if (platform !== 'win32' || !['seed', 'preserve'].includes(action)) {
+    throw new Error('Only the installed Windows upgrade tests may use the default profile');
+  }
+  if (scope === '--disposable-vm-default-profile') return true;
+  if (scope === '--installed-default-profile' && environment.GITHUB_ACTIONS === 'true'
+      && environment.RUNNER_ENVIRONMENT === 'github-hosted' && environment.RUNNER_OS === 'Windows') return true;
+  throw new Error('The requested default profile requires a disposable Windows VM or GitHub-hosted Windows runner');
+}
+
+function withTimeout(operation, timeoutMs, message) {
+  let timer;
+  const timedOut = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  return Promise.race([operation, timedOut]).finally(() => clearTimeout(timer));
+}
+
+async function requestBrowserClose(browser) {
+  const session = await browser.newBrowserCDPSession();
+  try {
+    await session.send('Browser.close');
+  } catch (error) {
+    // Chromium can close its transport before acknowledging Browser.close.
+    if (!/Target page, context or browser has been closed|Target closed|Browser has been closed|Connection closed/i.test(error?.message ?? '')) {
+      throw error;
+    }
+  }
+}
+
+async function closeAndWait(browser, exit, timeoutMs) {
+  const cleanExit = exit.then(({ code, signal }) => {
+    if (code !== 0 || signal) throw new Error(`App exited with code ${code}, signal ${signal}`);
+  });
+  await withTimeout(Promise.all([requestBrowserClose(browser), cleanExit]), timeoutMs, 'App failed to exit in time');
+}
+
+async function runWithCleanup(run, cleanup) {
+  try {
+    await run();
+  } catch (primaryError) {
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      console.warn('Additional smoke test cleanup failure:', cleanupError);
+    }
+    throw primaryError;
+  }
+  await cleanup();
+}
+
+async function smoke(executable, profile, expectedVersion, action, scope) {
+  if (!isAbsolute(profile) || !['seed', 'preserve', 'portable'].includes(action)) throw new Error('Expected an absolute test profile and a valid smoke mode');
+  const installed = usesInstalledProfile(scope, action, process.platform, process.env);
+  if (action === 'preserve') {
+    // Refuse to open an existing profile unless a successful seed run established its workspace.
+    const fixture = JSON.parse(await readFile(join(dirname(profile), 'upgrade-fixture.json'), 'utf8'));
+    assert.equal(fixture.workspace, join(dirname(profile), 'dirty-workspace'));
+    assert.ok(typeof fixture.id === 'string' && fixture.prompt?.startsWith(promptPrefix));
+  }
+  await mkdir(profile, { recursive: true });
+  if (action !== 'preserve' && (await readdir(profile)).length) {
+    throw new Error('Provide a fresh, empty test profile for this launch');
+  }
+  const home = join(profile, 'sandbox-home');
+  const appData = join(home, 'AppData', 'Roaming');
+  const localAppData = join(home, 'AppData', 'Local');
+  await Promise.all([mkdir(appData, { recursive: true }), mkdir(localAppData, { recursive: true })]);
+  // Let installed releases find their normal data after NSIS upgrades on the disposable runner.
+  // Local and portable smoke runs always use a fresh, explicit test profile.
+  const port = installed ? await unusedLoopbackPort() : 0;
+  const app = spawn(executable, [
+    '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`,
+    ...(installed ? [] : [`--user-data-dir=${profile}`]), '--e2e-skip-auth', '--e2e-mock-tasks',
+  ], {
+    windowsHide: true, stdio: 'ignore',
+    env: {
+      ...process.env, CLEAN_START: '0',
+      ...(installed ? {} : { APPDATA: appData, LOCALAPPDATA: localAppData, USERPROFILE: home, HOME: home }),
+    },
+  });
+  const exit = new Promise((resolve, reject) => {
+    app.once('exit', (code, signal) => resolve({ code, signal }));
+    app.once('error', reject);
+  });
+  // The portable launcher extracts the application and its bundled tools before Electron starts.
+  const deadline = Date.now() + (action === 'portable' ? 300000 : 120000);
+  let browser;
+  await runWithCleanup(async () => {
+    while (Date.now() < deadline && !browser) {
+      if (app.exitCode !== null) throw new Error(`The app exited with code ${app.exitCode}`);
+      try {
+        const debuggerPort = port || (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split(/\r?\n/)[0];
+        if (/^\d+$/.test(debuggerPort)) browser = await chromium.connectOverCDP(`http://127.0.0.1:${debuggerPort}`, { timeout: 3000 });
+      } catch {
+        await delay(500);
+      }
+    }
+    if (!browser) throw new Error('Timed out waiting for the packaged app');
+    const context = browser.contexts()[0];
+    const page = context.pages()[0] ?? await context.waitForEvent('page', { timeout: 30000 });
+    await page.waitForFunction(() => window.accomplish && document.querySelector('#root')?.childElementCount > 0);
+    const version = await page.evaluate(() => window.accomplish.getVersion());
+    if (version !== expectedVersion) throw new Error(`Expected version ${expectedVersion}, found ${version}`);
+    await checkProfile(page, profile, action);
+    await closeAndWait(browser, exit, action === 'portable' ? 120000 : 20000);
+  }, async () => {
+    if (app.pid && app.exitCode === null && app.signalCode === null) app.kill();
+    if (browser?.isConnected()) {
+      await withTimeout(browser.close(), 3000, 'Timed out disconnecting the smoke test browser');
+    }
+  });
+}
+
+if (require.main === module) {
+  smoke(...process.argv.slice(2)).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { closeAndWait, conversationMessages, runWithCleanup, usesInstalledProfile, waitForCompletedTask };

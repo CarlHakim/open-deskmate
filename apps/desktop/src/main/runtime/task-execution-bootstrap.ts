@@ -94,6 +94,7 @@ export function initializeTaskTurnTracking(params: {
 export function finalizeTaskTurnTracking(params: {
   taskId: string;
   activeTurnByTaskId: Map<string, ActiveTurnRecord>;
+  buildNoRequestsDispatched?: boolean;
 }): { inputTokens?: number; outputTokens?: number } {
   const active = params.activeTurnByTaskId.get(params.taskId);
   if (!active) {
@@ -119,6 +120,10 @@ export function finalizeTaskTurnTracking(params: {
     });
     inputTokens = active.acc.inputTokens;
     outputTokens = active.acc.outputTokens;
+  } else if (params.buildNoRequestsDispatched === true) {
+    updateTurnUsage(active.turnId, { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: 0, estimated: false });
+    inputTokens = 0;
+    outputTokens = 0;
   } else {
     updateTurnUsage(active.turnId, {
       inputTokens: active.promptTokensEst,
@@ -149,6 +154,8 @@ export function hydrateStartedTask(params: {
   params.task.privacyMode = params.validatedConfig.privacyMode;
   params.task.usageProjectId = params.validatedConfig.usageProjectId;
   params.task.buildMode = params.validatedConfig.buildMode;
+  params.task.buildBudgetScopeId = params.validatedConfig.buildBudgetScopeId;
+  params.task.buildBaselineId = params.validatedConfig.buildBaselineId;
   params.task.buildWorkspaceRelativePath = params.validatedConfig.buildWorkspaceRelativePath;
   (params.task as Task & { sessionFilePath?: string }).sessionFilePath = params.sessionFilePath;
 }

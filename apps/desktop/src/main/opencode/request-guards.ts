@@ -1,7 +1,12 @@
 // Loaded by the bundled OpenCode CLI. Keep this module self-contained.
+import fs from 'node:fs';
+import path from 'node:path';
+
+type PromptOptions = { agent?: string; model?: { providerID: string; modelID: string }; variant?: string; tools?: Record<string, boolean> };
 type SessionClient = {
   session: {
     abort(input: { path: { id: string } }): Promise<unknown>;
+    prompt?(input: { path: { id: string }; body: PromptOptions & { noReply: true; messageID: string; parts: { type: 'text'; text: string }[] } }): Promise<{ data?: unknown; error?: unknown }>;
   };
 };
 
@@ -10,11 +15,6 @@ type SessionEvent = {
   properties?: {
     sessionID?: string;
     status?: { type: string; message?: string };
-    part?: {
-      id: string;
-      type: string;
-      tokens?: { total?: number; input: number; output: number; reasoning: number; cache?: { read: number; write: number } };
-    };
   };
 };
 
@@ -62,41 +62,38 @@ function compactResult(tool: string, output: string, previousTurn: boolean): str
 
 export default async function requestGuards({ client }: { client: SessionClient }) {
   const build = process.env.OPENDESKMATE_BUILD_REQUEST === '1';
-  const budget = Number(process.env.OPENDESKMATE_BUILD_TOKEN_BUDGET) || 250_000;
-  const counted = new Set<string>();
-  let used = 0;
+  const corrections = build ? process.env.OPENDESKMATE_BUILD_STEERING_DIR : undefined;
+  let included: string[] = corrections ? JSON.parse(process.env.OPENDESKMATE_BUILD_STEERING_INCLUDED || '[]') : [];
+  let delivering: Promise<void> | undefined;
   let rootSession: string | undefined;
+  let promptOptions: PromptOptions = {};
   let stopped = false;
-  async function stop(sessionID: string, error: string) {
+  async function stop(sessionID: string, error: string, buildNoRequestsDispatched?: boolean) {
     if (stopped) return;
     stopped = true;
     const id = rootSession ?? sessionID;
-    process.stdout.write(JSON.stringify({ type: 'error', sessionID: id, error }) + '\n');
+    process.stdout.write(JSON.stringify({ type: 'error', sessionID: id, error, buildNoRequestsDispatched }) + '\n');
     await client.session.abort({ path: { id } });
   }
   return {
-    async 'chat.params'({ sessionID }: { sessionID: string }) {
+    async 'chat.params'({ sessionID, message }: { sessionID: string; message?: PromptOptions }) {
       rootSession ??= sessionID;
-      if (build && used >= budget) {
-        const error = `Build paused after ${used.toLocaleString('en-US')} tokens excluding cache reads. The per-run limit is ${budget.toLocaleString('en-US')}. Review the changes, then send a follow-up to continue.`;
-        // Don't await the abort inside the request it is cancelling.
-        void stop(sessionID, error).catch(() => {});
+      if (message && sessionID === rootSession) {
+        promptOptions = { model: message.model, agent: message.agent, variant: message.variant, tools: message.tools };
+      }
+      if (corrections && included.length) {
+        for (const id of included) if (/^msg_[0-9a-f]+$/.test(id)) fs.rmSync(path.join(corrections, id + '.json'), { force: true });
+        included = [];
+      }
+      if (build && !(globalThis as Record<symbol, unknown>)[Symbol.for('opendeskmate.build-budget-transport')]) {
+        const error = 'Build paused before sending a model request. The token limit could not be verified.';
+        const sent = (globalThis as Record<symbol, unknown>)[Symbol.for('opendeskmate.build-budget-request-sent')];
+        void stop(sessionID, error, sent !== true).catch(() => {});
         throw new Error(error);
       }
     },
 
     async event({ event }: { event: SessionEvent }) {
-      if (build && event.type === 'message.part.updated') {
-        const part = event.properties?.part;
-        if (part?.type === 'step-finish' && part.tokens && !counted.has(part.id)) {
-          counted.add(part.id);
-          const t = part.tokens;
-          // OpenCode separates fresh input, cache reads/writes and reasoning.
-          // Only the per-run pause excludes reads. Keep usage events intact.
-          const fresh = (t.input || 0) + (t.output || 0) + (t.reasoning || 0) + (t.cache?.write || 0);
-          used += Math.max(fresh, (t.total || 0) - (t.cache?.read || 0));
-        }
-      }
       if (event.type !== 'session.status') return;
       const { sessionID, status } = event.properties || {};
       if (!sessionID || status?.type !== 'retry') return;
@@ -108,6 +105,24 @@ export default async function requestGuards({ client }: { client: SessionClient 
 
     async 'tool.execute.before'({ tool }: { tool: string }, { args }: { args: { limit?: number } }) {
       if (build && tool === 'read' && args.limit == null) args.limit = 100;
+    },
+
+    async 'tool.execute.after'({ sessionID }: { sessionID: string }) {
+      if (!corrections || !rootSession || sessionID !== rootSession || !fs.existsSync(corrections)) return;
+      if (!delivering) delivering = (async () => {
+        for (const name of fs.readdirSync(corrections).filter(name => /^msg_[0-9a-f]+\.json$/.test(name)).sort()) {
+          const file = path.join(corrections, name);
+          const { id, text } = JSON.parse(fs.readFileSync(file, 'utf8'));
+          // noReply appends an actual user turn to this session. The running loop
+          // completes all outstanding tools before its next guarded provider call.
+          const result = await client.session.prompt?.({ path: { id: sessionID },
+            body: { ...promptOptions, noReply: true, messageID: id, parts: [{ type: 'text', text }] } });
+          if (!result?.data || result.error) break;
+          fs.rmSync(file, { force: true });
+        }
+      })().catch(() => { /* The desktop retains pending corrections for continuation. */ })
+        .finally(() => { delivering = undefined; });
+      await delivering;
     },
 
     async 'tool.definition'({ toolID }: { toolID: string }, tool: { description: string }) {

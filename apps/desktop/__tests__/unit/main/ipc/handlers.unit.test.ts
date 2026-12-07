@@ -144,6 +144,7 @@ vi.mock('@main/store/taskHistory', () => ({
   updateTaskStatus: vi.fn(),
   updateTaskSessionId: vi.fn(),
   updateTaskSummary: vi.fn(),
+  updateBuildTaskScope: vi.fn(),
   updateTaskSessionMemorySaved: vi.fn(),
   updateTaskSessionFilePath: vi.fn((taskId: string, sessionFilePath: string) => {
     const t = mockTasks.find((x) => x.id === taskId) as (typeof mockTasks)[0] | undefined;

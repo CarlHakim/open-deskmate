@@ -34,7 +34,7 @@ describe('subagent build handoff', () => {
       workspaceRelativePath: 'calculator',
     });
 
-    expect(captureWorkspaceBaseline).toHaveBeenCalledWith('john', 'calculator');
+    expect(captureWorkspaceBaseline).toHaveBeenCalledWith('john', 'calculator', undefined);
     expect(result).toMatchObject({
       workspaceAgentId: 'john',
       workspaceRelativePath: 'calculator',

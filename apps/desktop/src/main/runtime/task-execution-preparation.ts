@@ -43,7 +43,7 @@ export function applyTaskHookInputPatch(baseConfig: TaskConfig, patch?: Record<s
     next.requiresBrowser = patch.requiresBrowser;
   }
   if (patch.buildMode === true || patch.buildMode === false) {
-    next.buildMode = patch.buildMode || undefined;
+    next.buildMode = baseConfig.buildMode || patch.buildMode || undefined;
   }
   if (typeof patch.buildWorkspaceRelativePath === 'string') {
     const relativePath = patch.buildWorkspaceRelativePath.trim();
@@ -53,7 +53,7 @@ export function applyTaskHookInputPatch(baseConfig: TaskConfig, patch?: Record<s
     next.speedMode = patch.speedMode;
   }
   if (patch.privacyMode === 'normal' || patch.privacyMode === 'incognito') {
-    next.privacyMode = patch.privacyMode;
+    next.privacyMode = baseConfig.privacyMode === 'incognito' ? 'incognito' : patch.privacyMode;
   }
   return next;
 }
@@ -128,6 +128,7 @@ export function schedulePreviousSessionMemorySnapshot(params: {
   const { previousTask, nextTaskId, agentId, source } = params;
   if (
     !previousTask
+    || previousTask.privacyMode === 'incognito'
     || previousTask.id === nextTaskId
     || previousTask.sessionMemorySavedAt
     || !previousTask.messages?.length

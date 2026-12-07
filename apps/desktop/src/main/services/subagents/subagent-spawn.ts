@@ -21,6 +21,7 @@ import {
 import { appendSubagentProgressEvent, syncSubagentRunSupervisor } from './subagent-supervisor';
 import { captureSubagentBuildHandoffBaseline, generateSubagentBuildHandoffBundle } from './subagent-build-handoff';
 import { resolveAgentWorkspaceRoot } from '../build-mode/file-service';
+import { sharedWorkspaceCheckpoint } from '../build-mode/workspace-checkpoint';
 import {
   buildSubagentSharedContext,
   formatInheritedToolContextForPrompt,
@@ -113,6 +114,7 @@ function resolveInheritedContext(parentTaskId: string, parentAgentId: string) {
     attachedFiles: Array.isArray(parentTask?.attachedFiles) ? parentTask.attachedFiles.filter(Boolean).slice(0, 20) : undefined,
     privacyMode: parentTask?.privacyMode ?? 'normal',
     buildMode,
+    buildBudgetScopeId: buildMode ? (parentTask?.buildBudgetScopeId ?? parentTaskId) : undefined,
     buildWorkspaceRelativePath: buildMode ? deriveBuildWorkspaceRelativePath(parentTask, parentAgentId) : undefined,
   } as const;
 }
@@ -122,8 +124,9 @@ function applyInheritancePolicy(parentAgentId: string, inheritedContext: ReturnT
   return {
     workingDirectory: parentAgent?.subagentInheritWorkingDirectory === false ? undefined : inheritedContext.workingDirectory,
     attachedFiles: parentAgent?.subagentInheritAttachedFiles === false ? undefined : inheritedContext.attachedFiles,
-    privacyMode: parentAgent?.subagentInheritPrivacyMode === false ? 'normal' : inheritedContext.privacyMode,
+    privacyMode: inheritedContext.privacyMode,
     buildMode: inheritedContext.buildMode,
+    buildBudgetScopeId: inheritedContext.buildBudgetScopeId,
     buildWorkspaceRelativePath: inheritedContext.buildWorkspaceRelativePath,
   } as const;
 }
@@ -438,7 +441,7 @@ export function attachTrackedSubagentCompletion(params: {
         });
         syncSubagentRunSupervisor(next.runId);
       }
-      if (next?.childSessionKey && sessionId) {
+      if (next?.childSessionKey && sessionId && next.inheritedContext?.privacyMode !== 'incognito') {
         patchGatewaySession(next.childSessionKey, {
           sessionId,
           taskId: next.childTaskId,
@@ -528,6 +531,9 @@ export async function spawnSubagent(
   );
   baseInheritedContext = { ...baseInheritedContext, workingDirectory: baseInheritedContext.workingDirectory || targetAgent.workspaceRoot || undefined };
   const ownedPaths = normalizeOwnedPaths(request.ownedPaths);
+  const parentCheckpoint = request.isolation === 'worktree' ? undefined : sharedWorkspaceCheckpoint(
+    getTask(context.parentTaskId)?.buildBaselineId, baseInheritedContext.buildBudgetScopeId, baseInheritedContext.workingDirectory,
+  );
   if (ownedPaths.length && !baseInheritedContext.workingDirectory) return { status: 'forbidden', error: 'Select a working folder before assigning files.' };
   const conflicts = findOwnershipConflicts(ownedPaths, listSubagentRuns(undefined, { includeArchived: true }), baseInheritedContext.workingDirectory);
   if (request.isolation !== 'worktree' && conflicts.length) return { status: 'forbidden', error: 'Overlapping file assignments: ' + conflicts.join('; ') };
@@ -619,6 +625,8 @@ export async function spawnSubagent(
             attachedFiles: inheritedContext.attachedFiles ? [...inheritedContext.attachedFiles] : undefined,
             privacyMode: inheritedContext.privacyMode,
             buildMode: inheritedContext.buildMode,
+            buildBudgetScopeId: inheritedContext.buildBudgetScopeId,
+            buildBaselineId: parentCheckpoint ?? buildHandoff?.baselineId,
             buildWorkspaceRelativePath: inheritedContext.buildWorkspaceRelativePath,
             toolsetOverrideIds: inheritedContext.toolsetIds,
             deferredToolDiscoveryOverride: inheritedContext.deferredToolDiscoveryEnabled,
@@ -660,7 +668,10 @@ export async function spawnSubagent(
     worktree = await createSubagentWorktree(baseInheritedContext.workingDirectory, resolveAgentWorkspaceRoot(targetAgentId), runId);
     baseInheritedContext = { ...baseInheritedContext, workingDirectory: worktree.path,
       buildWorkspaceRelativePath: path.relative(resolveAgentWorkspaceRoot(targetAgentId), worktree.path).replace(/\\/g, '/') };
-    if (baseInheritedContext.buildMode) buildHandoff = await captureSubagentBuildHandoffBaseline({ workspaceAgentId: targetAgentId, workspaceRelativePath: baseInheritedContext.buildWorkspaceRelativePath });
+    if (baseInheritedContext.buildMode) buildHandoff = await captureSubagentBuildHandoffBaseline({
+      workspaceAgentId: targetAgentId, workspaceRelativePath: baseInheritedContext.buildWorkspaceRelativePath,
+      scopeId: baseInheritedContext.buildBudgetScopeId,
+    });
   }
   const inheritedToolContext = resolveInheritedToolContext({
     parentAgentId: context.parentAgentId,
@@ -738,12 +749,14 @@ export async function spawnSubagent(
   if (record.model) {
     setTaskModelOverride(childTaskId, record.model);
   }
-  upsertGatewaySession({
-    key: childSessionKey,
-    agentId: targetAgentId,
-    taskId: childTaskId,
-    lastPrompt: request.task.trim(),
-  });
+  if (inheritedContext.privacyMode !== 'incognito') {
+    upsertGatewaySession({
+      key: childSessionKey,
+      agentId: targetAgentId,
+      taskId: childTaskId,
+      lastPrompt: request.task.trim(),
+    });
+  }
 
   try {
     const result = await startAgentEngineTask(
@@ -756,6 +769,8 @@ export async function spawnSubagent(
         attachedFiles: inheritedContext.attachedFiles ? [...inheritedContext.attachedFiles] : undefined,
         privacyMode: inheritedContext.privacyMode,
         buildMode: inheritedContext.buildMode,
+        buildBudgetScopeId: inheritedContext.buildBudgetScopeId,
+        buildBaselineId: parentCheckpoint ?? buildHandoff?.baselineId,
         buildWorkspaceRelativePath: inheritedContext.buildWorkspaceRelativePath,
         requiresBrowser: inheritedRequiresBrowser(inheritedContext),
         toolsetOverrideIds: inheritedContext.toolsetIds,

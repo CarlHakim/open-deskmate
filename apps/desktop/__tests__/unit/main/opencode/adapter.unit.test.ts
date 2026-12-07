@@ -141,6 +141,8 @@ function emitCliExit(exitCode: number) {
 }
 
 // Mock secure storage
+vi.mock('@main/services/build-mode/token-budget', () => ({ getBuildTokenBudgetEnv: vi.fn(async () => ({})) }));
+
 vi.mock('@main/store/secureStorage', () => ({
   getAllApiKeys: vi.fn(() => Promise.resolve({
     anthropic: 'test-anthropic-key',
@@ -504,6 +506,32 @@ describe('OpenCode Adapter Module', () => {
         expect(completeEvents.length).toBe(0);
       });
 
+      it('resumes a correction submitted during a final reply with the same task, session, checkpoint and allowance', async () => {
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
+        const { getBuildTokenBudgetEnv } = await import('@main/services/build-mode/token-budget');
+        const steering = await import('@main/services/build-mode/steering');
+        const pending = vi.spyOn(steering, 'pendingBuildCorrections').mockReturnValue([]);
+        const config = { prompt: 'Original goal', taskId: 'running-task', sessionId: 'native-session',
+          agentId: 'builder', buildMode: true, workingDirectory: '/project', buildBudgetScopeId: 'one-allowance' };
+        try {
+          await adapter.startTask(config);
+          pending.mockReturnValue([{ id: 'msg_1234', text: 'Keep my original colors.' }]);
+          const resume = vi.spyOn(adapter, 'startTask');
+          emitCliData(JSON.stringify({ type: 'step_finish', sessionID: config.sessionId, part: {
+            id: 'step-1', sessionID: config.sessionId, messageID: 'msg-1', type: 'step-finish', reason: 'stop',
+          } }) + '\n');
+          await new Promise(resolve => setTimeout(resolve, 5));
+          expect(complete).not.toHaveBeenCalled();
+          emitCliExit(0);
+          await vi.waitFor(() => expect(getBuildTokenBudgetEnv).toHaveBeenCalledTimes(2));
+          expect(resume).toHaveBeenCalledWith(expect.objectContaining({ ...config, prompt: expect.stringContaining('queued correction') }), true);
+          expect(getBuildTokenBudgetEnv).toHaveBeenLastCalledWith('one-allowance');
+          expect(complete).not.toHaveBeenCalled();
+        } finally { pending.mockRestore(); adapter.dispose(); }
+      });
+
       it('reports each step once, including usage recovered with the final response', async () => {
         const { spawnSync } = await import('child_process');
         const adapter = new OpenCodeAdapter();
@@ -519,13 +547,23 @@ describe('OpenCode Adapter Module', () => {
         };
         emitCliData(JSON.stringify(step) + '\n');
         emitCliData(JSON.stringify(step) + '\n');
-        const stdout = JSON.stringify({ messages: [{
-          info: { id: 'msg-2', role: 'assistant', time: { created: Date.now() } },
-          parts: [
-            { type: 'text', id: 'text-2', text: 'Done.' },
-            { type: 'step-finish', id: 'step-2', reason: 'stop', tokens: { input: 40 } },
-          ],
-        }] });
+        const stdout = JSON.stringify({ messages: [
+          { info: { id: 'user-current', role: 'user', time: { created: Date.now() } } },
+          {
+            info: { id: 'msg-2', role: 'assistant', parentID: 'user-current', time: { created: Date.now() } },
+            parts: [
+              { type: 'text', id: 'text-2', text: 'Done.' },
+              { type: 'step-finish', id: 'step-2', reason: 'stop', tokens: { input: 40 } },
+            ],
+          },
+          {
+            info: { id: 'late-earlier-run', role: 'assistant', parentID: 'user-previous', time: { created: Date.now() } },
+            parts: [
+              { type: 'text', text: 'Previous reply' },
+              { type: 'step-finish', id: 'wrong', reason: 'stop', tokens: { input: 99 } },
+            ],
+          },
+        ] });
         vi.mocked(spawnSync).mockReturnValueOnce({ stdout } as ReturnType<typeof spawnSync>);
         emitCliExit(0);
         expect(inputs).toEqual([30, 40]);
@@ -559,12 +597,25 @@ describe('OpenCode Adapter Module', () => {
         adapter.on('complete', complete);
         await adapter.startTask({ prompt: 'Test', buildMode: true });
 
-        const error = 'Build paused after reaching the token threshold.';
-        emitCliData(JSON.stringify({ type: 'error', sessionID: 'session-123', error }) + '\n');
+        const error = 'Build paused before sending a model request. Raise the task limit to resume.';
+        emitCliData(JSON.stringify({ type: 'error', sessionID: 'session-123', error: { name: 'UnknownError', data: { message: error } } }) + '\n');
         emitCliData(JSON.stringify({ type: 'error', error: { name: 'MessageAbortedError' } }) + '\n');
 
         expect(complete).toHaveBeenCalledOnce();
-        expect(complete).toHaveBeenCalledWith({ status: 'error', sessionId: 'session-123', error });
+        expect(complete).toHaveBeenCalledWith({ status: 'interrupted', sessionId: 'session-123', error });
+      });
+
+      it.each([
+        [true, true, true], [true, false, false], [false, true, false],
+      ])('only forwards confirmed zero dispatch for a guarded Build pause (%s, %s)', async (buildMode, reportedZero, expectedZero) => {
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
+        await adapter.startTask({ prompt: 'Test', buildMode });
+        const error = 'Build paused before sending a model request. Raise the task limit to resume.';
+        emitCliData(JSON.stringify({ type: 'error', sessionID: 'session-123', error, buildNoRequestsDispatched: reportedZero }) + '\n');
+        expect(complete).toHaveBeenCalledOnce();
+        expect(complete.mock.calls[0][0].buildNoRequestsDispatched).toBe(expectedZero || undefined);
       });
 
       it('should emit permission-request event for AskUserQuestion tool', async () => {
@@ -762,7 +813,7 @@ describe('OpenCode Adapter Module', () => {
         });
         emitCliExit(0);
         await vi.waitFor(() => expect(mockPtySpawn).toHaveBeenCalledTimes(2));
-        expect(start).toHaveBeenCalledExactlyOnceWith({ ...config, sessionId: undefined });
+        expect(start).toHaveBeenCalledExactlyOnceWith({ ...config, sessionId: undefined }, true);
         expect(generateOpenCodeConfig).toHaveBeenLastCalledWith(expect.objectContaining({
           systemPromptAppend: config.systemPromptAppend,
         }));
@@ -859,6 +910,28 @@ describe('OpenCode Adapter Module', () => {
         // Assert
         expect(completeEvents.length).toBe(1);
         expect(completeEvents[0].status).toBe('interrupted');
+      });
+
+      it('keeps a pending correction for explicit resume when the user stops Build', async () => {
+        const steering = await import('@main/services/build-mode/steering');
+        const pending = vi.spyOn(steering, 'pendingBuildCorrections').mockReturnValue([]);
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
+        const config = { taskId: 'stopped-build', prompt: 'Initial prompt', buildMode: true, sessionId: 'native-session',
+          agentId: 'builder', buildBudgetScopeId: 'original-allowance' };
+        try {
+          await adapter.startTask(config);
+          pending.mockReturnValue([{ id: 'msg_444', text: 'Keep my colors' }]);
+          const resume = vi.spyOn(adapter, 'startTask');
+          await adapter.interruptTask();
+          emitCliExit(1);
+          expect(complete).toHaveBeenCalledWith(expect.objectContaining({ status: 'interrupted' }));
+          expect(resume).not.toHaveBeenCalled();
+          await adapter.startTask({ ...config, prompt: 'Continue.' });
+          expect(mockFs.writeFileSync.mock.calls.some(([, value]) => typeof value === 'string'
+            && value.includes('Keep my colors') && value.includes('Continue.'))).toBe(true);
+        } finally { pending.mockRestore(); adapter.dispose(); }
       });
 
       it('should not emit duplicate complete events', async () => {

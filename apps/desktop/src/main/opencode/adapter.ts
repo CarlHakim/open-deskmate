@@ -1,8 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'events';
 import { app } from 'electron';
 import fs from 'fs';
 import type * as pty from 'node-pty';
+import { privateSessionDirectory, privateSessionEnvironment } from '../runtime/private-session';
+import { getWorkspaceCheckpointDirectory } from '../services/build-mode/workspace-checkpoint';
+import { getBuildTokenBudgetEnv } from '../services/build-mode/token-budget';
+import { pendingBuildCorrections, steeringDirectory } from '../services/build-mode/steering';
 import { StreamParser } from './stream-parser';
+import { readLastChatReply, type ExportedMessage } from './last-chat-reply';
 import {
   getOpenCodeCliPath,
   isOpenCodeBundled,
@@ -199,6 +205,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   private currentSessionId: string | null = null;
   private requestedSessionId: string | null = null;
   private currentTaskId: string | null = null;
+  private buildSteeringDirectory: string | undefined;
   private currentTaskStartedAtMs: number | null = null;
   private currentConfigPath: string | null = null;
   private currentConfig: TaskConfig | null = null;
@@ -206,6 +213,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   private rawOutputBuffer = '';
   private hasParsedMessages = false;
   private hasCompleted: boolean = false;
+  private recoveringUnreportedTurn = false;
   private pendingComplete: TaskResult | null = null;
   private lastStepFinishReason: string | null = null;
   private readonly reportedSteps = new Set<string>();
@@ -220,8 +228,9 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   private seenToolLoopInvocationIds = new Set<string>();
   /** Temp file holding the prompt (to avoid shell escaping issues on Windows) */
   private promptFilePath: string | null = null;
-  private readonly verboseStreamLogs =
-    process.env.OPENDESKMATE_VERBOSE_STREAM === '1' || getDebugMode();
+  private get verboseStreamLogs(): boolean {
+    return this.currentConfig?.privacyMode !== 'incognito' && (process.env.OPENDESKMATE_VERBOSE_STREAM === '1' || getDebugMode());
+  }
 
   /**
    * Create a new OpenCodeAdapter instance
@@ -237,7 +246,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   /**
    * Start a new task with OpenCode CLI
    */
-  async startTask(config: TaskConfig): Promise<Task> {
+  async startTask(config: TaskConfig, recoveringUnreportedTurn = false): Promise<Task> {
     // Check if adapter has been disposed
     if (this.isDisposed) {
       throw new Error('Adapter has been disposed and cannot start new tasks');
@@ -250,8 +259,14 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     }
 
     const taskId = config.taskId || this.generateTaskId();
+    this.buildSteeringDirectory = config.buildMode ? steeringDirectory(taskId, config) : undefined;
+    const queued = this.buildSteeringDirectory ? pendingBuildCorrections(this.buildSteeringDirectory) : [];
+    if (queued.length) {
+      config = { ...config, prompt: [...queued.map(record => record.text), config.prompt].join('\n\n') };
+    }
     this.currentTaskId = taskId;
     this.currentConfig = { ...config, taskId };
+    this.recoveringUnreportedTurn = recoveringUnreportedTurn;
     this.currentTaskStartedAtMs = Date.now();
     this.requestedSessionId = config.sessionId || null;
     this.currentSessionId = config.sessionId || null;
@@ -286,8 +301,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
 
     // Generate OpenCode config file with MCP settings and agent
     console.log('[OpenCode CLI] Generating OpenCode config with MCP settings and agent...');
-    const speedMode = getRuntimeSpeedMode(config);
     const configPath = await generateOpenCodeConfig({
+      privateDirectory: config.privacyMode === 'incognito' ? privateSessionDirectory(taskId) : undefined,
       agentId: config.agentId,
       taskId,
       systemPromptAppend: config.sessionId
@@ -313,7 +328,25 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     // Build environment with API keys
     const env = await this.buildEnvironment(config);
     env.OPENDESKMATE_BUILD_REQUEST = config.buildMode ? '1' : '0';
-    env.OPENDESKMATE_BUILD_TOKEN_BUDGET = String({ fast: 250_000, balanced: 500_000, deep: 1_000_000 }[speedMode]);
+    if (config.buildMode) {
+      Object.assign(env, await getBuildTokenBudgetEnv(config.buildBudgetScopeId || taskId));
+      env.OPENDESKMATE_BUILD_STEERING_DIR = this.buildSteeringDirectory;
+      env.OPENDESKMATE_BUILD_STEERING_INCLUDED = JSON.stringify(queued.map(record => record.id));
+      const modelFlag = cliArgs.indexOf('--model');
+      env.OPENDESKMATE_BUILD_BUDGET_PROVIDER = modelFlag >= 0 ? cliArgs[modelFlag + 1]?.split('/')[0] : '';
+      env.OPENCODE_EXPERIMENTAL_NATIVE_LLM = 'false';
+      // OpenCode continues after a failed plugin import. Keep providers disabled
+      // until the transport's config hook installs the reservation check.
+      const inlineConfig = env.OPENCODE_CONFIG_CONTENT ? JSON.parse(env.OPENCODE_CONFIG_CONTENT) : {};
+      if (Array.isArray(inlineConfig.enabled_providers) && !inlineConfig.enabled_providers.includes(env.OPENDESKMATE_BUILD_BUDGET_PROVIDER)) {
+        throw new Error('The selected Build provider is disabled in the active OpenCode configuration.');
+      }
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...inlineConfig, enabled_providers: ['opendeskmate-budget-guard-pending'] });
+      if (config.buildBaselineId) {
+        env.OPENDESKMATE_BUILD_BASELINE_ID = config.buildBaselineId;
+        env.OPENDESKMATE_BUILD_CHECKPOINT_DIR = getWorkspaceCheckpointDirectory(config.buildBaselineId);
+      }
+    }
 
     const allArgs = [...baseArgs, ...cliArgs];
     const cmdMsg = `Command: ${command}`;
@@ -398,7 +431,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
 
       let fullCommand = quotedArgs.join(' ');
       // Truncate log output to avoid flooding console with file content
-      const shellCmdMsg = `Full shell command: ${fullCommand.substring(0, 500)}${fullCommand.length > 500 ? '...' : ''}`;
+      const shellCmdMsg = `Starting OpenCode with ${shellCmd}`;
       console.log('[OpenCode CLI]', shellCmdMsg);
       this.emit('debug', { type: 'info', message: shellCmdMsg });
 
@@ -437,7 +470,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
             console.log('[OpenCode CLI stdout]:', truncated);
           }
           // Send full data to debug panel
-          this.emit('debug', { type: 'stdout', message: cleanData });
+          if (this.currentConfig?.privacyMode !== 'incognito') this.emit('debug', { type: 'stdout', message: cleanData });
 
           // Keep a raw buffer in case JSON parsing fails (non-JSON CLI output).
           this.appendRawOutput(cleanData);
@@ -592,7 +625,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   }): Promise<void> {
     const args = this.buildArgsWithPrompt(params.allArgs);
 
-    const spawnMsg = `Spawning (no PTY): ${params.command} ${args.slice(0, 20).join(' ')}${args.length > 20 ? ' ...' : ''}`;
+    const spawnMsg = `Spawning (no PTY): ${params.command}`;
     console.log('[OpenCode CLI]', spawnMsg);
     this.emit('debug', { type: 'info', message: spawnMsg });
 
@@ -629,7 +662,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
 
       if (!cleanData.trim()) return;
       this.hasPtyOutput = true;
-      this.emit('debug', { type: stream, message: cleanData });
+      if (this.currentConfig?.privacyMode !== 'incognito') this.emit('debug', { type: stream, message: cleanData });
 
       this.appendRawOutput(cleanData);
       if (this.rawOutputBuffer.length > 200_000) {
@@ -677,7 +710,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   }): Promise<void> {
     const args = this.buildArgsWithPrompt(params.allArgs);
 
-    const spawnMsg = `Spawning (PTY): ${params.command} ${args.slice(0, 20).join(' ')}${args.length > 20 ? ' ...' : ''}`;
+    const spawnMsg = `Spawning (PTY): ${params.command}`;
     console.log('[OpenCode CLI]', spawnMsg);
     this.emit('debug', { type: 'info', message: spawnMsg });
 
@@ -707,7 +740,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         const truncated = cleanData.substring(0, 500) + (cleanData.length > 500 ? '...' : '');
         console.log('[OpenCode CLI stdout]:', truncated);
       }
-      this.emit('debug', { type: 'stdout', message: cleanData });
+      if (this.currentConfig?.privacyMode !== 'incognito') this.emit('debug', { type: 'stdout', message: cleanData });
 
       this.appendRawOutput(cleanData);
       if (this.rawOutputBuffer.length > 200_000) {
@@ -831,6 +864,9 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       console.warn('[OpenCode CLI] Failed to prepare app-scoped XDG_CONFIG_HOME:', error);
     }
 
+    if (config?.privacyMode === 'incognito' && config.taskId) {
+      Object.assign(env, privateSessionEnvironment(config.taskId));
+    }
     if (app.isPackaged) {
       // Run the bundled CLI with Electron acting as Node (no system Node required).
       env.ELECTRON_RUN_AS_NODE = '1';
@@ -948,7 +984,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     // On Windows, PowerShell interprets special characters ($, :, (), etc.)
     // inside double-quoted strings, which corrupts prompts that contain
     // special characters. A temp file bypasses shell interpretation entirely.
-    const promptFile = path.join(app.getPath('temp'), `opencode-prompt-${Date.now()}.txt`);
+    const promptDir = config.privacyMode === 'incognito' && this.currentTaskId ? privateSessionDirectory(this.currentTaskId) : app.getPath('temp');
+    const promptFile = path.join(promptDir, `opencode-prompt-${randomUUID()}.txt`);
     fs.writeFileSync(promptFile, config.prompt, 'utf-8');
     this.promptFilePath = promptFile;
 
@@ -984,8 +1021,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       ? selectedId
       : fallbackModelByMode[speedMode];
     args.push('--model', modelForCli);
-    if (selectedModel?.provider === 'ollama' && !config.sessionId) {
-      const title = config.prompt
+    if (!config.sessionId) {
+      const title = config.privacyMode === 'incognito' ? 'Incognito chat' : config.prompt
         .trim()
         .replace(/\s+/g, ' ')
         .slice(0, 80) || 'Local Ollama task';
@@ -1230,17 +1267,25 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         break;
 
       // Error event
-      case 'error':
+      case 'error': {
+        if (this.hasCompleted) break;
+        const problem = message.error as string | { data?: { message?: string }; message?: string; name?: string };
+        const detail = typeof problem === 'string' ? problem : problem?.data?.message || problem?.message || problem?.name || 'Model request failed.';
+        const pauseAt = detail.indexOf('Build paused before sending a model request.');
+        const budgetPause = this.currentConfig?.buildMode && pauseAt >= 0;
         this.hasCompleted = true;
         if (this.completeTimer) clearTimeout(this.completeTimer);
         this.completeTimer = null;
         this.pendingComplete = null;
         this.emit('complete', {
-          status: 'error',
+          status: budgetPause ? 'interrupted' : 'error',
+          ...(budgetPause && message.buildNoRequestsDispatched === true && !this.recoveringUnreportedTurn
+            ? { buildNoRequestsDispatched: true as const } : {}),
           sessionId: this.currentSessionId || undefined,
-          error: message.error,
+          error: budgetPause ? detail.slice(pauseAt).split('\n')[0] : detail,
         });
         break;
+      }
 
       default:
         // Cast to unknown to safely access type property for logging
@@ -1281,71 +1326,61 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
 
   private recoverFinalAssistantMessageFromExport(): boolean {
     const sessionId = this.currentSessionId || this.requestedSessionId;
-    if (!sessionId) {
+    if (!sessionId || !this.currentTaskStartedAtMs) {
       return false;
     }
 
     try {
-      const { command, args: baseArgs } = getOpenCodeCliPath();
-      const exportArgs = [...baseArgs, 'export', sessionId];
-      const env = { ...process.env };
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        XDG_CONFIG_HOME: path.join(app.getPath('userData'), 'opencode-xdg'),
+      };
+      if (this.currentConfig?.privacyMode === 'incognito' && this.currentTaskId) {
+        Object.assign(env, privateSessionEnvironment(this.currentTaskId));
+      }
       if (this.currentConfigPath) {
         env.OPENCODE_CONFIG = this.currentConfigPath;
       }
 
-      const result = spawnSync(command, exportArgs, {
-        encoding: 'utf-8',
-        env,
-        timeout: 10_000,
-        windowsHide: true,
-        shell: process.platform === 'win32' && command.toLowerCase().endsWith('.cmd'),
-      });
+      const cwd = this.currentConfig?.workingDirectory || app.getPath('temp');
+      const databasePath = env.OPENCODE_DB
+        ? path.resolve(cwd, env.OPENCODE_DB)
+        : path.join(env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local', 'share'), 'opencode', 'opencode.db');
+      let messages = this.currentConfig?.buildMode ? undefined : readLastChatReply(databasePath, sessionId, this.currentTaskStartedAtMs);
+      if (!messages) {
+        const { command, args: baseArgs } = getOpenCodeCliPath();
+        const exportArgs = [...baseArgs, 'export', sessionId];
+        const result = spawnSync(command, exportArgs, {
+          encoding: 'utf-8',
+          env,
+          cwd,
+          timeout: 10_000,
+          windowsHide: true,
+          shell: process.platform === 'win32' && command.toLowerCase().endsWith('.cmd'),
+        });
 
-      if (result.error || !result.stdout) {
-        return false;
+        if (result.error || !result.stdout) {
+          return false;
+        }
+
+        const raw = String(result.stdout).replace(/^\uFEFF/, '');
+        const jsonStart = raw.indexOf('{');
+        if (jsonStart < 0) {
+          return false;
+        }
+
+        const exported = JSON.parse(raw.slice(jsonStart)) as { messages?: ExportedMessage[] };
+        messages = Array.isArray(exported.messages) ? exported.messages : [];
       }
-
-      const raw = String(result.stdout).replace(/^\uFEFF/, '');
-      const jsonStart = raw.indexOf('{');
-      if (jsonStart < 0) {
-        return false;
-      }
-
-      const exported = JSON.parse(raw.slice(jsonStart)) as {
-        messages?: Array<{
-          info?: {
-            id?: string;
-            role?: string;
-            time?: {
-              created?: number;
-              completed?: number;
-            };
-          };
-          parts?: Array<{
-            id?: string;
-            type?: string;
-            text?: string;
-            reason?: string;
-            tokens?: OpenCodeStepFinishMessage['part']['tokens'];
-            cost?: number;
-          }>;
-        }>;
-      };
-
-      const messages = Array.isArray(exported.messages) ? exported.messages : [];
+      const userTurn = [...messages].reverse().find((entry) => entry.info?.role === 'user')?.info;
+      if (!userTurn?.id || !this.currentTaskStartedAtMs ||
+          (userTurn.time?.created ?? 0) < this.currentTaskStartedAtMs) return false;
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         const exportedMessage = messages[i];
-        if (exportedMessage?.info?.role !== 'assistant') {
+        if (exportedMessage?.info?.role !== 'assistant' || exportedMessage.info.parentID !== userTurn.id) {
           continue;
         }
         const createdAt = exportedMessage.info.time?.created;
-        if (
-          this.currentTaskStartedAtMs &&
-          typeof createdAt === 'number' &&
-          createdAt < this.currentTaskStartedAtMs - 5_000
-        ) {
-          continue;
-        }
         const parts = Array.isArray(exportedMessage.parts) ? exportedMessage.parts : [];
         const finish = [...parts].reverse().find((part) => part.type === 'step-finish');
         if (finish?.reason !== 'stop' && finish?.reason !== 'end_turn') {
@@ -1372,7 +1407,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
             text: textPart.text,
           },
         };
-        console.warn('[OpenCode Adapter] Recovered final assistant message from opencode export:', {
+        console.warn('[OpenCode Adapter] Recovered final assistant message from the saved session:', {
           sessionId,
           messageId,
           textLength: textPart.text.length,
@@ -1399,7 +1434,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         return true;
       }
     } catch (error) {
-      console.warn('[OpenCode Adapter] Failed to recover final assistant message from opencode export:', error);
+      console.warn('[OpenCode Adapter] Failed to recover final assistant message from the saved session:', error);
     }
 
     return false;
@@ -1408,6 +1443,25 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   private handleProcessExit(code: number | null): void {
     this.clearInterruptForceKillTimer();
     let recoveryConfig: TaskConfig | null = null;
+    const sessionId = this.currentSessionId || this.requestedSessionId;
+    const continueCorrection = code === 0 && !this.wasInterrupted && !this.hasCompleted && sessionId
+      && this.currentConfig?.buildMode && this.buildSteeringDirectory
+      && (this.pendingComplete?.status === 'success' || this.lastStepFinishReason === 'stop' || this.lastStepFinishReason === 'end_turn')
+      && pendingBuildCorrections(this.buildSteeringDirectory).length > 0;
+    if (continueCorrection && this.currentConfig && sessionId) {
+      if (this.completeTimer) clearTimeout(this.completeTimer);
+      this.completeTimer = null;
+      this.pendingComplete = null;
+      recoveryConfig = { ...this.currentConfig, sessionId, attachedFiles: undefined, prompt: 'Continue with the queued correction above.' };
+    } else if (this.pendingComplete?.status === 'success' && this.buildSteeringDirectory
+      && pendingBuildCorrections(this.buildSteeringDirectory).length) {
+      if (this.completeTimer) clearTimeout(this.completeTimer);
+      this.completeTimer = null;
+      this.pendingComplete = null;
+      this.hasCompleted = true;
+      this.emit('complete', { status: 'interrupted', sessionId: sessionId || undefined,
+        error: 'Your correction is saved. Resume the Build task to apply it.' });
+    }
 
     if (!this.hasParsedMessages && this.rawOutputBuffer.trim()) {
       const cleaned = this.buildFallbackAssistantText(this.rawOutputBuffer);
@@ -1430,7 +1484,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     }
 
     // Only emit complete/error if we haven't already received a result message
-    if (!this.hasCompleted && !this.pendingComplete) {
+    if (!recoveryConfig && !this.hasCompleted && !this.pendingComplete) {
       if (this.wasInterrupted) {
         // User interrupted the task - emit interrupted status so they can continue
         console.log('[OpenCode CLI] Task was interrupted by user');
@@ -1480,9 +1534,11 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     if (recoveryConfig) {
       this.emit('progress', {
         stage: 'setup',
-        message: 'The saved agent session returned no reply. Reconnecting with saved conversation context...',
+        message: continueCorrection ? 'Continuing with your queued correction…'
+          : 'The saved agent session returned no reply. Reconnecting with saved conversation context...',
       });
-      void this.startTask(recoveryConfig).catch((error: unknown) => {
+      // The first process exited without reporting whether it contacted a provider.
+      void this.startTask(recoveryConfig, true).catch((error: unknown) => {
         this.emit('error', error instanceof Error ? error : new Error(String(error)));
       });
     }
@@ -1507,6 +1563,10 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       // Flush any trailing JSON without a newline before marking complete.
       this.streamParser.flush();
       if (this.hasCompleted) return;
+      // The final response may already have been in flight when the user sent
+      // a correction. Continue the same session once its CLI process exits.
+      if (result.status === 'success' && !this.wasInterrupted && this.buildSteeringDirectory
+        && pendingBuildCorrections(this.buildSteeringDirectory).length) return;
       this.hasCompleted = true;
       this.emit('complete', result);
       this.pendingComplete = null;
@@ -1668,7 +1728,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       .replace(/\x1B\[[0-9;?]*[a-zA-Z]/g, '')
       .replace(/\r/g, '');
     const lines = cleaned.split('\n').map((line) => line.trimEnd());
-    const nonEmpty = lines.filter((line) => line.trim().length > 0);
+    const nonEmpty = lines.filter(line => line.trim().length > 0 &&
+      !/^(?:Performing one time database migration, may take a few minutes\.\.\.|sqlite-migration:.*|Database migration complete\.)$/.test(line.trim()));
     if (nonEmpty.length === 0) return '';
 
     let startIndex = 0;

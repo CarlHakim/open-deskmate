@@ -113,6 +113,7 @@ export default defineConfig(() => ({
               // Keep native/optional deps external for the Node runtime.
               external: [
                 'electron',
+                'node:sqlite',
                 'electron-store',
                 'keytar',
                 'node-pty',

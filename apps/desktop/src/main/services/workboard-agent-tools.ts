@@ -21,6 +21,7 @@ import {
   updateUsageProjectWorkItem,
 } from '../store/usageProjects';
 import { recordSystemAuditEvent } from './audit';
+import { listWorkboardBuildTestResults } from '../store/buildTaskHistory';
 
 export type WorkboardAgentToolAction =
   | 'list'
@@ -389,7 +390,8 @@ function runShow(data: Record<string, unknown>): WorkboardActionOutcome {
     const { item, project, columns } = findWorkItem(itemId);
     const column = columnForItem(item, columns);
     return {
-      result: { ok: true, action: 'show', project, column, item },
+      result: { ok: true, action: 'show', project, column, item,
+        ...(data.includeTestResults === true && { testResults: listWorkboardBuildTestResults(project.id).slice(0, 20) }) },
       audit: {
         title: `Showed Workboard item ${item.title}`,
         projectId: project.id,
@@ -443,6 +445,8 @@ function buildCreateInput(project: UsageProject, data: Record<string, unknown>):
     blockedReason: normalizeText(data.blockedReason, 300),
     tags: normalizeStringArray(data.tags, 20, 40),
     checklist: normalizeChecklist(data.checklist),
+    // The store validates criteria from both IPC and agent tool callers.
+    acceptanceCriteria: data.acceptanceCriteria as UsageProjectWorkItemInput['acceptanceCriteria'],
     notes,
     sources,
     sourceType: 'manual',
@@ -492,6 +496,7 @@ function buildUpdate(data: Record<string, unknown>, current: UsageProjectWorkIte
   if (hasOwn(data, 'blockedReason')) update.blockedReason = normalizeText(data.blockedReason, 300);
   if (hasOwn(data, 'archived')) update.archived = normalizeBoolean(data.archived);
   if (hasOwn(data, 'checklist')) update.checklist = normalizeChecklist(data.checklist);
+  if (hasOwn(data, 'acceptanceCriteria')) update.acceptanceCriteria = data.acceptanceCriteria as UsageProjectWorkItemUpdate['acceptanceCriteria'];
   return update;
 }
 

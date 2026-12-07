@@ -394,6 +394,30 @@ async function executeWorkboardTool(
   }
 }
 
+const acceptanceCriteriaSchema = {
+  type: 'array',
+  description: 'Full list of acceptance criteria. Preserve existing entries on update. Each criterion needs evidence before completion.',
+  items: {
+    type: 'object',
+    required: ['text'],
+    properties: {
+      id: { type: 'string', description: 'Keep existing IDs when editing.' },
+      text: { type: 'string', maxLength: 500 },
+      evidence: {
+        type: 'object',
+        required: ['kind'],
+        properties: {
+          kind: { type: 'string', enum: ['test', 'review', 'workboard', 'build-test'] },
+          sessionId: { type: 'string', description: 'Recorded Build test session ID from workboard_show.' },
+          runId: { type: 'string', description: 'Recorded Build test run ID from workboard_show.' },
+          url: { type: 'string', description: 'URL of the test result or external review.' },
+          itemId: { type: 'string', description: 'For workboard evidence, the review card ID in this project.' },
+        },
+      },
+    },
+  },
+};
+
 function workboardItemSelectorSchema(required: string[] = ['itemId']) {
   return {
     type: 'object',
@@ -955,7 +979,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       name: 'workboard_show',
       description:
         'Show one Workboard item with its notes, documents, sources, drawings, checklist lists, and project columns.',
-      inputSchema: workboardItemSelectorSchema(),
+      inputSchema: {
+        ...workboardItemSelectorSchema(),
+        properties: { ...workboardItemSelectorSchema().properties,
+          includeTestResults: { type: 'boolean', description: 'Include the latest 20 passing Build test results for this project.' },
+        },
+      },
     },
     {
       name: 'workboard_create',
@@ -967,6 +996,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           projectId: { type: 'string', description: 'Usage project id.' },
           title: { type: 'string', description: 'Short work item title.' },
           description: { type: 'string', description: 'Optional work item description or acceptance notes.' },
+          acceptanceCriteria: acceptanceCriteriaSchema,
           statusId: { type: 'string', description: 'Optional target status column id.' },
           statusName: { type: 'string', description: 'Optional target status column name.' },
           priority: { type: 'string', description: 'Optional priority: low, normal, high, urgent.' },
@@ -996,6 +1026,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           blocked: { type: 'boolean' },
           blockedReason: { type: 'string' },
           archived: { type: 'boolean' },
+          acceptanceCriteria: acceptanceCriteriaSchema,
         },
         required: ['itemId'],
       },

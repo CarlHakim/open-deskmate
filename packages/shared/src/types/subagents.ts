@@ -55,6 +55,7 @@ export interface SubagentExecutionPolicy {
 }
 
 export interface SubagentInheritedContext {
+  buildBudgetScopeId?: string;
   workingDirectory?: string;
   attachedFiles?: string[];
   privacyMode?: 'normal' | 'incognito';

@@ -164,17 +164,36 @@ describe('SettingsDialog Integration', () => {
       });
     });
 
-    it('should fetch initial data on open', async () => {
+    it('loads the selected category and defers unrelated settings until opened', async () => {
       // Arrange & Act
       renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
       await waitFor(() => {
         expect(mockGetApiKeys).toHaveBeenCalled();
-        expect(mockGetDebugMode).toHaveBeenCalled();
-        expect(mockGetVersion).toHaveBeenCalled();
         expect(mockGetSelectedModel).toHaveBeenCalled();
       });
+      expect(mockGetDebugMode).not.toHaveBeenCalled();
+      expect(mockGetVersion).not.toHaveBeenCalled();
+      const search = screen.getByPlaceholderText('Search settings...');
+      fireEvent.change(search, { target: { value: 'Developer' } });
+      await waitFor(() => expect(mockGetDebugMode).toHaveBeenCalledTimes(1));
+      fireEvent.change(search, { target: { value: 'About' } });
+      await waitFor(() => expect(mockGetVersion).toHaveBeenCalledTimes(1));
+      fireEvent.change(search, { target: { value: 'Developer' } });
+      await screen.findByTestId('settings-debug-toggle');
+      expect(mockGetDebugMode).toHaveBeenCalledTimes(1);
+    });
+
+    it('searches saved summary values in unopened sections', async () => {
+      mockGetVersion.mockResolvedValue('9.8.7');
+      render(<SettingsDialog {...defaultProps} />);
+      expect(mockGetVersion).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByPlaceholderText('Search settings...'), { target: { value: '9.8.7' } });
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { name: /^About/ })).toBeVisible();
+        expect(screen.getByText('Version 9.8.7')).toBeVisible();
+      }, { timeout: 5000 });
     });
 
     it('should not fetch data when dialog is closed', () => {

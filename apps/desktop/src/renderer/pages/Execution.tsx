@@ -104,7 +104,8 @@ SELECTED_MODEL_CHANGED_EVENT,
 import { filterSlashCommands, type SlashCommandDefinition } from '../lib/slash-commands';
 import { isWaitingForUser } from '../lib/waiting-detection';
 import { useAgentStore } from '../stores/agentStore';
-import { useAttachmentStore } from '../stores/attachmentStore';
+import { useChatAttachmentStore } from '../stores/attachmentStore';
+import { CHAT_PRIVACY_HELP, forgetRegularChatDraft, preparePrivateChatDraft, readRegularChatDraft, regularChatPath } from '@/lib/private-chat-draft';
 import { useFolderStore } from '../stores/folderStore';
 import { useSavedPromptsStore } from '../stores/savedPromptsStore';
 import { useTaskStore } from '../stores/taskStore';
@@ -1394,22 +1395,23 @@ interface FollowUpBarProps {
   agentId?: string;
   usageProjectId?: string | null;
   privacyMode?: 'normal' | 'incognito';
-  onPrivacyModeChange?: (mode: 'normal' | 'incognito') => void;
+  onPrivacyModeChange?: (mode: 'normal' | 'incognito', draft: string) => void;
+  attachmentStore: ReturnType<typeof useChatAttachmentStore>;
   slashCommands: SlashCommandDefinition[];
   translucentSurface?: boolean;
 }
 
 const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
   function FollowUpBar(
-    { isLoading, hasSession, currentTaskStatus, promptsCount, onSend, onStop, onOpenSavedPrompts, onOpenProjectWork, onUsageProjectChange, onPlanNextJobs, planningJobs, taskId, agentId, usageProjectId, privacyMode = 'normal', onPrivacyModeChange, slashCommands, translucentSurface = false },
+    { isLoading, hasSession, currentTaskStatus, promptsCount, onSend, onStop, onOpenSavedPrompts, onOpenProjectWork, onUsageProjectChange, onPlanNextJobs, planningJobs, taskId, agentId, usageProjectId, privacyMode = 'normal', onPrivacyModeChange, attachmentStore, slashCommands, translucentSurface = false },
     ref
   ) {
-    const [followUp, setFollowUp] = useState('');
+    const [followUp, setFollowUp] = useState(() => privacyMode === 'normal' ? readRegularChatDraft(taskId) : '');
+    useEffect(() => {
+      if (privacyMode === 'normal') forgetRegularChatDraft(taskId);
+    }, [privacyMode, taskId]);
     const [contextStats, setContextStats] = useState<ContextWindowEstimateResponse | null>(null);
-    const attachedFiles = useAttachmentStore((state) => state.files);
-    const addAttachedFiles = useAttachmentStore((state) => state.addFiles);
-    const removeAttachedFile = useAttachmentStore((state) => state.removeFile);
-    const clearAttachedFiles = useAttachmentStore((state) => state.clearFiles);
+    const { files: attachedFiles, addFiles: addAttachedFiles, removeFile: removeAttachedFile, clearFiles: clearAttachedFiles } = attachmentStore();
     const [workingFolder, setWorkingFolder] = useState<string | null>(null);
     const [selectedSlashIndex, setSelectedSlashIndex] = useState(0);
     const [selectedUsageProjectId, setSelectedUsageProjectId] = useState<string | null>(usageProjectId ?? null);
@@ -1444,8 +1446,8 @@ const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
     }, []);
 
     useEffect(() => {
-      promptHistoryEntriesRef.current = readPromptHistory(CHAT_PROMPT_HISTORY_STORAGE_KEY);
-    }, []);
+      promptHistoryEntriesRef.current = privacyMode === 'incognito' ? [] : readPromptHistory(CHAT_PROMPT_HISTORY_STORAGE_KEY);
+    }, [privacyMode]);
 
     useEffect(() => {
       setSelectedUsageProjectId(usageProjectId ?? null);
@@ -1561,6 +1563,7 @@ const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
         accomplish
           .estimateContextWindow({
             prompt: followUp,
+            privacyMode,
             taskId,
             agentId,
             attachedFiles: attachedFiles.length ? attachedFiles : undefined,
@@ -1579,7 +1582,7 @@ const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
         cancelled = true;
         clearTimeout(timeout);
       };
-    }, [accomplish, followUp, attachedFiles, agentId, taskId]);
+    }, [accomplish, followUp, attachedFiles, agentId, taskId, privacyMode]);
 
     const handleSubmit = useCallback(async () => {
       if (!followUp.trim()) return;
@@ -1847,14 +1850,14 @@ const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
 {onPrivacyModeChange && (
               <button
                 type="button"
-                onClick={() => onPrivacyModeChange(privacyMode === 'incognito' ? 'normal' : 'incognito')}
+                onClick={() => onPrivacyModeChange(privacyMode === 'incognito' ? 'normal' : 'incognito', followUp)}
                 disabled={isLoading}
                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-xs font-medium shadow-sm backdrop-blur-sm transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
                   privacyMode === 'incognito'
                     ? 'border-amber-500/60 bg-amber-500/20 text-amber-700'
                     : 'border-border/70 bg-background/85 text-foreground/80 hover:border-border hover:bg-background hover:text-foreground'
                 }`}
-                title="Toggle incognito mode for this task/session"
+                title={CHAT_PRIVACY_HELP}
                 aria-label="Toggle incognito mode for this task/session"
                 data-option-label="Incognito"
                 aria-pressed={privacyMode === 'incognito'}
@@ -2046,7 +2049,6 @@ export default function ExecutionPage() {
   const bottomScrollFrameRef = useRef<number | null>(null);
   const bottomScrollTimeoutsRef = useRef<number[]>([]);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
-  const [privacyMode, setPrivacyMode] = useState<'normal' | 'incognito'>('normal');
   const [taskRunCount, setTaskRunCount] = useState(0);
   const [activePromptNavigatorId, setActivePromptNavigatorId] = useState<string | null>(null);
   const [currentTool, setCurrentTool] = useState<string | null>(null);
@@ -2087,7 +2089,6 @@ export default function ExecutionPage() {
   const [subagentDetailMutating, setSubagentDetailMutating] = useState(false);
   const [subagentDetailMessageLimit, setSubagentDetailMessageLimit] = useState(SUBAGENT_DETAIL_TRANSCRIPT_INITIAL_LIMIT);
   const debugPanelRef = useRef<HTMLDivElement>(null);
-  const addAttachedFiles = useAttachmentStore((state) => state.addFiles);
   const autoFollowUpSentRef = useRef<Set<string>>(new Set());
   const { agents, activeAgentId, loadAgents, upsertAgent } = useAgentStore();
   const [chatAnswerAvatarsVisible, setChatAnswerAvatarsVisible] = useState(readChatAnswerAvatarVisible);
@@ -2113,7 +2114,7 @@ export default function ExecutionPage() {
     [subagentRuns]
   );
   const {
-    currentTask,
+    currentTask: loadedTask,
     loadTaskById,
     isLoading,
     error,
@@ -2130,22 +2131,17 @@ export default function ExecutionPage() {
     setupProgressTaskId,
     setupDownloadStep,
   } = useTaskStore();
+  const currentTask = loadedTask?.id === id ? loadedTask : null;
+  const privacyMode = currentTask?.privacyMode ?? 'normal';
+  const attachmentStore = useChatAttachmentStore(privacyMode === 'incognito');
+  const addAttachedFiles = attachmentStore(state => state.addFiles);
+  const originTaskId = typeof location.state?.originTaskId === 'string' ? location.state.originTaskId : undefined;
 
   useEffect(() => {
     if (subagentRuns.length === 0) {
       setSubagentPanelMinimized(false);
     }
   }, [subagentRuns.length]);
-
-  useEffect(() => {
-    if (currentTask?.privacyMode === 'incognito') {
-      setPrivacyMode('incognito');
-      return;
-    }
-    if (currentTask?.privacyMode === 'normal') {
-      setPrivacyMode('normal');
-    }
-  }, [currentTask?.privacyMode]);
 
   const taskAgentId = currentTask?.agentId || activeAgentId;
   const pluginSlashCommands = usePluginSlashCommands();
@@ -2739,7 +2735,7 @@ export default function ExecutionPage() {
       if (currentTask && shouldAutoFollowUp && !autoFollowUpSentRef.current.has(currentTask.id)) {
         autoFollowUpSentRef.current.add(currentTask.id);
         setTimeout(() => {
-          const attachmentState = useAttachmentStore.getState();
+          const attachmentState = attachmentStore.getState();
           const files = attachmentState.files.includes(filePath)
             ? attachmentState.files
             : [...attachmentState.files, filePath];
@@ -2750,7 +2746,7 @@ export default function ExecutionPage() {
         }, 0);
       }
     }
-  }, [addAttachedFiles]);
+  }, [addAttachedFiles, attachmentStore]);
 
   const setMessageScrollerRef = useCallback((ref: HTMLElement | Window | null) => {
     messageScrollerRef.current = ref instanceof HTMLElement ? ref : null;
@@ -3356,12 +3352,14 @@ export default function ExecutionPage() {
   ) => {
     if (!currentTask) return;
     const nextUsageProjectId = usageProjectId !== undefined ? usageProjectId : currentTask.usageProjectId ?? null;
-    if (hasSession || currentTask.status === 'interrupted') {
+    const changedPrivacy = mode !== (currentTask.privacyMode ?? 'normal');
+    if (!changedPrivacy && (hasSession || currentTask.status === 'interrupted')) {
       await sendFollowUp(message, files, nextUsageProjectId);
     } else {
       const task = await startTask({
         prompt: message,
-        taskId: currentTask.id,
+        taskId: changedPrivacy ? undefined : currentTask.id,
+        agentId: currentTask.agentId,
         workingDirectory: folder ?? undefined,
         attachedFiles: files,
         privacyMode: mode,
@@ -5141,8 +5139,15 @@ export default function ExecutionPage() {
       </AnimatePresence>
 
       {/* Follow-up input */}
+      {privacyMode === 'incognito' && (
+        <Button type="button" className="self-start" size="sm" variant="ghost"
+          onClick={() => navigate(regularChatPath(originTaskId))}>
+          <ArrowLeft className="size-4" />Return to regular chat
+        </Button>
+      )}
       {canInlinePrompt && (
         <FollowUpBar
+          key={currentTask.id}
           ref={followUpBarRef}
           isLoading={isLoading}
           hasSession={!!hasSession}
@@ -5150,13 +5155,21 @@ export default function ExecutionPage() {
           promptsCount={promptPickerCount}
           onSend={handleFollowUpSend}
           onStop={interruptTask}
-          onPlanNextJobs={handlePlanNextJobs}
+          onPlanNextJobs={privacyMode === 'incognito' ? undefined : handlePlanNextJobs}
           planningJobs={planningJobs}
           taskId={currentTask.id}
           agentId={currentTask.agentId}
           usageProjectId={currentTask.usageProjectId ?? null}
           privacyMode={privacyMode}
-          onPrivacyModeChange={setPrivacyMode}
+          attachmentStore={attachmentStore}
+          onPrivacyModeChange={(mode, draft) => {
+            if (mode === 'incognito') {
+              const state = preparePrivateChatDraft(currentTask.id, currentTask.agentId || activeAgentId, draft);
+              navigate('/incognito', { state });
+            } else {
+              navigate(regularChatPath(originTaskId));
+            }
+          }}
           slashCommands={executionSlashCommands}
           onOpenSavedPrompts={(mode) => {
             setSavedPromptsMode(mode);

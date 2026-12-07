@@ -13,6 +13,8 @@ export const taskConfigSchema = z.object({
   requiresBrowser: z.boolean().optional(),
   buildMode: z.boolean().optional(),
   buildWorkspaceRelativePath: z.string().optional(),
+  buildBudgetScopeId: z.string().min(1).max(128).optional(),
+  buildBaselineId: z.string().min(1).max(128).optional(),
   chrome: z.boolean().optional(),
 });
 
@@ -35,6 +37,8 @@ export const resumeSessionSchema = z.object({
     requiresBrowser: z.boolean().optional(),
     buildMode: z.boolean().optional(),
     buildWorkspaceRelativePath: z.string().optional(),
+    buildBudgetScopeId: z.string().min(1).max(128).optional(),
+    buildBaselineId: z.string().min(1).max(128).optional(),
   }).optional(),
   chrome: z.boolean().optional(),
 });

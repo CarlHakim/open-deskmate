@@ -43,6 +43,10 @@ export interface TaskConfig {
   buildMode?: boolean;
   /** Build mode workspace path relative to the agent workspace root. */
   buildWorkspaceRelativePath?: string;
+  /** Shared allowance of the Build history session, including delegated tasks. */
+  buildBudgetScopeId?: string;
+  /** Durable file checkpoint recording writes by this Build run. */
+  buildBaselineId?: string;
   /** Runtime speed preference for OpenCode model routing */
   speedMode?: 'fast' | 'balanced' | 'deep';
   /** Per-session/task privacy mode */
@@ -91,6 +95,8 @@ export interface Task {
   buildMode?: boolean;
   /** Build mode workspace path relative to the agent workspace root. */
   buildWorkspaceRelativePath?: string;
+  buildBudgetScopeId?: string;
+  buildBaselineId?: string;
 }
 
 export type TaskActivityKind =
@@ -161,6 +167,8 @@ export interface TaskMessage {
 
 export interface TaskResult {
   status: 'success' | 'error' | 'interrupted';
+  /** The Build guard confirmed that this turn sent no provider requests. */
+  buildNoRequestsDispatched?: true;
   sessionId?: string;
   durationMs?: number;
   error?: string;

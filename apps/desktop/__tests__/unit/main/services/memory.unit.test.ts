@@ -267,6 +267,22 @@ describe('memory service', () => {
     expect(buildMemoryPrompt(undefined, { prompt: 'Review' })).not.toContain(recent);
   });
 
+  it('keeps preferences and selects at most two matching earlier conversations in focused Chat', () => {
+    const date = new Date().toISOString().slice(0, 10);
+    for (const [name, text] of [
+      ['lantern', 'The Lantern colour is apricot.'], ['materials', 'Lantern frame measurements'],
+      ['sewing', 'Sewing pattern for a waistcoat.'], ['gardening', 'Compost temperatures.'],
+    ]) saveMemoryFile('snapshot', text, undefined, undefined, `${date}-${name}.md`);
+    saveMemoryFile('user', 'Prefer short replies.');
+    const focused = buildMemoryPrompt(undefined, undefined, 'What did we decide for the lantern?');
+    expect(focused).toContain('Prefer short replies.');
+    expect(focused).toContain('apricot');
+    expect(focused).toContain('frame measurements');
+    expect(focused).not.toContain('waistcoat');
+    expect(buildMemoryPrompt(undefined, undefined, '你好')).not.toContain('apricot');
+    expect(buildMemoryPrompt()).toContain('waistcoat');
+  });
+
   it('manages session snapshots through state, search, delete, and rollback', () => {
     const fileName = '2026-06-22-launch-plan.md';
     const snapshotContent = [
@@ -357,6 +373,27 @@ describe('memory service', () => {
     const snapshotPath = await saveSessionMemorySnapshot(createTask({ buildMode: true, id: 'abc' }));
     expect(snapshotPath).toMatch(/-build-abc\.md$/);
     expect(generateTaskSummary).not.toHaveBeenCalled();
+  });
+
+  it('reuses the existing chat title and keeps the conversation in the snapshot', async () => {
+    const { generateTaskSummary } = await import('@main/services/summarizer');
+    vi.mocked(generateTaskSummary).mockClear();
+    const task = createTask({ summary: 'Plan / workshop: agenda' });
+    const snapshotPath = await saveSessionMemorySnapshot(task);
+
+    expect(snapshotPath).toMatch(/-plan-workshop-agenda\.md$/);
+    expect(generateTaskSummary).not.toHaveBeenCalled();
+    expect(fs.readFileSync(snapshotPath!, 'utf-8')).toContain(task.messages[1].content);
+  });
+
+  it.each([undefined, '   ', '…'])('generates a snapshot title for unusable chat title %j', async (summary) => {
+    const { generateTaskSummary } = await import('@main/services/summarizer');
+    vi.mocked(generateTaskSummary).mockClear();
+    const task = createTask({ summary });
+    const snapshotPath = await saveSessionMemorySnapshot(task, 'main');
+
+    expect(snapshotPath).toMatch(/-summary\.md$/);
+    expect(generateTaskSummary).toHaveBeenCalledWith(expect.stringContaining(task.messages[0].content), 'main');
   });
 
   it('records session snapshots with source-task links and sanitized content', async () => {

@@ -13,6 +13,7 @@ import type {
   AppConnectorRuntimeStatus,
   AppConnectorRuntimeTestResult,
   BuildBuildRequest,
+  BuildTokenBudgetStatus,
   BuildDiffEnforcementMode,
   BuildGitActionResult,
   BuildGitBackupBranch,
@@ -95,6 +96,7 @@ import type {
   UsageProjectSummary,
   UsageProjectUpdate,
   UsageProjectWorkItem,
+  WorkboardBuildTestResult,
   UsageProjectWorkItemInput,
   UsageProjectWorkItemUpdate,
   ChecklistListPromptGenerateRequest,
@@ -237,6 +239,8 @@ const accomplishAPI = {
     ipcRenderer.invoke('task:start', config),
   cancelTask: (taskId: string): Promise<void> =>
     ipcRenderer.invoke('task:cancel', taskId),
+  steerBuildTask: (payload: { agentId: string; taskId: string; text: string }): Promise<void> =>
+    ipcRenderer.invoke('build-mode:steer', payload),
   interruptTask: (taskId: string): Promise<void> =>
     ipcRenderer.invoke('task:interrupt', taskId),
   getTask: (taskId: string, agentId?: string): Promise<unknown> =>
@@ -292,6 +296,8 @@ const accomplishAPI = {
       requiresBrowser?: boolean;
       buildMode?: boolean;
       buildWorkspaceRelativePath?: string;
+      buildBudgetScopeId?: string;
+      buildBaselineId?: string;
     }
   ): Promise<unknown> =>
     ipcRenderer.invoke('session:resume', sessionId, prompt, taskId, attachedFiles, privacyMode, usageProjectId, options),
@@ -302,6 +308,7 @@ const accomplishAPI = {
 
   // Context window estimation (for live indicator in chat composer)
   estimateContextWindow: (payload: {
+    privacyMode?: 'normal' | 'incognito';
     prompt: string;
     taskId?: string;
     agentId?: string;
@@ -352,6 +359,8 @@ const accomplishAPI = {
     ipcRenderer.invoke('usage:project-budget-status:get', payload),
   listUsageProjectWorkItems: (payload: { projectId: string; includeArchived?: boolean }): Promise<UsageProjectWorkItem[]> =>
     ipcRenderer.invoke('usage:project-work-items:list', payload),
+  listWorkboardBuildTestResults: (projectId: string): Promise<WorkboardBuildTestResult[]> =>
+    ipcRenderer.invoke('usage:project-work-items:test-results', projectId),
   createUsageProjectWorkItem: (input: UsageProjectWorkItemInput): Promise<UsageProjectWorkItem> =>
     ipcRenderer.invoke('usage:project-work-items:create', input),
   updateUsageProjectWorkItem: (itemId: string, update: UsageProjectWorkItemUpdate): Promise<UsageProjectWorkItem> =>
@@ -807,7 +816,9 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:git:mismatch:resolve', payload),
   initBuildGitRepository: (payload: { agentId: string; relativePath?: string }): Promise<BuildGitActionResult> =>
     ipcRenderer.invoke('build-mode:git:init', payload),
-  commitBuildGitChanges: (payload: { agentId: string; relativePath?: string; message: string }): Promise<BuildGitActionResult> =>
+  getBuildTaskCommitSelection: (payload: { agentId: string; relativePath?: string; baselineId: string }): Promise<Record<string, string>> =>
+    ipcRenderer.invoke('build-mode:git:commit-selection', payload),
+  commitBuildGitChanges: (payload: { agentId: string; relativePath?: string; message: string; paths?: string[]; review?: { baselineId: string; files: Record<string, string> } }): Promise<BuildGitActionResult> =>
     ipcRenderer.invoke('build-mode:git:commit', payload),
   addBuildGitRemote: (payload: { agentId: string; relativePath?: string } & BuildGitRemoteInput): Promise<BuildGitActionResult> =>
     ipcRenderer.invoke('build-mode:git:remote:add', payload),
@@ -851,8 +862,10 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:git:restore-backup', payload),
   listBuildGitReflog: (payload: { agentId: string; relativePath?: string }): Promise<{ entries: BuildGitReflogEntry[]; summary: BuildGitSummary }> =>
     ipcRenderer.invoke('build-mode:git:reflog:list', payload),
-  captureBuildWorkspaceBaseline: (payload: { agentId: string; relativePath?: string }): Promise<BuildWorkspaceBaselineCaptureResult> =>
+  captureBuildWorkspaceBaseline: (payload: { agentId: string; relativePath?: string; scopeId?: string }): Promise<BuildWorkspaceBaselineCaptureResult> =>
     ipcRenderer.invoke('build-mode:workspace:baseline:capture', payload),
+  listBuildWorkspaceBaselines: (payload: { agentId: string; relativePath: string; scopeId: string }): Promise<BuildWorkspaceBaselineCaptureResult[]> =>
+    ipcRenderer.invoke('build-mode:workspace:baseline:list', payload),
   resolveBuildWorkspaceBaseline: (payload: { agentId: string; baselineId: string; decision: 'approve' | 'reject' }): Promise<BuildWorkspaceBaselineResolveResult> =>
     ipcRenderer.invoke('build-mode:workspace:baseline:resolve', payload),
   exportBuildWorkspaceZip: (payload: { agentId: string; relativePath?: string; suggestedName?: string }): Promise<{ ok: boolean; filePath?: string; cancelled?: boolean }> =>
@@ -869,6 +882,10 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:history:list', payload),
   getBuildTaskHistorySession: (payload: { sessionId: string }): Promise<BuildTaskSession | null> =>
     ipcRenderer.invoke('build-mode:history:get', payload),
+  getBuildTokenBudget: (scopeId: string): Promise<BuildTokenBudgetStatus> =>
+    ipcRenderer.invoke('build-mode:token-budget:get', scopeId),
+  setBuildTokenBudget: (scopeId: string, limit: number): Promise<BuildTokenBudgetStatus> =>
+    ipcRenderer.invoke('build-mode:token-budget:set', scopeId, limit),
   createBuildTaskHistorySession: (payload: BuildTaskSessionCreateInput): Promise<BuildTaskSession> =>
     ipcRenderer.invoke('build-mode:history:create', payload),
   updateBuildTaskHistorySession: (payload: BuildTaskSessionUpdateInput): Promise<BuildTaskSession> =>

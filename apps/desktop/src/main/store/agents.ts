@@ -282,6 +282,7 @@ function createDefaultAgent(now: string): AgentProfile {
     autoSkillAutoPromoteLowRisk: DEFAULT_AUTO_SKILL_AUTO_PROMOTE_LOW_RISK,
     toolsetIds: [...DEFAULT_AGENT_TOOLSET_IDS],
     skillAutomationMode: DEFAULT_SKILL_AUTOMATION_MODE,
+    chatRecallMode: 'full',
     memoryWriteMode: DEFAULT_MEMORY_WRITE_MODE,
     memoryNotificationsEnabled: DEFAULT_MEMORY_NOTIFICATIONS_ENABLED,
     subagentsEnabled: DEFAULT_SUBAGENTS_ENABLED,
@@ -372,6 +373,7 @@ export function listAgents(): AgentProfile[] {
       autoSkillAutoPromoteLowRisk: agent.autoSkillAutoPromoteLowRisk ?? DEFAULT_AUTO_SKILL_AUTO_PROMOTE_LOW_RISK,
       toolsetIds: normalizeToolsetIds(agent.toolsetIds),
       skillAutomationMode: normalizeSkillAutomationMode(agent.skillAutomationMode, agent.autoSkillEnabled),
+      chatRecallMode: agent.chatRecallMode === 'focused' ? 'focused' : 'full',
       memoryWriteMode: normalizeMemoryWriteMode(agent.memoryWriteMode),
       memoryNotificationsEnabled: agent.memoryNotificationsEnabled ?? DEFAULT_MEMORY_NOTIFICATIONS_ENABLED,
       subagentsEnabled: agent.subagentsEnabled ?? DEFAULT_SUBAGENTS_ENABLED,
@@ -411,6 +413,7 @@ export function listAgents(): AgentProfile[] {
       || next.autoSkillAutoPromoteLowRisk !== agent.autoSkillAutoPromoteLowRisk
       || JSON.stringify(next.toolsetIds) !== JSON.stringify(agent.toolsetIds ?? DEFAULT_AGENT_TOOLSET_IDS)
       || next.skillAutomationMode !== agent.skillAutomationMode
+      || next.chatRecallMode !== agent.chatRecallMode
       || next.memoryWriteMode !== agent.memoryWriteMode
       || next.memoryNotificationsEnabled !== agent.memoryNotificationsEnabled
       || next.subagentsEnabled !== agent.subagentsEnabled
@@ -646,6 +649,7 @@ export function upsertAgent(config: AgentConfig): AgentProfile {
       skillAutomationMode: hasSkillAutomationMode
         ? normalizeSkillAutomationMode(config.skillAutomationMode, config.autoSkillEnabled)
         : normalizeSkillAutomationMode(agents[existingIndex].skillAutomationMode, agents[existingIndex].autoSkillEnabled),
+      chatRecallMode: config.chatRecallMode ?? agents[existingIndex].chatRecallMode ?? 'full',
       memoryWriteMode: hasMemoryWriteMode
         ? normalizeMemoryWriteMode(config.memoryWriteMode)
         : normalizeMemoryWriteMode(agents[existingIndex].memoryWriteMode),
@@ -754,6 +758,7 @@ export function upsertAgent(config: AgentConfig): AgentProfile {
     skillAutomationMode: hasSkillAutomationMode
       ? normalizeSkillAutomationMode(config.skillAutomationMode, config.autoSkillEnabled)
       : DEFAULT_SKILL_AUTOMATION_MODE,
+    chatRecallMode: config.chatRecallMode ?? 'full',
     memoryWriteMode: hasMemoryWriteMode
       ? normalizeMemoryWriteMode(config.memoryWriteMode)
       : DEFAULT_MEMORY_WRITE_MODE,
