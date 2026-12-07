@@ -2,10 +2,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { createUpgradeSeedProvider } = require('../../../scripts/upgrade-chat-provider.cjs');
+const { createUpgradeSeedProvider, rejectProxyTunnel } = require('../../../scripts/upgrade-chat-provider.cjs');
 let sandbox: string;
 let fixture: Awaited<ReturnType<typeof createUpgradeSeedProvider>>;
 const prompt = 'Release fixture question';
@@ -20,6 +21,16 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   await fixture.close();
   await rm(sandbox, { recursive: true, force: true });
+});
+
+it('tolerates a proxy client resetting its CONNECT socket while the 403 is being written', () => {
+  const socket = Object.assign(new EventEmitter(), { destroy: vi.fn(), end: vi.fn() });
+  socket.end.mockImplementation(() => {
+    socket.emit('error', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+  });
+  rejectProxyTunnel({}, socket);
+  expect(socket.end).toHaveBeenCalledWith('HTTP/1.1 403 Forbidden\r\n\r\n');
+  expect(socket.destroy).toHaveBeenCalledOnce();
 });
 
 it('refuses to dispatch when an archived title generator could use a saved provider key', async () => {

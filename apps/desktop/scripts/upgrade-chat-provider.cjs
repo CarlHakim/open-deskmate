@@ -4,6 +4,12 @@ const { mkdir } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { isAbsolute, join } = require('node:path');
 
+function rejectProxyTunnel(_request, socket) {
+  // Node hands CONNECT sockets to the listener. A proxy client may reset while we send the rejection.
+  socket.on('error', () => socket.destroy());
+  socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+}
+
 async function createUpgradeSeedProvider(sandbox) {
   assert(isAbsolute(sandbox), 'The upgrade fixture needs an absolute sandbox path');
   const runtime = join(sandbox, 'seed-runtime-' + randomUUID());
@@ -47,7 +53,7 @@ async function createUpgradeSeedProvider(sandbox) {
       res.end('data: [DONE]\n\n');
     } catch { res.writeHead(400).end(); }
   });
-  server.on('connect', (_req, socket) => socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'));
+  server.on('connect', rejectProxyTunnel);
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -102,4 +108,4 @@ async function createUpgradeSeedProvider(sandbox) {
   };
 }
 
-module.exports = { createUpgradeSeedProvider };
+module.exports = { createUpgradeSeedProvider, rejectProxyTunnel };
