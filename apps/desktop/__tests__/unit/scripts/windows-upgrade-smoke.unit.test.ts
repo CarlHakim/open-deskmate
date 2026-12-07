@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { closeAndWait, conversationMessages, runWithCleanup, usesInstalledProfile, waitForCompletedTask } = require('../../../scripts/smoke-windows-package.cjs');
+const { closeAndWait, conversationMessages, requireSeedTranscript, runWithCleanup, smokeEnvironment, usesInstalledProfile, waitForCompletedTask } = require('../../../scripts/smoke-windows-package.cjs');
 const hosted = { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted', RUNNER_OS: 'Windows' };
 const success = { code: 0, signal: null };
 const closed = new Error('Target page, context or browser has been closed');
@@ -79,6 +79,27 @@ describe('Windows release smoke', () => {
     }
     await expect(waitForCompletedTask(() => new Promise(() => {}), 25, 1)).rejects.toThrow('Timed out');
     await expect(waitForCompletedTask(() => Promise.resolve({ status: 'running' }), 25, 1)).rejects.toThrow('Timed out');
+  });
+
+  it('keeps GitHub and signing credentials out of the launched app', () => {
+    const base = {
+      Path: 'C:/mock/bin', GH_TOKEN: 'fixture', Github_Token: 'fixture', WIN_CSC_LINK: 'fixture',
+      WIN_CSC_KEY_PASSWORD: 'fixture', CSC_LINK: 'fixture', CSC_KEY_PASSWORD: 'fixture', ACTIONS_RUNTIME_TOKEN: 'fixture',
+    };
+    expect(smokeEnvironment(base, { E2E_MOCK_TASK_EVENTS: '0' })).toEqual({
+      Path: 'C:/mock/bin', E2E_MOCK_TASK_EVENTS: '0', CLEAN_START: '0',
+    });
+  });
+
+  it('requires the real local model reply to follow the saved user prompt before upgrade', () => {
+    const prompt = 'Verify my saved chat';
+    const answer = 'Loopback reply with a unique marker';
+    const user = { type: 'user', content: prompt };
+    const assistant = { type: 'assistant', content: answer };
+    expect(requireSeedTranscript({ messages: [user, assistant] }, prompt, answer)).toEqual([user, assistant]);
+    expect(() => requireSeedTranscript({ messages: [user] }, prompt, answer)).toThrow('exact reply');
+    expect(() => requireSeedTranscript({ messages: [assistant, user] }, prompt, answer)).toThrow('exact reply');
+    expect(() => requireSeedTranscript({ messages: [user, { type: 'assistant', content: 'Mock response' }] }, prompt, answer)).toThrow('exact reply');
   });
 
   it('preserves ordered user and assistant messages as the older version saved them', () => {

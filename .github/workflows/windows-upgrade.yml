@@ -6,6 +6,7 @@ on:
       - '.github/workflows/windows-upgrade.yml'
       - 'apps/desktop/package.json'
       - 'apps/desktop/scripts/*win*'
+      - 'apps/desktop/scripts/upgrade-chat-provider.cjs'
       - 'apps/desktop/scripts/package.cjs'
       - 'apps/desktop/scripts/after-pack.cjs'
   workflow_dispatch:

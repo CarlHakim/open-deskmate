@@ -13,7 +13,16 @@ function git(workspace, ...args) {
   return execFileSync('git', ['-c', 'core.autocrlf=false', ...args], { cwd: workspace, encoding: 'utf8' }).trimEnd();
 }
 
-async function checkProfile(page, profile, action) {
+function requireSeedTranscript(task, prompt, answer) {
+  const messages = conversationMessages(task);
+  const promptIndex = messages.findIndex(message => message.type === 'user' && message.content === prompt);
+  assert.ok(promptIndex >= 0, 'The previous build must save the user prompt');
+  assert.ok(answer && messages.slice(promptIndex + 1).some(message => message.type === 'assistant' && message.content === answer),
+    'The previous build must save the exact reply from the local model after the prompt');
+  return messages;
+}
+
+async function checkProfile(page, profile, action, seedProvider) {
   const sandbox = dirname(profile);
   const manifest = join(sandbox, 'upgrade-fixture.json');
   if (action === 'portable') {
@@ -39,17 +48,13 @@ async function checkProfile(page, profile, action) {
     const changed = `Unsaved to Git: ${randomUUID()}\n`;
     await writeFile(file, changed);
     const prompt = promptPrefix + randomUUID();
-    const id = await page.evaluate(async ({ prompt, workspace }) => {
+    await page.evaluate(async workspace => {
       await window.accomplish.setDebugMode(true);
       await window.accomplish.setWorkspaceRoot(workspace);
-      const task = await window.accomplish.startTask({ prompt });
-      return task.id;
-    }, { prompt, workspace });
-    const chat = await waitForCompletedTask(() => page.evaluate(id => window.accomplish.getTask(id), id));
-    const messages = conversationMessages(chat);
-    assert.ok(messages.some(message => message.type === 'user' && message.content === prompt),
-      'The previous build must persist the chat in its task history');
-    console.log(`Previous build persisted ${messages.filter(message => message.type === 'assistant').length} assistant replies.`);
+    }, workspace);
+    const { id, task, answer } = await seedProvider.seedReleaseConversation({ page, workspace, prompt, waitForCompletedTask });
+    const messages = requireSeedTranscript(task, prompt, answer);
+    console.log('The previous build saved the user prompt and the reply from the local model.');
     await writeFile(manifest, JSON.stringify({
       id, prompt, messages, workspace, changed, head: git(workspace, 'rev-parse', 'HEAD'),
     }), { flag: 'wx' });
@@ -156,6 +161,15 @@ async function runWithCleanup(run, cleanup) {
   await cleanup();
 }
 
+function smokeEnvironment(base, overrides) {
+  const env = { ...base, ...overrides, CLEAN_START: '0' };
+  // Only the verifier needs the GitHub download token and packaging credentials.
+  for (const key of Object.keys(env)) {
+    if (/^(GH_TOKEN|GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|(?:WIN_)?CSC_(?:LINK|KEY_PASSWORD))$/i.test(key)) delete env[key];
+  }
+  return env;
+}
+
 async function smoke(executable, profile, expectedVersion, action, scope) {
   if (!isAbsolute(profile) || !['seed', 'preserve', 'portable'].includes(action)) throw new Error('Expected an absolute test profile and a valid smoke mode');
   const installed = usesInstalledProfile(scope, action, process.platform, process.env);
@@ -176,24 +190,28 @@ async function smoke(executable, profile, expectedVersion, action, scope) {
   // Let installed releases find their normal data after NSIS upgrades on the disposable runner.
   // Local and portable smoke runs always use a fresh, explicit test profile.
   const port = installed ? await unusedLoopbackPort() : 0;
-  const app = spawn(executable, [
-    '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`,
-    ...(installed ? [] : [`--user-data-dir=${profile}`]), '--e2e-skip-auth', '--e2e-mock-tasks',
-  ], {
-    windowsHide: true, stdio: 'ignore',
-    env: {
-      ...process.env, CLEAN_START: '0',
-      ...(installed ? {} : { APPDATA: appData, LOCALAPPDATA: localAppData, USERPROFILE: home, HOME: home }),
-    },
-  });
-  const exit = new Promise((resolve, reject) => {
-    app.once('exit', (code, signal) => resolve({ code, signal }));
-    app.once('error', reject);
-  });
-  // The portable launcher extracts the application and its bundled tools before Electron starts.
-  const deadline = Date.now() + (action === 'portable' ? 300000 : 120000);
+  const seedProvider = action === 'seed'
+    ? await require('./upgrade-chat-provider.cjs').createUpgradeSeedProvider(dirname(profile))
+    : undefined;
+  let app;
   let browser;
   await runWithCleanup(async () => {
+    const childEnv = smokeEnvironment(process.env, {
+      ...(installed ? {} : { APPDATA: appData, LOCALAPPDATA: localAppData, USERPROFILE: home, HOME: home }),
+      ...seedProvider?.env,
+      E2E_MOCK_TASK_EVENTS: seedProvider ? '0' : '1',
+    });
+    app = spawn(executable, [
+      '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`,
+      ...(installed ? [] : [`--user-data-dir=${profile}`]), '--e2e-skip-auth',
+      ...(seedProvider ? [] : ['--e2e-mock-tasks']),
+    ], { windowsHide: true, stdio: 'ignore', env: childEnv });
+    const exit = new Promise((resolve, reject) => {
+      app.once('exit', (code, signal) => resolve({ code, signal }));
+      app.once('error', reject);
+    });
+    // The portable launcher extracts its bundled tools before Electron starts.
+    const deadline = Date.now() + (action === 'portable' ? 300000 : 120000);
     while (Date.now() < deadline && !browser) {
       if (app.exitCode !== null) throw new Error(`The app exited with code ${app.exitCode}`);
       try {
@@ -209,13 +227,15 @@ async function smoke(executable, profile, expectedVersion, action, scope) {
     await page.waitForFunction(() => window.accomplish && document.querySelector('#root')?.childElementCount > 0);
     const version = await page.evaluate(() => window.accomplish.getVersion());
     if (version !== expectedVersion) throw new Error(`Expected version ${expectedVersion}, found ${version}`);
-    await checkProfile(page, profile, action);
+    await checkProfile(page, profile, action, seedProvider);
     await closeAndWait(browser, exit, action === 'portable' ? 120000 : 20000);
   }, async () => {
-    if (app.pid && app.exitCode === null && app.signalCode === null) app.kill();
-    if (browser?.isConnected()) {
-      await withTimeout(browser.close(), 3000, 'Timed out disconnecting the smoke test browser');
-    }
+    await runWithCleanup(async () => {
+      if (app?.pid && app.exitCode === null && app.signalCode === null) app.kill();
+      if (browser?.isConnected()) {
+        await withTimeout(browser.close(), 3000, 'Timed out disconnecting the smoke test browser');
+      }
+    }, async () => { await seedProvider?.close(); });
   });
 }
 
@@ -226,4 +246,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { closeAndWait, conversationMessages, runWithCleanup, usesInstalledProfile, waitForCompletedTask };
+module.exports = { closeAndWait, conversationMessages, requireSeedTranscript, runWithCleanup, smokeEnvironment, usesInstalledProfile, waitForCompletedTask };
