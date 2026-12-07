@@ -6,6 +6,7 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron';
+import type { HarnessLabCommand, HarnessLabScope, HarnessLabView } from '@accomplish/shared';
 import type {
   AppConnectorExtensionConfig,
   AppConnectorExtensionConfigInput,
@@ -71,6 +72,7 @@ import type {
   PermissionResponse,
   ModelConfig,
   ProviderConfig,
+  Task,
   TaskConfig,
   AutomationDraftRequest,
   AutomationDraftResult,
@@ -298,6 +300,7 @@ const accomplishAPI = {
       buildWorkspaceRelativePath?: string;
       buildBudgetScopeId?: string;
       buildBaselineId?: string;
+      buildDeliverables?: import('@accomplish/shared').TaskConfig['buildDeliverables'];
     }
   ): Promise<unknown> =>
     ipcRenderer.invoke('session:resume', sessionId, prompt, taskId, attachedFiles, privacyMode, usageProjectId, options),
@@ -773,6 +776,8 @@ const accomplishAPI = {
     ipcRenderer.on('build-mode:terminal:entry', listener);
     return () => ipcRenderer.removeListener('build-mode:terminal:entry', listener);
   },
+  harnessLab: (scope: HarnessLabScope, command: HarnessLabCommand): Promise<HarnessLabView> =>
+    ipcRenderer.invoke('harness-lab:command', scope, command),
   getBuildWorkspaceRoot: (payload: { agentId: string }): Promise<{ workspaceRoot: string }> =>
     ipcRenderer.invoke('build-mode:workspace:root', payload),
   openBuildWorkspacePath: (payload: { agentId: string; relativePath?: string }): Promise<{ ok: boolean; path: string; error?: string }> =>
@@ -781,6 +786,14 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:workspace:reveal', payload),
   getBuildWorkspaceFingerprint: (payload: { agentId: string; relativePath?: string }): Promise<BuildWorkspaceFingerprint> =>
     ipcRenderer.invoke('build-mode:workspace:fingerprint', payload),
+  inspectBuildScope: (payload: { agentId: string; relativePath?: string }): Promise<import('@accomplish/shared').BuildScopeInspection> =>
+    ipcRenderer.invoke('build-mode:workspace:inspect-scope', payload),
+  checkBuildInputPaths: (payload: { agentId: string; relativePath: string; paths: string[] }): Promise<string[]> =>
+    ipcRenderer.invoke('build-mode:workspace:check-inputs', payload),
+  saveBuildScope: (payload: { agentId: string; relativePath: string; checkpoint: string; scopeId: string; record: import('@accomplish/shared').BuildScopeRecord }): Promise<void> =>
+    ipcRenderer.invoke('build-mode:workspace:save-scope', payload),
+  decideBuildReview: (payload: { agentId: string; taskId: string; reviewId: string; accept: boolean; feedback?: string }): Promise<Task> =>
+    ipcRenderer.invoke('build-mode:workspace:decide-review', payload),
   getBuildWorkspaceTree: (payload: { agentId: string; relativePath?: string; depth?: number; includeHidden?: boolean; maxEntries?: number }): Promise<BuildFileTreeNode> =>
     ipcRenderer.invoke('build-mode:files:tree', payload),
   readBuildWorkspaceFile: (payload: { agentId: string; relativePath: string; workspaceRelativePath?: string }): Promise<BuildWorkspaceFileContent> =>

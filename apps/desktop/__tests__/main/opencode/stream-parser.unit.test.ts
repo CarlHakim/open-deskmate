@@ -463,6 +463,24 @@ describe('StreamParser', () => {
   });
 
   describe('buffer overflow protection', () => {
+    it('caps fragmented multibyte strings and recovers the next complete reply once', () => {
+      const limited = new StreamParser(80);
+      limited.on('error', errorHandler);
+      limited.on('message', messageHandler);
+      limited.feed('{"type":"text","part":{"text":"');
+      limited.feed('🌺'.repeat(20));
+      limited.feed('\n{"ty');
+      limited.feed('pe":"text","part":{"text":"after"}}\n');
+      expect(errorHandler).toHaveBeenCalledOnce();
+      expect(messageHandler).toHaveBeenCalledExactlyOnceWith({ type: 'text', part: {text: 'after'} });
+    });
+
+    it('skips malformed protocol events and resynchronizes an unclosed envelope across chunk boundaries', () => {
+      parser.feed('{"type":"tool_use","part":{"state":17}}\n{"type":"text","part":{"text":"lost\n{');
+      parser.feed('"type":"text","part":{"text":"final"}}\n');
+      expect(errorHandler).toHaveBeenCalledTimes(2);
+      expect(messageHandler).toHaveBeenCalledExactlyOnceWith({type: 'text', part: {text: 'final'}});
+    });
     it('should emit error and truncate buffer when exceeding max size', () => {
       // Arrange
       const maxBufferSize = 10 * 1024 * 1024; // 10MB

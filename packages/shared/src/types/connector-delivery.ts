@@ -33,6 +33,8 @@ export type ConnectorDeliveryMediaOutcome =
 export interface ConnectorDeliveryChunkRecord {
   index: number;
   length: number;
+  digest?: string;
+  retrySafe?: boolean;
   status: ConnectorDeliveryChunkStatus;
   sentAt?: string;
   error?: string;
@@ -57,6 +59,8 @@ export interface ConnectorDeliveryAttachmentRecord {
   url?: string;
   dataUrl?: string;
   contentHash?: string;
+  /** SHA-256 of local bytes actually submitted in a confirmed upload. */
+  uploadedSha256?: string;
   explicitReference?: boolean;
   historical?: boolean;
   fallbackText?: string;

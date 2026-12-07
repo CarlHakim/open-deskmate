@@ -30,10 +30,13 @@ beforeEach(() => {
 });
 it('dispatches the generated handoff with custom instructions and reserves assignment space', async () => {
   state.runs.old.ownedPaths = ['src'];
+  state.runs.old.assignment = { shape: 'dependent', specialistRole: 'editor', requiredToolsets: ['coding'], attachments: ['source.txt'], contextRunIds: ['report'] };
+  state.runs.old.dependsOnRunIds = ['producer'];
   await replaceSubagentRun({ runId: 'old', instruction: 'Inspect README' });
   expect(state.prompt.mock.calls[0][2]).toBe('Inspect README');
   expect(state.prompt.mock.calls[0][3]).toBeLessThan(8000);
   expect(state.spawn.mock.calls[0][0].task).toBe('Mandatory handoff plus custom instruction');
+  expect(state.spawn.mock.calls[0][0]).toMatchObject({ assignment: state.runs.old.assignment, dependsOnRunIds: ['producer'] });
 });
 it('returns the same replacement for concurrent calls and later retries on the original', async () => {
   const results = await Promise.all([replaceSubagentRun({ runId: 'old' }), replaceSubagentRun({ runId: 'old' })]);

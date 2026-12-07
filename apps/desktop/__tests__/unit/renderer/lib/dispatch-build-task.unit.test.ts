@@ -1,6 +1,19 @@
 import { expect, it, vi } from 'vitest';
 import { dispatchBuildTask } from '@/lib/dispatch-build-task';
 
+it('uses the new request outputs on a follow-up and the original outputs on a repair', async () => {
+  const api = { startTask: vi.fn().mockResolvedValue({}), resumeSession: vi.fn().mockResolvedValue({}) };
+  const buildDeliverables = [{ path: 'summary.json', operation: 'create' as const }];
+  const run = { scopeId: 'session', agentId: 'agent', prompt: 'Create summary.json', workingDirectory: '/work',
+    workspaceRelativePath: '.', usageProjectId: null, baselineId: 'checkpoint', buildDeliverables };
+  await dispatchBuildTask(api, run);
+  expect(api.startTask).toHaveBeenLastCalledWith(expect.objectContaining({ buildDeliverables }));
+  await dispatchBuildTask(api, { ...run, buildDeliverables: [], resume: { sessionId: 'model', taskId: 'task' } });
+  expect(api.resumeSession.mock.lastCall?.at(-1)).not.toHaveProperty('buildDeliverables');
+  await dispatchBuildTask(api, { ...run, buildDeliverables: [], budgetPausedTask: { id: 'task', sessionId: 'model', prompt: run.prompt, buildDeliverables } });
+  expect(api.resumeSession.mock.lastCall?.at(-1)).toMatchObject({ buildDeliverables, buildBaselineId: 'checkpoint' });
+});
+
 it('keeps new runs, resumed turns and automatic repair on the same history allowance', async () => {
   const startTask = vi.fn().mockResolvedValue({ id: 'initial' });
   const resumeSession = vi.fn().mockResolvedValue({ id: 'resumed' });

@@ -5,6 +5,8 @@
  * Exposes Build mode runtime inspection tools to the active OpenCode task.
  */
 
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import { createToolCatalog, invalidToolInput } from '../../shared/tool-catalog.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -18,12 +20,7 @@ const API_URL = `http://127.0.0.1:${API_PORT}/build-runtime`;
 const AGENT_ID = (process.env.ACCOMPLISH_AGENT_ID || '').trim().toLowerCase();
 const WORKSPACE_RELATIVE_PATH = (process.env.ACCOMPLISH_BUILD_WORKSPACE_RELATIVE || '.').trim() || '.';
 const BUILD_MODE_ENABLED = process.env.ACCOMPLISH_BUILD_MODE === '1';
-const DUPLICATE_TOOL_CALL_LIMIT = 3;
-
 type JsonObject = Record<string, unknown>;
-
-let lastToolSignature: string | null = null;
-let consecutiveDuplicateToolCalls = 0;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -33,41 +30,6 @@ function errorResult(message: string): CallToolResult {
   return {
     content: [{ type: 'text', text: `Error: ${message}` }],
     isError: true,
-  };
-}
-
-function normalizeSignatureValue(value: unknown, depth = 0): unknown {
-  if (value == null) return value;
-  if (typeof value === 'string') return value.trim().replace(/\s+/g, ' ').slice(0, 2000);
-  if (typeof value === 'number' || typeof value === 'boolean') return value;
-  if (Array.isArray(value)) return value.slice(0, 50).map((item) => normalizeSignatureValue(item, depth + 1));
-  if (typeof value === 'object') {
-    if (depth >= 8) return '[object]';
-    const source = value as JsonObject;
-    const normalized: JsonObject = {};
-    for (const key of Object.keys(source).sort().slice(0, 80)) {
-      normalized[key] = normalizeSignatureValue(source[key], depth + 1);
-    }
-    return normalized;
-  }
-  return String(value);
-}
-
-function buildToolSignature(tool: string, args: JsonObject): string {
-  try {
-    return `${tool}:${JSON.stringify(normalizeSignatureValue(args))}`.slice(0, 4000);
-  } catch {
-    return `${tool}:${String(args)}`.slice(0, 4000);
-  }
-}
-
-function duplicateToolCallResult(tool: string): CallToolResult {
-  const text = [
-    `The exact same ${tool} call has already been run multiple times with the same arguments.`,
-    'Do not call it again. Use the previous result already in the conversation and produce the next useful answer or choose a different, more specific tool call.',
-  ].join(' ');
-  return {
-    content: [{ type: 'text', text }],
   };
 }
 
@@ -82,27 +44,17 @@ async function callBuildRuntimeApi(tool: string, args: JsonObject = {}): Promise
     workspaceRelativePath: WORKSPACE_RELATIVE_PATH,
   };
 
-  const signature = buildToolSignature(tool, payload);
-  if (signature === lastToolSignature) {
-    consecutiveDuplicateToolCalls += 1;
-  } else {
-    lastToolSignature = signature;
-    consecutiveDuplicateToolCalls = 1;
-  }
-  if (consecutiveDuplicateToolCalls >= DUPLICATE_TOOL_CALL_LIMIT) {
-    return duplicateToolCallResult(tool);
-  }
-
   let lastError: unknown = null;
   for (let attempt = 0; attempt < 6; attempt += 1) {
     try {
       const response = await fetch(`${API_URL}/${tool}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json', authorization: 'Bearer ' + (process.env.OPENDESKMATE_TOOL_SCOPE ?? '') },
         body: JSON.stringify(payload),
       });
       const result = await response.json().catch(() => null);
-      if (!response.ok || result?.ok === false) {
+      if (!response.ok || !result || result.ok === false) {
         return errorResult(result?.detail || result?.error || `Build runtime API returned ${response.status}.`);
       }
       return {
@@ -113,6 +65,10 @@ async function callBuildRuntimeApi(tool: string, args: JsonObject = {}): Promise
       };
     } catch (error) {
       lastError = error;
+      // A lost response to an interaction or restart can mean the effect already happened.
+      const cause = error instanceof Error ? error.cause : undefined;
+      const refused = cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED';
+      if (!refused || attempt === 5) break;
       await sleep(150 + attempt * 100);
     }
   }
@@ -125,8 +81,17 @@ const server = new Server(
   { capabilities: { tools: {} } }
 );
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: [
+const validator = new AjvJsonSchemaValidator();
+const catalog = createToolCatalog([
+    {
+      name: 'get_prior_result',
+      description: 'Read an exact page of a stored file read, web fetch or Build runtime result from this session. Use the reference on the shortened result or in originalResult.',
+      inputSchema: { type: 'object', properties: {
+        reference: { type: 'string', maxLength: 325 },
+        offset: { type: 'integer', minimum: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 8000 },
+      }, required: ['reference'] },
+    },
     {
       name: 'get_runtime_status',
       description:
@@ -152,8 +117,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'get_runtime_logs',
-      description:
-        'Read runtime logs after startup or preview errors.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -164,8 +127,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'get_terminal_snapshot',
-      description:
-        'Read terminal sessions and recent active terminal output.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -175,20 +136,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'capture_preview_screenshot',
-      description:
-        'Capture the visible preview. Returns PNG path and dimensions.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
       name: 'capture_full_page_preview',
-      description:
-        'Capture the full preview. Returns PNG path, dimensions and clipping status.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
       name: 'get_page_snapshot',
-      description:
-        'Inspect preview title, URL, visible controls, labels, selectors and console errors.',
       inputSchema: { type: 'object', properties: {} },
     },
     {
@@ -228,8 +183,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'run_quality_checks',
-      description:
-        'Run selected Build checks. Set detailed for raw output and timings.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -247,12 +200,17 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         'Inspect branch, local sync and files in git status --short format. Set detailed for per-file line counts and metadata.',
       inputSchema: { type: 'object', properties: { detailed: { type: 'boolean' } } },
     },
-  ],
-}));
+], schema => validator.getValidator(schema), true);
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: catalog.tools }));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const invalid = catalog.validate(request.params.name, request.params.arguments ?? {});
+  if (invalid) return invalidToolInput(invalid);
   const args = (request.params.arguments || {}) as JsonObject;
   switch (request.params.name) {
+    case 'get_prior_result':
+      // The OpenCode after-hook owns the session and resolves this reference against its original tool record.
+      return { content: [{ type: 'text', text: JSON.stringify({ status: 'unavailable', reason: 'Original session record unavailable.' }) }] };
     case 'get_runtime_status':
     case 'start_runtime':
     case 'restart_runtime':

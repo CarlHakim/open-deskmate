@@ -1,7 +1,7 @@
 // Copied as a standalone plugin into the bundled OpenCode runtime.
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 type ToolArgs = { filePath?: string; content?: string; oldString?: string; newString?: string; replaceAll?: boolean; patchText?: string };
 type WritePlan = { file: string; before: string | null; expected?: string | null };
@@ -55,11 +55,41 @@ function patchResult(source: string, lines: string[]): string | undefined {
 }
 
 export default async function checkpointPlugin({ directory }: { directory: string }) {
-  const checkpoint = process.env.OPENDESKMATE_BUILD_CHECKPOINT_DIR;
+  const checkpoint = process.env.OPENDESKMATE_BUILD_CHECKPOINT_DIR || '';
   if (!checkpoint || process.env.OPENDESKMATE_BUILD_REQUEST !== '1') return {};
   const { workspaceRoot } = JSON.parse(fs.readFileSync(path.join(checkpoint, 'metadata.json'), 'utf8')) as { workspaceRoot: string };
   const root = fs.realpathSync(workspaceRoot);
   const pending = new Map<string, WritePlan[]>();
+  const scopeFile = path.join(checkpoint, 'task-scope.json');
+  const editPaths: unknown = fs.existsSync(scopeFile) ? JSON.parse(fs.readFileSync(scopeFile, 'utf8')).editPaths : undefined;
+  function checkTargetPaths(tool: string, args: ToolArgs, id: string) {
+    if (editPaths === undefined || !['write', 'edit', 'apply_patch'].includes(tool)) return;
+    if (!Array.isArray(editPaths)) throw new Error('The approved Build edit scope could not be read.');
+    const addedFile = path.join(checkpoint, 'approved-edit-additions.json');
+    const additions: unknown = fs.existsSync(addedFile) ? JSON.parse(fs.readFileSync(addedFile, 'utf8')) : [];
+    if (!Array.isArray(additions) || !additions.every(item => typeof item === 'string')) throw new Error('Invalid approved file additions.');
+    const allowed = new Set([...editPaths, ...additions]);
+    const targets = tool === 'apply_patch' ? [...(args.patchText ?? '').matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map(match => match[1].trim())
+      : args.filePath ? [args.filePath] : [];
+    if (!targets.length) throw new Error('Build edit scope could not identify the tool target.');
+    for (const target of targets) {
+      const file = path.resolve(directory, target), relative = path.relative(root, file).split(path.sep).join('/');
+      let existing = file;
+      let stat = fs.lstatSync(existing, { throwIfNoEntry: false });
+      while (!stat && existing !== path.dirname(existing)) {
+        existing = path.dirname(existing);
+        stat = fs.lstatSync(existing, { throwIfNoEntry: false });
+      }
+      if (!allowed.has(relative) || path.relative(existing, fs.realpathSync(existing)) ||
+        (existing === file && (!stat?.isFile() || stat.nlink !== 1))) {
+        const held = path.join(checkpoint, 'held-edits');
+        fs.mkdirSync(held, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(path.join(held, createHash('sha256').update(id).digest('hex') + '.json'),
+          JSON.stringify({ tool, relative }), { mode: 0o600, flag: 'wx' });
+        throw new Error('Build edit scope held this action before writing: ' + relative + '. Use an approved file or ask the user to extend the edit list.');
+      }
+    }
+  }
   function plan(filename: string | undefined): WritePlan | undefined {
     if (!filename) return;
     const file = path.resolve(directory, filename);
@@ -73,6 +103,7 @@ export default async function checkpointPlugin({ directory }: { directory: strin
   }
   return {
     async 'tool.execute.before'(input: { tool: string; callID: string }, { args }: { args: ToolArgs }) {
+      checkTargetPaths(input.tool, args, input.callID);
       const plans: WritePlan[] = [];
       try {
         if (input.tool === 'edit' || input.tool === 'write') {

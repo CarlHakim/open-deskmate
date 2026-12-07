@@ -405,10 +405,11 @@ function connectorSupportsNativeAttachments(connectorId: GatewayConnectorExtensi
 export async function sendConnectorOutboundMessage(
   input: SendConnectorOutboundMessageInput
 ): Promise<SendConnectorOutboundMessageResult> {
-  const rawText = normalizeText(input.text, 20000);
-  if (!rawText) {
+  const rawText = input.text;
+  if (typeof rawText !== 'string' || !rawText.trim()) {
     throw new Error('Message text is required.');
   }
+  if (rawText.length > 20000) throw new Error('Connector messages support up to 20,000 characters. Split the document before sending.');
   const earlyFilter = filterConnectorDeliveryText(rawText);
   if (earlyFilter.silenced) {
     const delivery = createConnectorDelivery({

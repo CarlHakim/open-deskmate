@@ -330,8 +330,8 @@ export async function executeRegisteredPluginTool(
   }
 
   if (tool.action === 'subagent_spawn') {
-    const parentTaskId = normalizeText(args.parentTaskId, 128) || normalizeText(context.parentTaskId, 128);
-    const parentAgentId = normalizeText(args.parentAgentId, 64).toLowerCase() || normalizeText(context.parentAgentId, 64).toLowerCase();
+    const parentTaskId = normalizeText(context.parentTaskId, 128);
+    const parentAgentId = normalizeText(context.parentAgentId, 64).toLowerCase();
     const targetAgentId = normalizeText(args.targetAgentId, 64).toLowerCase();
     const task = normalizeText(args.task, 8000);
     if (!parentTaskId || !parentAgentId) {

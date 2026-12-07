@@ -1,4 +1,5 @@
 import { closeBuildTokenBudget } from '../services/build-mode/token-budget';
+import { validateBuildDeliverables } from '../services/build-mode/deliverable-contract';
 import { consumeSubagentResults } from '../services/subagents/subagent-runtime';
 import type {
 AgentReactionMode, AppConnectorExtensionConfigInput,
@@ -138,6 +139,9 @@ resolvePathInWorkspace,
 resolveWorkspaceBaseline,
 writeWorkspaceFile,
 } from '../services/build-mode/file-service';
+import { inspectBuildScope } from '../services/build-mode/scope-inspection';
+import { recordBuildScopeAmendment, saveBuildScope, unavailableBuildInputs } from '../services/build-mode/task-scope';
+import { decideBuildReview } from '../services/build-mode/task-review';
 import {
 addBuildGitRemote,
 applyBuildGitStash,
@@ -464,6 +468,7 @@ import { registerModelProviderHandlers } from './model-provider-handlers';
 import { handle } from './register-handler';
 import { MAX_TEXT_LENGTH, PROVIDER_ID_RE, sanitizeOptionalText, sanitizeProviderId, sanitizeString } from './sanitizers';
 import { registerToolDiscoveryHandlers } from './tool-discovery-handlers';
+import { registerHarnessLabHandlers } from './harness-lab-handlers';
 import {
 permissionResponseSchema,
 validate
@@ -1555,6 +1560,7 @@ function validateTaskConfig(config: TaskConfig): TaskConfig {
   }
   if (config.buildMode === true) {
     validated.buildMode = true;
+    if (config.buildDeliverables !== undefined) validated.buildDeliverables = validateBuildDeliverables(config.buildDeliverables);
     if (config.buildBudgetScopeId) {
       validated.buildBudgetScopeId = sanitizeString(config.buildBudgetScopeId, 'buildBudgetScopeId', 128);
     }
@@ -1847,6 +1853,7 @@ function isE2ESkipAuthEnabled(): boolean {
 }
 
 export function registerIPCHandlers(): void {
+  registerHarnessLabHandlers();
   registerToolDiscoveryHandlers();
   registerModelProviderHandlers();
   const resolveDesktopRuntimeWorkspaceRoot = (taskId: string) =>
@@ -2018,6 +2025,9 @@ export function registerIPCHandlers(): void {
       throw new Error('This Build task has finished. Send your correction as a follow-up.');
     }
     const id = queueBuildCorrection(steeringDirectory(taskId, config), text);
+    if (config.privacyMode !== 'incognito') {
+      recordBuildScopeAmendment(config.buildBaselineId, config.buildBudgetScopeId, config.workingDirectory, text);
+    }
     injectAgentEngineTaskMessage(taskId, { id, type: 'user', content: text, timestamp: new Date().toISOString() });
   });
 
@@ -2168,6 +2178,7 @@ export function registerIPCHandlers(): void {
         buildWorkspaceRelativePath?: string;
         buildBudgetScopeId?: string;
         buildBaselineId?: string;
+        buildDeliverables?: TaskConfig['buildDeliverables'];
       }
     ) => {
       const window = assertTrustedWindow(BrowserWindow.fromWebContents(event.sender));
@@ -2198,6 +2209,7 @@ export function registerIPCHandlers(): void {
                 ? options.requiresBrowser
                 : undefined,
               buildMode: options.buildMode === true,
+              buildDeliverables: options.buildMode === true ? validateBuildDeliverables(options.buildDeliverables) : undefined,
               buildBudgetScopeId: options.buildMode && options.buildBudgetScopeId
                 ? sanitizeString(options.buildBudgetScopeId, 'resumeOptions.buildBudgetScopeId', 128)
                 : undefined,
@@ -3326,7 +3338,7 @@ export function registerIPCHandlers(): void {
       ...sanitized,
       usageProjectId: sanitizeString(input.usageProjectId, 'usageProjectId', 128),
       title: sanitizeString(input.title, 'title', 180),
-    });
+    }, true);
   });
 
   handle('usage:project-work-items:update', async (_event: IpcMainInvokeEvent, itemId: string, update: UsageProjectWorkItemUpdate) => {
@@ -3336,7 +3348,7 @@ export function registerIPCHandlers(): void {
       {
         ...sanitizeWorkItemPayload(update),
         usageProjectId: update.usageProjectId ? sanitizeString(update.usageProjectId, 'usageProjectId', 128) : undefined,
-      }
+      }, true
     );
   });
 
@@ -5865,6 +5877,41 @@ export function registerIPCHandlers(): void {
     return buildTerminalManager.closeSession(agentId, sessionId);
   });
 
+  handle('build-mode:workspace:inspect-scope', async (_event: IpcMainInvokeEvent, payload: { agentId?: unknown; relativePath?: unknown }) => {
+    const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
+    const relativePath = sanitizeOptionalText(payload?.relativePath, 'relativePath', 400) || '.';
+    return inspectBuildScope(resolveAgentWorkspaceRoot(agentId), resolvePathInWorkspace(agentId, relativePath));
+  });
+
+  handle('build-mode:workspace:check-inputs', (_event: IpcMainInvokeEvent, payload: Record<string, unknown>) => {
+    assertTrustedWindow(BrowserWindow.fromWebContents(_event.sender));
+    const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
+    const relativePath = sanitizeOptionalText(payload?.relativePath, 'relativePath', 400) || '.';
+    const root = fs.realpathSync(resolveAgentWorkspaceRoot(agentId));
+    const directory = fs.realpathSync(resolvePathInWorkspace(agentId, relativePath));
+    const relative = path.relative(root, directory);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('Choose a Build workspace inside the agent folder.');
+    return unavailableBuildInputs(directory, payload.paths);
+  });
+
+  handle('build-mode:workspace:save-scope', (_event: IpcMainInvokeEvent, payload: Record<string, unknown>) => {
+    const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
+    const relativePath = sanitizeOptionalText(payload?.relativePath, 'relativePath', 400) || '.';
+    const checkpoint = sanitizeString(payload?.checkpoint, 'checkpoint', 64);
+    const scope = sanitizeString(payload?.scopeId, 'scopeId', 128);
+    saveBuildScope(checkpoint, scope, resolvePathInWorkspace(agentId, relativePath), payload?.record);
+  });
+
+  handle('build-mode:workspace:decide-review', async (event: IpcMainInvokeEvent, payload: Record<string, unknown>) => {
+    const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
+    const taskId = sanitizeString(payload?.taskId, 'taskId', 128);
+    const reviewId = sanitizeString(payload?.reviewId, 'reviewId', 64);
+    if (typeof payload?.accept !== 'boolean') throw new Error('Choose a review decision.');
+    const task = await decideBuildReview(agentId, taskId, reviewId, payload.accept, sanitizeOptionalText(payload.feedback, 'feedback', 2000) || '');
+    if (!event.sender.isDestroyed()) event.sender.send('task:update', { taskId, type: 'complete', result: task.result });
+    return task;
+  });
+
   handle('build-mode:files:tree', async (_event: IpcMainInvokeEvent, payload: {
     agentId?: unknown;
     relativePath?: unknown;
@@ -6376,6 +6423,16 @@ export function registerIPCHandlers(): void {
       ...payload,
       sessionId,
     };
+    if (payload.latestQualityCheckRun) {
+      const session = getBuildTaskSession(sessionId);
+      if (!session) throw new Error('Build session not found.');
+      const cached = getLatestBuildQualityCheckRun(session.agentId, next.workspaceRelativePath ?? session.execution.workspaceRelativePath);
+      const previous = session.execution.latestQualityCheckRun;
+      const runId = payload.latestQualityCheckRun.id;
+      const trusted = cached?.id === runId ? cached : previous?.id === runId ? previous : undefined;
+      if (!trusted) throw new Error('The selected quality check was not recorded for this Build session.');
+      next.latestQualityCheckRun = trusted;
+    }
     if (payload?.goalPrompt !== undefined) {
       next.goalPrompt = sanitizeOptionalText(payload.goalPrompt, 'goalPrompt', MAX_TEXT_LENGTH);
     }

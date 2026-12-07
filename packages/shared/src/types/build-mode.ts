@@ -149,6 +149,28 @@ export interface BuildWorkspaceFileContent {
   modifiedAt: string;
 }
 
+/** The local preflight returns observations and suggested work; no file bodies leave the inspector. */
+export interface BuildScopeInspection {
+  inspected: string[];
+  suggestions: Array<{
+    change: string;
+    check: string;
+    file: string;
+    operation: 'create' | 'update';
+    contains?: string;
+  }>;
+}
+
+export interface BuildScopeRecord {
+  /** Exact files the user approved for changes. Missing on legacy or open edit scopes. */
+  editPaths?: string[];
+  objective: string;
+  criteria?: string;
+  /** Named inputs relative to the selected workspace. */
+  sourceFiles: string[];
+  outputs: string[];
+}
+
 export interface BuildWorkspaceDiff {
   available: boolean;
   summary: string;
@@ -615,10 +637,12 @@ export interface BuildQualityCheckResult {
   summary: string;
   output?: string;
   artifactPath?: string;
+  artifactSha256?: string;
   artifactLabel?: string;
 }
 
 export interface BuildQualityCheckRun {
+  workspaceRevision?: string;
   id: string;
   agentId: string;
   workspaceRoot: string;

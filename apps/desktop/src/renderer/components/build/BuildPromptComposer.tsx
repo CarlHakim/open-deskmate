@@ -80,6 +80,7 @@ export type BuildPromptComposerProps = {
   onUsageProjectChange?: (projectId: string | null) => void;
   onAskAiToRunTestsChange: (enabled: boolean) => void;
   onRun: (value: string, resumeBudgetPause?: boolean) => void;
+  onReviewScope?: (value: string) => void;
   onSteer?: (value: string) => Promise<boolean>;
   onStop: () => void;
   onAttachFiles: () => void;
@@ -115,6 +116,7 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
   onUsageProjectChange,
   onAskAiToRunTestsChange,
   onRun,
+  onReviewScope,
   onSteer,
   onStop,
   onAttachFiles,
@@ -426,6 +428,10 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
         <div className="flex shrink-0 items-center gap-0.5">
           <button type="button" aria-label={expanded ? 'Collapse Build prompt editor' : 'Expand Build prompt editor'} aria-pressed={expanded} title={expanded ? 'Collapse prompt editor' : 'Expand prompt editor'} onClick={() => { setExpanded(value => !value); textareaRef.current?.focus(); }} className="inline-flex h-8 w-7 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground">{expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}</button>
           <ComposerOptions side="top" iconOnly activeCount={Number(askAiToRunTests)}>
+            {onReviewScope && <Button type="button" size="sm" variant="outline" disabled={aiBusy || !canRun}
+              onClick={() => onReviewScope((textareaRef.current?.value ?? draftRef.current).trim())}>
+              <ClipboardList className="mr-1 h-4 w-4" />Review scope and expected files
+            </Button>}
             <div className="flex w-full items-center gap-2 text-xs text-muted-foreground">
               <span>Usage project</span>
               <UsageProjectSelector mode="build" value={usageProjectId ?? null} onChange={onUsageProjectChange} compact disabled={aiBusy} />
@@ -499,6 +505,7 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
   && prev.showProposedDiffPopupButton === next.showProposedDiffPopupButton
   && prev.promptsCount === next.promptsCount
   && prev.onRun === next.onRun
+  && prev.onReviewScope === next.onReviewScope
   && prev.onSteer === next.onSteer
   && prev.onStop === next.onStop
   && prev.onAttachFiles === next.onAttachFiles

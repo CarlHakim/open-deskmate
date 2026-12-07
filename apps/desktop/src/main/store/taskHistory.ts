@@ -3,6 +3,7 @@ import { closePrivateSessions, forgetPrivateSession } from '../runtime/private-s
 import fs from 'fs';
 import type { Task, TaskActivityEvent, TaskMessage, TaskStatus } from '@accomplish/shared';
 import { getDefaultAgentId } from './agents';
+import { buildAnswerDigest } from '../services/build-mode/task-scope';
 
 /**
  * Task entry stored in history
@@ -14,6 +15,7 @@ export interface StoredTask {
   /** AI-generated short summary of the task (displayed in history) */
   summary?: string;
   status: TaskStatus;
+  result?: Task['result'];
   messages: TaskMessage[];
   activity?: TaskActivityEvent[];
   sessionId?: string;
@@ -33,6 +35,7 @@ export interface StoredTask {
   buildMode?: boolean;
   buildBudgetScopeId?: string;
   buildBaselineId?: string;
+  buildDeliverables?: Task['buildDeliverables'];
   buildWorkspaceRelativePath?: string;
   miniMaxHistoricalImageSessionResetAt?: string;
 }
@@ -226,6 +229,7 @@ function compactTaskForList(task: StoredTask): StoredTask {
     buildMode: task.buildMode,
     buildBudgetScopeId: task.buildBudgetScopeId,
     buildBaselineId: task.buildBaselineId,
+    buildDeliverables: task.buildDeliverables,
     buildWorkspaceRelativePath: task.buildWorkspaceRelativePath,
   };
 }
@@ -288,6 +292,7 @@ export function saveTask(task: Task): void {
       buildMode: task.buildMode,
       buildBudgetScopeId: task.buildBudgetScopeId,
       buildBaselineId: task.buildBaselineId,
+      buildDeliverables: task.buildDeliverables,
       buildWorkspaceRelativePath: task.buildWorkspaceRelativePath,
     };
     const previous = incognitoTasks.get(task.id)?.task;
@@ -347,6 +352,7 @@ export function saveTask(task: Task): void {
     buildMode: task.buildMode,
     buildBudgetScopeId: task.buildBudgetScopeId,
     buildBaselineId: task.buildBaselineId,
+    buildDeliverables: task.buildDeliverables,
     buildWorkspaceRelativePath: task.buildWorkspaceRelativePath,
     createdAt: task.createdAt,
     startedAt: task.startedAt,
@@ -428,7 +434,8 @@ export function addTaskActivity(taskId: string, activity: TaskActivityEvent): vo
 export function updateTaskStatus(
   taskId: string,
   status: StoredTask['status'],
-  completedAt?: string
+  completedAt?: string,
+  result?: Task['result']
 ): void {
   pruneIncognitoTasks();
   const incognito = incognitoTasks.get(taskId);
@@ -445,7 +452,15 @@ export function updateTaskStatus(
   const taskIndex = tasks.findIndex((t) => t.id === taskId);
 
   if (taskIndex >= 0) {
-    tasks[taskIndex].status = status;
+    const task = tasks[taskIndex];
+    task.status = status;
+    if (task.buildMode || result?.buildReview || result?.buildDeliverableChecks) {
+      if (result?.buildReview?.status === 'pending') {
+        task.result = { ...result, buildReview: { ...result.buildReview, answerDigest: buildAnswerDigest(task.messages) } };
+      } else if (result || status === 'running' || status === 'queued') {
+        task.result = result;
+      }
+    }
     if (completedAt) {
       tasks[taskIndex].completedAt = completedAt;
     }
@@ -539,7 +554,7 @@ export function updateTaskSessionId(taskId: string, sessionId: string): void {
   }
 }
 
-export function updateBuildTaskScope(taskId: string, scope?: string, baseline?: string, attachedFiles?: string[]): void {
+export function updateBuildTaskScope(taskId: string, scope?: string, baseline?: string, attachedFiles?: string[], deliverables?: Task['buildDeliverables']): void {
   if (!scope && !baseline) return;
   const privateTask = incognitoTasks.get(taskId)?.task;
   const tasks = getCurrentTasks();
@@ -548,7 +563,8 @@ export function updateBuildTaskScope(taskId: string, scope?: string, baseline?: 
   task.buildBudgetScopeId ??= scope;
   task.buildMode = true;
   task.attachedFiles = attachedFiles;
-  if (baseline) task.buildBaselineId = baseline;
+  task.buildDeliverables = deliverables;
+  task.buildBaselineId = baseline;
   if (!privateTask) schedulePersist([...tasks]);
 }
 

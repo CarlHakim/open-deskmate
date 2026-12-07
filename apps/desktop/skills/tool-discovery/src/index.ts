@@ -5,6 +5,8 @@
  * Exposes task-scoped deferred tool discovery commands to OpenCode.
  */
 
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import { createToolCatalog, invalidToolInput } from '../../shared/tool-catalog.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -58,10 +60,11 @@ function asObject(value: unknown): Record<string, unknown> {
 async function callApi(pathname: string, payload: Record<string, unknown>): Promise<unknown> {
   const response = await fetch(`${TOOL_DISCOVERY_API_URL}${pathname}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    redirect: 'error',
+    headers: { 'Content-Type': 'application/json', authorization: 'Bearer ' + (process.env.OPENDESKMATE_TOOL_SCOPE ?? '') },
     body: JSON.stringify({
-      ...RUNTIME_CONTEXT,
       ...payload,
+      ...RUNTIME_CONTEXT,
     }),
   });
   const result = await response.json().catch(() => ({}));
@@ -77,11 +80,10 @@ const server = new Server(
   { capabilities: { tools: {} } }
 );
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: [
+const validator = new AjvJsonSchemaValidator();
+const catalog = createToolCatalog([
     {
       name: 'search',
-      description: 'Search formal toolsets, capabilities, and discovery commands by keyword before enabling tools.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -91,7 +93,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'describe',
-      description: 'Describe a formal toolset, capability, concrete tool name, or discovery command.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -102,7 +103,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'enable',
-      description: 'Enable the smallest relevant formal toolset for the current task. Include a short reason.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -115,7 +115,6 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'enabled_list',
-      description: 'List enabled, available, and deferred toolsets for this task.',
       inputSchema: {
         type: 'object',
         properties: {},
@@ -133,10 +132,12 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ['url'],
       },
     },
-  ],
-}));
+], schema => validator.getValidator(schema), true);
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: catalog.tools }));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const invalid = catalog.validate(request.params.name, request.params.arguments ?? {});
+  if (invalid) return invalidToolInput(invalid);
   const name = request.params.name;
   const input = asObject(request.params.arguments);
   try {

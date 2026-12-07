@@ -68,6 +68,7 @@ export interface OpenCodeToolUseMessage extends OpenCodeMessageBase {
       status: 'pending' | 'running' | 'completed' | 'error';
       input?: unknown;
       output?: string;
+      metadata?: { exit?: number; exitCode?: number };
     };
     time?: {
       start: number;

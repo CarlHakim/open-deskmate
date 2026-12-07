@@ -180,10 +180,10 @@ export function listWorkboardBuildTestResults(projectId: string): WorkboardBuild
     const run = session.execution.latestQualityCheckRun;
     const test = run?.checks?.find(check => check.kind === 'test' && check.status === 'success');
     const completedAt = test?.completedAt || run?.completedAt;
-    if (run && test && completedAt) {
+    if (run?.status === 'success' && test && completedAt && run.agentId === session.agentId && run.workspaceRelativePath === session.execution.workspaceRelativePath) {
       results.push({
         kind: 'build-test', sessionId: session.id, runId: run.id, title: session.title,
-        completedAt, summary: test.summary.slice(0, 1000), command: test.command?.slice(0, 500),
+        completedAt, summary: test.summary.slice(0, 1000), command: test.command?.slice(0, 500), workspaceRevision: run.workspaceRevision,
       });
     }
   }

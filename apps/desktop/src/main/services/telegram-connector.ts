@@ -1,4 +1,6 @@
 import { readFile } from 'fs/promises';
+import { createHash } from 'node:crypto';
+import { markdownWasRejected, telegramRejection, telegramSendReceipt } from './telegram-send-receipt';
 import { startTypingIndicator } from './typing-indicator';
 import { createRequire } from 'module';
 import type { Bot, Context, BotError } from 'grammy';
@@ -23,6 +25,7 @@ import { recordGatewayConnectorObservation } from '../store/gatewayConnectorDisc
 import { stripReasoningForExternalReply } from '../runtime/task-message-reasoning';
 import {
   createConnectorDelivery,
+  readPreparedDelivery,
   filterConnectorDeliveryText,
   formatTelegramConnectorMarkdown,
   markConnectorDeliveryAttachmentFallback,
@@ -673,12 +676,7 @@ async function sendTelegramJson(
     },
     body: JSON.stringify(body),
   });
-  const payload = await response.json().catch(() => ({} as { description?: string; ok?: boolean }));
-  if (!response.ok || payload?.ok === false) {
-    const detail = payload?.description || response.statusText || `Telegram ${method} failed`;
-    throw new Error(detail);
-  }
-  return payload as Record<string, any>;
+  return telegramSendReceipt(response);
 }
 
 async function sendTelegramForm(
@@ -690,12 +688,7 @@ async function sendTelegramForm(
     method: 'POST',
     body: form,
   });
-  const payload = await response.json().catch(() => ({} as { description?: string; ok?: boolean }));
-  if (!response.ok || payload?.ok === false) {
-    const detail = payload?.description || response.statusText || `Telegram ${method} failed`;
-    throw new Error(detail);
-  }
-  return payload as Record<string, any>;
+  return telegramSendReceipt(response);
 }
 
 async function sendTelegramTyping(token: string, chatId: string): Promise<void> {
@@ -792,6 +785,7 @@ async function deliverTelegramRichText(
       await sendText(formatted.text, formatted.parseMode);
       return;
     } catch (error) {
+      if (!markdownWasRejected(error)) throw error;
       recordTelegramFormattingFallback(
         deliveryId,
         `telegram-parse-mode-rejected: ${compactTelegramDeliveryReason(error)}`
@@ -811,7 +805,7 @@ async function sendTelegramAttachment(
   token: string,
   chatId: string,
   attachment: ConnectorDeliveryAttachmentRecord
-): Promise<void> {
+): Promise<string | undefined> {
   const method = attachment.kind === 'image' ? 'sendPhoto' : 'sendDocument';
   const field = attachment.kind === 'image' ? 'photo' : 'document';
   const fileName = attachment.name || (attachment.kind === 'image' ? 'image.png' : 'attachment');
@@ -842,6 +836,7 @@ async function sendTelegramAttachment(
   form.append('chat_id', chatId);
   form.append(field, new Blob([payload], { type: mimeType }), fileName);
   await sendTelegramForm(token, method, form);
+  return createHash('sha256').update(buffer).digest('hex');
 }
 
 export async function sendTelegramOutboundMessage(params: {
@@ -866,17 +861,18 @@ export async function sendTelegramOutboundMessage(params: {
   if (!chatId) {
     throw new Error('Telegram targetId is required.');
   }
-  const text = normalizeText(params.text);
-  if (!text) {
+  const text = params.text;
+  if (typeof text !== 'string' || !text.trim()) {
     throw new Error('Telegram text is required.');
   }
 
-  const prepared = params.deliveryId
+  const existing = params.deliveryId && readPreparedDelivery(params.deliveryId, { ...params, connectorId: 'telegram', targetId: chatId, targetKind: params.targetKind ?? 'dm' }, params.attachments);
+  const prepared = existing
     ? {
-        record: { id: params.deliveryId },
+        record: existing,
         chunks: params.chunks ?? splitTelegramMessage(text, TELEGRAM_MESSAGE_LIMIT),
-        attachments: params.attachments ?? [],
-        silenced: false,
+        attachments: existing.attachments,
+        silenced: existing.silenced,
       }
     : createConnectorDelivery({
         connectorId: 'telegram',
@@ -909,11 +905,15 @@ export async function sendTelegramOutboundMessage(params: {
           continue;
         }
         try {
-          await sendTelegramAttachment(token, chatId, attachment);
-          markConnectorDeliveryAttachmentSent(prepared.record.id, attachment.id);
+          const uploaded = await sendTelegramAttachment(token, chatId, attachment);
+          markConnectorDeliveryAttachmentSent(prepared.record.id, attachment.id, uploaded);
           media.sent += 1;
           recordTelegramMediaOutcome(prepared.record.id, resolveTelegramMediaOutcome(media));
         } catch (error) {
+          const code = telegramRejection(error);
+          const localInputError = error instanceof Error && (/^(Invalid attachment data URL|Attachment source is missing)/.test(error.message) ||
+            ('code' in error && ['ENOENT', 'EACCES', 'EISDIR'].includes(String(error.code))));
+          if (!localInputError && !(code && code >= 400 && code < 500)) throw error;
           markConnectorDeliveryAttachmentFallback(prepared.record.id, attachment.id, error);
           media.fallback += 1;
           const fallbackReason = `media-upload-failed: ${compactTelegramDeliveryReason(error)}`;

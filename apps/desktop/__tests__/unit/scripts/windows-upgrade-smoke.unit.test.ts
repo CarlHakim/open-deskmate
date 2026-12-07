@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
-const { closeAndWait, conversationMessages, requireSeedTranscript, runWithCleanup, smokeEnvironment, usesInstalledProfile, waitForCompletedTask } = require('../../../scripts/smoke-windows-package.cjs');
+const { checkProfile, closeAndWait, conversationMessages, requireSeedTranscript, runWithCleanup, smokeEnvironment, usesInstalledProfile, waitForCompletedTask } = require('../../../scripts/smoke-windows-package.cjs');
+const { verifiedEvents } = require('../../../scripts/windows-harness-evidence.cjs');
 const hosted = { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted', RUNNER_OS: 'Windows' };
 const success = { code: 0, signal: null };
 const closed = new Error('Target page, context or browser has been closed');
@@ -110,7 +112,7 @@ describe('Windows release smoke', () => {
   });
 
   it('restricts the installed profile to the explicitly selected Windows test environment', () => {
-    for (const action of ['seed', 'preserve']) {
+    for (const action of ['seed', 'seed-lab', 'preserve']) {
       expect(usesInstalledProfile(undefined, action, 'win32', {})).toBe(false);
       expect(usesInstalledProfile('--installed-default-profile', action, 'win32', hosted)).toBe(true);
       expect(() => usesInstalledProfile('--installed-default-profile', action, 'win32', {})).toThrow();
@@ -122,5 +124,45 @@ describe('Windows release smoke', () => {
     for (const scope of ['--installed-default-profile', '--disposable-vm-default-profile', '--unknown']) {
       expect(() => usesInstalledProfile(scope, 'portable', 'win32', hosted)).toThrow();
     }
+  });
+
+  it('requires an independently hashed terminal event for the exact original trial and evidence', () => {
+    const row = { id: 'original', state: 'inconclusive', digest: 'candidate', evidenceDigest: 'original observations' };
+    const body = JSON.stringify({ seq: 1, previous: null, trialId: row.id, action: row.state,
+      candidateDigest: row.digest, evidenceDigest: row.evidenceDigest });
+    const digest = createHash('sha256').update(body).digest('hex');
+    const manifest = JSON.stringify({ head: digest, events: [{ body, digest }] });
+    expect(verifiedEvents(manifest, row)).toEqual([digest]);
+    expect(() => verifiedEvents(manifest, { ...row, id: 'replacement' })).toThrow();
+    expect(() => verifiedEvents(manifest, { ...row, evidenceDigest: 'replaced' })).toThrow();
+    expect(() => verifiedEvents(manifest.replace('original observations', 'tampered'), row)).toThrow();
+    expect(() => verifiedEvents(JSON.stringify({ head: digest, events: [] }), row)).toThrow();
+  });
+
+  it('only admits a clean installation on a hosted Windows account using its default profile', () => {
+    expect(usesInstalledProfile('--installed-default-profile', 'clean-install', 'win32', hosted)).toBe(true);
+    for (const scope of [undefined, '--disposable-vm-default-profile']) {
+      expect(() => usesInstalledProfile(scope, 'clean-install', 'win32', hosted)).toThrow('fresh hosted Windows');
+    }
+    expect(() => usesInstalledProfile('--installed-default-profile', 'clean-install', 'win32',
+      { ...hosted, RUNNER_ENVIRONMENT: 'self-hosted' })).toThrow();
+  });
+
+  it('requires first-run onboarding, the default settings and an empty conversation list', async () => {
+    const settings = { onboardingComplete: false, debugMode: false, workspaceRoot: null };
+    const waitFor = vi.fn().mockResolvedValue(undefined);
+    const getByRole = vi.fn(() => ({ waitFor }));
+    const evaluate = vi.fn().mockResolvedValue({ settings, tasks: [] });
+    const check = () => checkProfile({ getByRole, evaluate }, 'test/profile', 'clean-install');
+    await check();
+    expect(getByRole).toHaveBeenCalledWith('heading', { name: 'Welcome to Open Deskmate', exact: true });
+    for (const previous of [{ onboardingComplete: true }, { workspaceRoot: 'existing' }, { debugMode: true }]) {
+      evaluate.mockResolvedValueOnce({ settings: { ...settings, ...previous }, tasks: [] });
+      await expect(check()).rejects.toThrow();
+    }
+    evaluate.mockResolvedValueOnce({ settings, tasks: [{ id: 'existing' }] });
+    await expect(check()).rejects.toThrow('previous conversations');
+    waitFor.mockRejectedValueOnce(new Error('welcome screen missing'));
+    await expect(check()).rejects.toThrow('welcome screen missing');
   });
 });

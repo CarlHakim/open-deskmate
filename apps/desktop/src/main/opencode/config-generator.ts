@@ -1,8 +1,12 @@
 import { app } from 'electron';
 import path from 'path';
 import fs from 'fs';
+import { createHash } from 'node:crypto';
+import type { WorkspaceHarnessBundle } from '../services/harness-lab/workspace-versions';
 import { pathToFileURL } from 'node:url';
 import requestGuards from './request-guards.ts?raw';
+import evidencePlacement from './evidence-placement.ts?raw';
+import approvedSourceFiles from './approved-source-files.ts?raw';
 import checkpointPlugin from './checkpoint-plugin.ts?raw';
 import buildBudgetTransport from './build-budget-transport.ts?raw';
 import { PERMISSION_API_PORT } from '../permission-api';
@@ -21,6 +25,7 @@ import {
   resolveRuntimeToolsetIds,
   resolveToolDiscoveryRuntimeMetadata,
   resolveToolsets,
+  getEnabledMcpServerIds,
 } from '../services/toolsets';
 import { normalizeAgentIdForStore } from '../store/agents';
 import { getNodePath, getBundledNodePaths } from '../utils/bundled-node';
@@ -819,13 +824,6 @@ function mergeAgentTools(...toolMaps: Array<Record<string, boolean> | undefined>
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
-function getEnabledMcpServerIds(runtime: ToolDiscoveryRuntimeMetadata): Set<string> {
-  const resolution = resolveToolsets(runtime.enabledToolsetIds);
-  return new Set(
-    resolution.toolsets.flatMap((toolset) => toolset.runtime?.mcpServerIds ?? [])
-  );
-}
-
 function hasEnabledToolset(runtime: ToolDiscoveryRuntimeMetadata, ...ids: ToolsetId[]): boolean {
   return ids.some((id) => runtime.enabledToolsetIds.includes(id));
 }
@@ -1219,6 +1217,8 @@ function normalizeOpenAICompatibleBaseUrl(providerId: string, baseUrl: string): 
  * from ~/.config/opencode/opencode.json
  */
 export async function generateOpenCodeConfig(options?: {
+  bindTaskTools?: boolean;
+  workspaceHarness?: WorkspaceHarnessBundle;
   privateDirectory?: string;
   agentId?: string;
   taskId?: string;
@@ -1283,11 +1283,15 @@ export async function generateOpenCodeConfig(options?: {
     !deferredToolDiscoveryEnabled || enabledMcpServerIds.has('build-runtime-tools')
   );
   const systemPromptAppend = [
+    agentContext.agent.subagentsEnabled && (!deferredToolDiscoveryEnabled || enabledMcpServerIds.has('node-tools'))
+      ? 'Handle simple tasks directly. For separable work, use subagent_spawn with an assignment that names its shape, specialist role, required tools, relevant parent attachments and sibling evidence. Give each child a verifiable output. All helpers share the parent Build allowance. Continue in the parent when the tool returns direct.'
+      : undefined,
     buildRuntimeToolsPromptEnabled ? BUILD_RUNTIME_TOOLS_PROMPT : undefined,
     formalToolsetSummary,
     deferredToolDiscoverySummary && options?.systemPromptAppend?.includes(deferredToolDiscoverySummary)
       ? undefined : deferredToolDiscoverySummary,
     options?.systemPromptAppend,
+    options?.buildMode ? options.workspaceHarness?.systemPromptAppend : undefined,
   ].filter((part): part is string => Boolean(part && part.trim())).join('\n\n');
   const includeBrowserSkill = options?.includeBrowserSkill !== false && (
     !deferredToolDiscoveryEnabled || hasEnabledToolset(toolDiscoveryRuntime, 'research', 'desktop_full')
@@ -1300,7 +1304,11 @@ export async function generateOpenCodeConfig(options?: {
   const workspaceRoot = agentContext.workspaceRoot || '';
   const agentId = normalizeAgentIdForStore(options?.agentId ?? 'main');
   const configDir = options?.privateDirectory ?? path.join(app.getPath('userData'), 'opencode', 'agents', agentId);
-  const configPath = path.join(configDir, options?.buildMode ? 'opencode-build.json' : 'opencode.json');
+  const scopedConfig = options?.taskId;
+  const configName = scopedConfig
+    ? (options?.buildMode ? 'opencode-build-' : 'opencode-chat-') + createHash('sha256').update(scopedConfig).digest('hex') + '.json'
+    : options?.buildMode ? 'opencode-build.json' : 'opencode.json';
+  const configPath = path.join(configDir, configName);
 
   // Ensure directory exists
   if (!fs.existsSync(configDir)) {
@@ -1513,6 +1521,10 @@ export async function generateOpenCodeConfig(options?: {
     providerConfig = providerEntries;
   }
 
+  // OpenCode expands this using the running CLI's environment. The capability
+  // itself is absent from both the generated file and diagnostic config dumps.
+  const taskToolEnv: Record<string, string> = options?.bindTaskTools ? { OPENDESKMATE_TOOL_SCOPE: '{env:OPENDESKMATE_TOOL_SCOPE}' } : {};
+  taskToolEnv.OPENDESKMATE_TOOL_WORDING = options?.buildMode ? options.workspaceHarness?.toolWording ?? 'standard' : 'standard';
   const builtInMcp: Record<string, McpServerConfig> = {
     'file-permission': {
       type: 'local',
@@ -1534,6 +1546,7 @@ export async function generateOpenCodeConfig(options?: {
       command: nodeToolsCommand,
       enabled: true,
       environment: {
+        ...taskToolEnv,
         NODE_TOOLS_API_PORT: String(NODE_TOOLS_API_PORT),
         CANVAS_API_PORT: String(CANVAS_API_PORT),
         NODE_PATH: path.join(filePermissionSkillDir, 'node_modules'),
@@ -1572,6 +1585,7 @@ export async function generateOpenCodeConfig(options?: {
       command: buildRuntimeToolsCommand,
       enabled: true,
       environment: {
+        ...taskToolEnv,
         BUILD_RUNTIME_TOOLS_API_PORT: String(BUILD_RUNTIME_TOOLS_API_PORT),
         ACCOMPLISH_BUILD_MODE: '1',
         ACCOMPLISH_AGENT_ID: agentContext.agentId,
@@ -1589,6 +1603,7 @@ export async function generateOpenCodeConfig(options?: {
       command: toolDiscoveryCommand,
       enabled: true,
       environment: {
+        ...taskToolEnv,
         TOOL_DISCOVERY_API_PORT: String(TOOL_DISCOVERY_API_PORT),
         ACCOMPLISH_AGENT_ID: agentContext.agentId,
         ACCOMPLISH_TASK_ID: options?.taskId || '',
@@ -1657,6 +1672,8 @@ export async function generateOpenCodeConfig(options?: {
   const agentTools = mergeAgentTools(ollamaAgentTools, deferredAgentTools);
 
   const pluginPath = path.join(configDir, 'request-guards.ts');
+  fs.writeFileSync(path.join(configDir, 'evidence-placement.ts'), evidencePlacement);
+  fs.writeFileSync(path.join(configDir, 'approved-source-files.ts'), approvedSourceFiles);
   fs.writeFileSync(pluginPath, requestGuards);
   const checkpointPluginPath = path.join(configDir, 'build-checkpoint.ts');
   if (options?.buildMode) fs.writeFileSync(checkpointPluginPath, checkpointPlugin);
@@ -1667,7 +1684,10 @@ export async function generateOpenCodeConfig(options?: {
       pathToFileURL(pluginPath).href,
       ...(options?.buildMode ? [pathToFileURL(budgetPluginPath).href, pathToFileURL(checkpointPluginPath).href] : []),
     ],
-    ...(options?.buildMode ? { tool_output: { max_lines: 160, max_bytes: 8192 } } : {}),
+    ...(options?.buildMode ? { tool_output: {
+      max_lines: options.workspaceHarness?.toolOutputMaxLines ?? 160,
+      max_bytes: options.workspaceHarness?.toolOutputMaxBytes ?? 8192,
+    } } : {}),
     $schema: 'https://opencode.ai/config.json',
     default_agent: ACCOMPLISH_AGENT_NAME,
     // Keep OpenCode permissive by default so tasks do not deadlock on CLI-only approval UX,
@@ -1693,7 +1713,7 @@ export async function generateOpenCodeConfig(options?: {
   fs.writeFileSync(configPath, configJson);
 
   // Set environment variable for OpenCode to find the config
-  if (!options?.privateDirectory) process.env.OPENCODE_CONFIG = configPath;
+  if (!options?.privateDirectory && !scopedConfig) process.env.OPENCODE_CONFIG = configPath;
 
   console.log('[OpenCode Config] Generated config at:', configPath);
   // Avoid logging the full config by default (it is very large and slows task startup).

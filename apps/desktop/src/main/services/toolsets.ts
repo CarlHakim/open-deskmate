@@ -654,6 +654,11 @@ export function resetTaskScopedToolDiscovery(params: { taskId?: string; agentId?
   }
 }
 
+export function getEnabledMcpServerIds(runtime: ToolDiscoveryRuntimeMetadata): Set<string> {
+  const resolution = resolveToolsets(runtime.enabledToolsetIds);
+  return new Set(resolution.toolsets.flatMap(toolset => toolset.runtime?.mcpServerIds ?? []));
+}
+
 export function resetAllTaskScopedToolDiscovery(): void {
   TASK_SCOPED_DISCOVERY_STATE.clear();
 }
@@ -816,6 +821,7 @@ export async function enableTaskScopedTools(params: {
   initialToolsetIds?: unknown;
   configWillBeRegeneratedImmediately?: boolean;
   now?: () => string;
+  audit?: ToolDiscoveryAuditHook;
 }): Promise<ToolDiscoveryEnableResult> {
   const requested = {
     toolsetIds: normalizeStringArray(params.request.toolsetIds),
@@ -908,7 +914,7 @@ export async function enableTaskScopedTools(params: {
   };
   result.message = buildEnableMessage(result);
 
-  await emitToolDiscoveryAudit({
+  await (params.audit ?? emitToolDiscoveryAudit)({
     action: 'tools.enable',
     status,
     timestamp: params.now ? params.now() : new Date().toISOString(),

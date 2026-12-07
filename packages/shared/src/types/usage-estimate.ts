@@ -575,6 +575,7 @@ export type UsageProjectWorkItemSourceLink = {
 
 export type WorkboardBuildTestResult = {
   kind: 'build-test';
+  workspaceRevision?: string;
   sessionId: string;
   runId: string;
   title: string;
@@ -586,12 +587,16 @@ export type WorkboardBuildTestResult = {
 export type WorkItemEvidence =
   | { kind: 'test' | 'review'; url: string }
   | WorkboardBuildTestResult
-  | { kind: 'workboard'; itemId: string };
+  | { kind: 'workboard'; itemId: string; reviewVersion?: string; reviewUpdatedAt?: string };
 
 export type WorkItemAcceptanceCriterion = {
   id: string;
   text: string;
   evidence?: WorkItemEvidence;
+  requiredReviewers?: 1 | 2;
+  reviews?: { reviewer: string; verdict: 'pass' | 'fail'; timestamp: string; evidenceHash: string }[];
+  /** Submitted through the workspace user's edit operation and consumed by the main process. */
+  reviewRequest?: { reviewer: string; verdict: 'pass' | 'fail' };
 };
 
 export type UsageProjectWorkItem = {

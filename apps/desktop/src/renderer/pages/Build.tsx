@@ -15,6 +15,7 @@ import { isBuildTaskActive, useBuildTaskActivity } from '../hooks/useBuildTaskAc
 import { useBuildCheckpoints } from '../hooks/useBuildCheckpoints';
 import { canonicalizeWorkspaceRelativePath, getFileExtension, getFileIcon, TreeNode, WorkspaceTreeClipboardEntry } from '../components/build/BuildFileTree';
 import { BuildTooltip } from '../components/build/BuildTooltip';
+import { HarnessLabPanel } from '../components/build/HarnessLabPanel';
 import { BuildCheckpointSelector } from '../components/build/BuildCheckpointSelector';
 import { DEFAULT_BUILD_TOKEN_LIMIT } from '@accomplish/shared';
 import { BuildPresetFieldHelp, BuildPromptComposer } from '../components/build/BuildPromptComposer';
@@ -48,6 +49,9 @@ import { APP_COMMAND_EVENTS, createAppSlashCommands } from '@/lib/app-commands';
 import { buildAiTestsInstruction } from '@/lib/build-ai-tests-instruction';
 import { getBuildUsageStop } from '@/lib/build-usage-stop';
 import { dispatchBuildTask } from '@/lib/dispatch-build-task';
+import { approvedBuildInstructions, inferBuildDeliverables, needsBuildScopeReview, resolveBuildInputs, workspaceInputFiles, type ApprovedBuildScope } from '@/lib/build-task-scope';
+import { BuildScopeDialog } from '@/components/build/BuildScopeDialog';
+import { BuildResultReview } from '@/components/build/BuildResultReview';
 import {
 BUILD_RECIPE_CATEGORIES,
 BUILD_RECIPES,
@@ -4090,6 +4094,14 @@ export default function BuildPage() {
   const [aiTaskId, setAiTaskId] = useState<string | null>(null);
   const [aiMessages, setAiMessages] = useState<TaskMessage[]>([]);
   const [journeyTask, setJourneyTask] = useState<Task | null>(null);
+  const [scopeReview, setScopeReview] = useState<{ prompt: string; workspaceKey: string } | null>(null);
+  const [sourceChoice, setSourceChoice] = useState<{
+    workspaceKey: string; prompt: string; approved?: ApprovedBuildScope; paths: string; issue: string;
+  } | null>(null);
+  const scopeWorkspaceKey = JSON.stringify([activeAgentId, workspaceRelativePath, activeHistorySessionId]);
+  const sourceChoicePending = sourceChoice?.workspaceKey === scopeWorkspaceKey;
+  const scopeReviewPending = scopeReview?.workspaceKey === scopeWorkspaceKey || sourceChoicePending;
+  useEffect(() => { setScopeReview(null); setSourceChoice(null); }, [scopeWorkspaceKey]);
   const usageStop = getBuildUsageStop(journeyTask);
   const [activeBuildPromptNavigatorId, setActiveBuildPromptNavigatorId] = useState<string | null>(null);
   const [qualityCheckRun, setQualityCheckRun] = useState<BuildQualityCheckRun | null>(null);
@@ -7382,7 +7394,7 @@ export default function BuildPage() {
 
   // AI-first automatic repair loop when runtime errors are detected.
   useEffect(() => {
-    if (usageStop || !autoRepairEnabled || autoRepairBusy || aiBusy || !snapshot || !activeAgentId) return;
+    if (scopeReviewPending || usageStop || !autoRepairEnabled || autoRepairBusy || aiBusy || !snapshot || !activeAgentId) return;
     if (!snapshot.runtime.suggestedRepairPrompt || !snapshot.runtime.autoRepairRequestedAt) return;
 
     const fingerprint = `${snapshot.runtime.autoRepairRequestedAt}:${snapshot.runtime.lastError || ''}`;
@@ -7449,6 +7461,7 @@ export default function BuildPage() {
     aiBusy,
     autoRepairBusy,
     autoRepairEnabled,
+    scopeReviewPending,
     checkLatestBuildApproval,
     captureCheckpoint,
     ensureBuildHistorySession,
@@ -9279,10 +9292,21 @@ export default function BuildPage() {
     workspaceRelativePath,
   ]);
 
-  const runAiGoal = useCallback(async (promptOverride?: string, resumeBudgetPause = false) => {
+  const requestScopeReview = useCallback((prompt: string) => {
+    if (prompt.trim() && activeAgentId && snapshot && !aiBusyRef.current && !autoRepairBusy && !submittingBuildPromptRef.current) {
+      setScopeReview({ prompt, workspaceKey: scopeWorkspaceKey });
+    }
+  }, [activeAgentId, snapshot, autoRepairBusy, scopeWorkspaceKey]);
+
+  const runAiGoal = useCallback(async (promptOverride?: string, resumeBudgetPause = false, approved?: ApprovedBuildScope, resumeUnfinished = false, confirmedSources?: string[]) => {
     const currentPromptValue = promptOverride ?? goalPromptDraftRef.current ?? goalPrompt;
     if (!activeAgentId || !snapshot || !currentPromptValue.trim()) return;
-    if (submittingBuildPromptRef.current || aiBusyRef.current) return;
+    if (submittingBuildPromptRef.current || aiBusyRef.current || autoRepairBusy) return;
+    if (!approved && !resumeBudgetPause && !resumeUnfinished && needsBuildScopeReview(currentPromptValue)) {
+      requestScopeReview(currentPromptValue);
+      return;
+    }
+    if (approved) setScopeReview(null);
     setError(null);
     submittingBuildPromptRef.current = true;
     aiBusyRef.current = true;
@@ -9290,7 +9314,8 @@ export default function BuildPage() {
     try {
       // Recheck the parent before changing history or capturing a new baseline.
       // It may have resumed between rendering the idle controls and this click.
-      let pausedTask = resumeBudgetPause ? journeyTask : null;
+      const continuingTask = resumeBudgetPause || resumeUnfinished;
+      let pausedTask = continuingTask ? journeyTask : null;
       if (activeHistoryRunTaskId) {
         const currentTask = await accomplish.getTask(activeHistoryRunTaskId, activeAgentId);
         if (currentTask && isBuildTaskActive(currentTask)) {
@@ -9298,16 +9323,38 @@ export default function BuildPage() {
           if (currentTask.sessionId) setActiveHistorySessionToken(currentTask.sessionId);
           return; // Keep the user's draft ready for the next turn.
         }
-        if (resumeBudgetPause && currentTask) pausedTask = currentTask;
+        if (continuingTask) pausedTask = currentTask ?? null;
       }
       if (resumeBudgetPause && (!pausedTask || pausedTask.id !== activeHistoryRunTaskId
           || !getBuildUsageStop(pausedTask)?.startsWith('Build paused'))) {
         throw new Error('This Build task is no longer paused at its token limit.');
       }
+      if (resumeUnfinished && (pausedTask?.id !== activeHistoryRunTaskId || pausedTask?.status !== 'interrupted'
+          || !(pausedTask.result?.buildMissingInputs?.length || pausedTask.result?.buildDeliverableChecks?.some(check => !check.passed) || pausedTask.result?.buildReview?.status === 'changes_requested'))) {
+        throw new Error('This task no longer has unfinished outputs to resume.');
+      }
+      const buildDeliverables = continuingTask ? pausedTask?.buildDeliverables : approved?.files ?? inferBuildDeliverables(currentPromptValue);
+      let sourceFiles: string[] = [];
+      if (!continuingTask) {
+        const selection = await resolveBuildInputs({ prompt: currentPromptValue, approved: approved?.sourceFiles, confirmed: confirmedSources,
+          workspaceAttachments: workspaceInputFiles(snapshot.workspaceRoot, promptAttachedFiles), hasAttachments: promptAttachedFiles.length > 0 },
+          paths => accomplish.checkBuildInputPaths({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', paths }));
+        if (selection.issue) {
+          setSourceChoice({ prompt: currentPromptValue, approved, workspaceKey: scopeWorkspaceKey, paths: selection.sources.join('\n'), issue: selection.issue });
+          aiBusyRef.current = false;
+          setAiBusy(false);
+          return;
+        }
+        sourceFiles = selection.sources;
+        setSourceChoice(null);
+      }
       const pausedCheckpoint = pausedTask?.buildBaselineId && activeHistorySessionId
         ? (await accomplish.listBuildWorkspaceBaselines({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', scopeId: activeHistorySessionId }))
           .find(checkpoint => checkpoint.baselineId === pausedTask?.buildBaselineId && !checkpoint.reviewFiles?.length)
         : undefined;
+      if (continuingTask && (pausedTask?.buildBaselineId || buildDeliverables?.length || pausedTask?.result?.buildReview) && !pausedCheckpoint) {
+        throw new Error('The original output checkpoint is unavailable or needs review. Review the files before starting a new task.');
+      }
       if (!pausedCheckpoint && !(await checkLatestBuildApproval())) {
         aiBusyRef.current = false;
         setAiBusy(false);
@@ -9324,7 +9371,7 @@ export default function BuildPage() {
       const localGoalMessage: TaskMessage = {
         id: `local-build-goal-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         type: 'user',
-        content: userGoalPrompt,
+        content: approved ? [userGoalPrompt, approvedBuildInstructions(approved)].join('\n\n') : userGoalPrompt,
         timestamp: new Date().toISOString(),
       };
       const buildPromptRunId = localGoalMessage.id.replace('local-build-goal-', 'local-build-run-');
@@ -9336,13 +9383,21 @@ export default function BuildPage() {
       });
 
       const sessionId = await ensureBuildHistorySession(userGoalPrompt);
-      const baselineId = pausedCheckpoint?.baselineId ?? (buildDiffEnforcementMode === 'auto-apply' ? undefined : await captureCheckpoint(sessionId));
+      const baselineId = pausedCheckpoint?.baselineId ?? (buildDiffEnforcementMode !== 'auto-apply' || approved || buildDeliverables?.length || sourceFiles.length
+        ? await captureCheckpoint(sessionId) : undefined);
       activeRunDiffBaselineIdRef.current = baselineId ?? null;
+      if (baselineId && !continuingTask && journeyTask?.privacyMode !== 'incognito') {
+        await accomplish.saveBuildScope({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', checkpoint: baselineId,
+          scopeId: sessionId, record: { objective: (approved?.change || userGoalPrompt).slice(0, 4000), criteria: approved?.check,
+            sourceFiles, outputs: (buildDeliverables || []).map(file => file.path), editPaths: approved?.editPaths } });
+      }
 
       const testsInstruction = buildAiTestsInstruction(askAiToRunTests);
       const compiledPrompt = [
         'Build Mode goal:',
         userGoalPrompt,
+        approved ? approvedBuildInstructions(approved) : null,
+        sourceFiles.length ? 'Selected workspace inputs: ' + JSON.stringify(sourceFiles) : null,
         '',
         `Workspace: ${snapshot.workspaceRoot}`,
         `Project type: ${snapshot.detection.projectType}`,
@@ -9354,6 +9409,7 @@ export default function BuildPage() {
       const task = await dispatchBuildTask(accomplish, {
         prompt: compiledPrompt,
         budgetPausedTask: pausedTask ?? undefined,
+        buildDeliverables,
         scopeId: sessionId,
         agentId: activeAgentId,
         workingDirectory: snapshot.workspaceRoot,
@@ -9376,7 +9432,7 @@ export default function BuildPage() {
       if (sessionId) {
         await accomplish.updateBuildTaskHistorySession({
           sessionId,
-          ...(resumeBudgetPause ? {} : { goalPrompt: userGoalPrompt }),
+          ...(continuingTask ? {} : { goalPrompt: userGoalPrompt }),
           workspaceRelativePath: workspaceRelativePath || '.',
           selectedPresetId: selectedPresetId || null,
           usageProjectId: selectedBuildProjectId ?? null,
@@ -9418,6 +9474,9 @@ export default function BuildPage() {
     activeHistorySessionToken,
     askAiToRunTests,
     journeyTask,
+    autoRepairBusy,
+    requestScopeReview,
+    scopeWorkspaceKey,
     captureCheckpoint,
     ensureBuildHistorySession,
     checkLatestBuildApproval,
@@ -12610,6 +12669,23 @@ export default function BuildPage() {
     <TooltipProvider delayDuration={250}>
     <div ref={buildPageRef} className="focus-build-scene h-full flex flex-col bg-background"
       style={focusBackground ? focusSceneBackground(focusBackground.src) : undefined}>
+      {scopeReview?.workspaceKey === scopeWorkspaceKey && scopeReview && activeAgentId && <BuildScopeDialog
+        key={scopeWorkspaceKey + scopeReview.prompt} prompt={scopeReview.prompt} openEnded={needsBuildScopeReview(scopeReview.prompt)}
+        agentId={activeAgentId} workspace={workspaceRelativePath || '.'}
+        onCancel={() => setScopeReview(null)} onApprove={scope => void runAiGoal(scopeReview.prompt, false, scope)} />}
+      {sourceChoicePending && sourceChoice && <Dialog open onOpenChange={open => { if (!open) setSourceChoice(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Choose Build input files</DialogTitle><DialogDescription>{sourceChoice.issue}</DialogDescription></DialogHeader>
+          <label className="space-y-1 text-sm">Workspace paths, one per line
+            <Textarea value={sourceChoice.paths} maxLength={8192} placeholder="data/current/report.csv"
+              onChange={event => setSourceChoice({ ...sourceChoice, paths: event.target.value })} />
+          </label>
+          <DialogFooter><Button variant="outline" onClick={() => setSourceChoice(null)}>Cancel</Button>
+            <Button disabled={!sourceChoice.paths.trim() || aiBusy} onClick={() => void runAiGoal(sourceChoice.prompt, false, sourceChoice.approved, false,
+              sourceChoice.paths.split(/\r?\n/).map(file => file.trim().replace(/\\/g, '/')).filter(Boolean))}>Use these files</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>}
       <Dialog
         open={Boolean(workspacePathBlockedDialog)}
         onOpenChange={(open) => {
@@ -14672,6 +14748,7 @@ export default function BuildPage() {
                   </div>
                 )}
               </div>
+              <HarnessLabPanel key={JSON.stringify([activeAgentId, workspaceRelativePath])} agentId={activeAgentId} relativePath={workspaceRelativePath || '.'} />
               <details className="mt-2 rounded-lg border border-border bg-background"><summary className="cursor-pointer px-3 py-2 text-sm font-medium">Project settings &amp; presets</summary><div className="mt-1 space-y-2 rounded-md border border-border/60 px-2 pt-2 pb-1 max-h-[320px] overflow-y-auto">
                 <div className="text-xs font-semibold text-muted-foreground">Project Preset</div>
                 <BuildPresetInputWithHelp
@@ -15978,6 +16055,29 @@ export default function BuildPage() {
               </div>
 
               <div className="shrink-0 border-t border-border/70 px-2.5 py-2">
+              {!aiBusy && journeyTask?.status === 'interrupted' && !!journeyTask.result?.buildMissingInputs?.length &&
+                <Button type="button" size="sm" variant="outline" onClick={() => void runAiGoal('Resume using the approved workspace inputs.', false, undefined, true)}>
+                  Recheck restored inputs</Button>}
+              {!aiBusy && journeyTask?.result?.buildReview && activeAgentId && <BuildResultReview
+                key={journeyTask.result.buildReview.id} task={journeyTask} agentId={activeAgentId}
+                onDecision={updated => {
+                  setJourneyTask(current => current?.id === updated.id && current?.result?.buildReview?.id === updated.result?.buildReview?.id ? updated : current);
+                  void refreshHistorySessions();
+                }}
+                onRepair={feedback => void runAiGoal('Resume the approved Build task with this review feedback:\n' + feedback, false, undefined, true)} />}
+              {!aiBusy && journeyTask?.result?.buildDeliverableChecks?.length ? (
+                <details className="mb-1 rounded-md border px-2 py-1 text-xs" key={journeyTask.id}>
+                  <summary className="cursor-pointer">
+                    Outputs verified · {journeyTask.result.buildDeliverableChecks.filter(check => check.passed).length}/{journeyTask.result.buildDeliverableChecks.length}
+                  </summary>
+                  <ul className="my-1 max-h-32 space-y-1 overflow-y-auto">{journeyTask.result.buildDeliverableChecks.map(check =>
+                    <li key={check.path} className="break-words">{check.passed ? 'Passed' : 'Unfinished'} · {check.path} — {check.detail}</li>)}</ul>
+                  {journeyTask.status === 'interrupted' && journeyTask.result.buildDeliverableChecks.some(check => !check.passed)
+                    && <Button type="button" variant="outline" size="sm" onClick={() =>
+                      void runAiGoal('Resume the approved Build task. Repair the unfinished outputs and recheck all required files.', false, undefined, true)}>
+                      Continue unfinished work</Button>}
+                </details>
+              ) : null}
               <BuildPromptComposer
                 resetKey={promptComposerResetKey}
                 initialValue={goalPrompt}
@@ -16001,6 +16101,7 @@ export default function BuildPage() {
                 onUsageProjectChange={handleBuildUsageProjectChange}
                 onAskAiToRunTestsChange={setAskAiToRunTests}
                 onRun={handleRunPrompt}
+                onReviewScope={requestScopeReview}
                 onSteer={aiTaskId ? steerRunningTask : undefined}
                 onStop={handleStopPrompt}
                 onAttachFiles={() => {

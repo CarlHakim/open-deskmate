@@ -156,6 +156,7 @@ export function hydrateStartedTask(params: {
   params.task.buildMode = params.validatedConfig.buildMode;
   params.task.buildBudgetScopeId = params.validatedConfig.buildBudgetScopeId;
   params.task.buildBaselineId = params.validatedConfig.buildBaselineId;
+  params.task.buildDeliverables = params.validatedConfig.buildDeliverables;
   params.task.buildWorkspaceRelativePath = params.validatedConfig.buildWorkspaceRelativePath;
   (params.task as Task & { sessionFilePath?: string }).sessionFilePath = params.sessionFilePath;
 }

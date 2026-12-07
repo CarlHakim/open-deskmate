@@ -1,4 +1,3 @@
-import { acknowledgeSubagentResults } from './store/subagentRegistry';
 /**
  * Node Tools API Server
  *
@@ -16,6 +15,8 @@ import { isGatewayConnectorExtensionId } from './store/gatewayConnectorExtension
 import { isAppConnectorExtensionId } from './store/appConnectorExtensions';
 import { executeAppConnectorAction, listAppConnectorRuntimeStatuses } from './services/app-connector-runtimes';
 import { spawnSubagent } from './services/subagents/subagent-spawn';
+import { normalizeAssignment } from './services/subagents/subagent-assignment';
+import { normalizeExpectedOutputs } from './services/subagents/subagent-output-evidence';
 import {
   addSubagentProgress,
   archiveSubagentRun,
@@ -31,9 +32,11 @@ import {
   waitForSubagentRun,
   waitForSubagentRuns,
 } from './services/subagents/subagent-control';
-import { findSubagentRunByChildTaskId, getSubagentRun, patchSubagentRun } from './store/subagentRegistry';
+import { acknowledgeSubagentResults, findSubagentRunByChildTaskId, getSubagentRun, patchSubagentRun } from './store/subagentRegistry';
+import { resolveToolScope, toolScopeSignal } from './runtime/task-tool-scope';
 import { stopAgentEngineTask } from './runtime/agent-engine';
-import { updateTaskStatus } from './store/taskHistory';
+import { getTask, updateTaskStatus } from './store/taskHistory';
+import { subagentReportPage } from './services/subagents/subagent-report-page';
 import { getAgent, listAgents } from './store/agents';
 import { runRuntimeHooks } from './hooks/hook-runner';
 import { executeRegisteredPluginTool, getRegisteredPluginToolByName, listRegisteredPluginTools } from './plugins/plugin-runtime';
@@ -67,7 +70,19 @@ const WORKBOARD_NODE_TOOL_PATHS: Record<string, WorkboardAgentToolAction> = {
   '/workboard/heartbeat': 'heartbeat',
 };
 
+function taskRoute(pathname?: string): boolean {
+  return Boolean(pathname && ['/subagents/', '/workboard/', '/plugins/tools/'].some(prefix => pathname.startsWith(prefix)));
+}
+
+function missingTaskContext(pathname?: string) {
+  return { error: pathname?.startsWith('/subagents/') ? 'subagent_task_context_required' : 'task_context_required' };
+}
+
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  if (taskRoute(res.req.url) && !resolveToolScope(res.req.headers)) {
+    status = 403;
+    payload = missingTaskContext(res.req.url);
+  }
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(payload));
 }
@@ -238,10 +253,10 @@ function resolveNodeId(input?: string): { nodeId: string; displayName?: string }
 }
 
 /**
- * Create and start the HTTP server for node tool requests
+ * Construct the request handler without starting a listener.
  */
-export function startNodeToolsApiServer(): http.Server {
-  const server = http.createServer(async (req, res) => {
+export function createNodeToolsApiServer(): http.Server {
+  return http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -281,13 +296,18 @@ export function startNodeToolsApiServer(): http.Server {
       return;
     }
 
+    if (taskRoute(req.url) && !resolveToolScope(req.headers)) {
+      sendJson(res, 403, missingTaskContext(req.url)); return;
+    }
     let body = '';
     for await (const chunk of req) {
       body += chunk;
+      if (body.length > 2_000_000) { sendJson(res, 413, { error: 'request_too_large' }); return; }
     }
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(body || '{}') as Record<string, unknown>;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid request object.');
     } catch {
       sendJson(res, 400, { error: 'Invalid JSON' });
       return;
@@ -299,6 +319,42 @@ export function startNodeToolsApiServer(): http.Server {
     if (req.url === '/workboard/action') {
       toolName = resolveWorkboardToolName(data);
     }
+    function bindTaskInput(): boolean {
+      if (!taskRoute(req.url)) return true;
+      const scope = resolveToolScope(req.headers);
+      if (!scope) {
+        sendJson(res, 403, missingTaskContext(req.url)); return false;
+      }
+      const owner = scope.taskId;
+      const identity = { parentTaskId: owner, taskId: owner, parentAgentId: scope.agentId, agentId: scope.agentId };
+      data = { ...data, ...identity };
+      if (!req.url?.startsWith('/subagents/')) {
+        const key = req.url?.startsWith('/workboard/') ? 'input' : 'arguments';
+        const nested = data[key];
+        if (nested && typeof nested === 'object' && !Array.isArray(nested)) data[key] = { ...nested, ...identity };
+        return true;
+      }
+      if (data.runIds !== undefined && !Array.isArray(data.runIds)) {
+        sendJson(res, 400, { error: 'invalid_run_ids' }); return false;
+      }
+      const ids = Array.isArray(data.runIds) ? [...data.runIds] : [];
+      if (data.runId) ids.push(data.runId);
+      if (req.url === '/subagents/progress' && data.childTaskId) {
+        const childRun = findSubagentRunByChildTaskId(normalizeText(data.childTaskId, 128));
+        if (data.runId && childRun?.runId !== normalizeText(data.runId, 128)) {
+          sendJson(res, 404, { error: 'subagent_not_found_in_current_task' }); return false;
+        }
+        ids.push(childRun?.runId);
+      }
+      if (ids.some(id => {
+        const run = getSubagentRun(normalizeText(id, 128));
+        return !run || (run.parentTaskId !== owner && !(req.url === '/subagents/progress' && run.childTaskId === owner));
+      })) {
+        sendJson(res, 404, { error: 'subagent_not_found_in_current_task' }); return false;
+      }
+      return true;
+    }
+    if (!bindTaskInput()) return;
     const hookResult = await runRuntimeHooks({
       event: 'before_node_tool',
       toolName: toolName || undefined,
@@ -315,6 +371,9 @@ export function startNodeToolsApiServer(): http.Server {
     if (hookResult.inputPatch) {
       data = { ...data, ...hookResult.inputPatch };
     }
+
+    // A hook can change the target, and a task can stop while a hook is running.
+    if (!bindTaskInput()) return;
 
     if (req.url === '/nodes/camera/snapshot') {
       if (!getMobileNodesEnabled()) {
@@ -533,9 +592,6 @@ export function startNodeToolsApiServer(): http.Server {
       const modelProvider = normalizeText(data.modelProvider, 64).toLowerCase();
       const modelId = normalizeText(data.modelId, 256);
       const modelBaseUrl = normalizeText(data.modelBaseUrl, 1024) || undefined;
-      const expectedOutputs = Array.isArray(data.expectedOutputs)
-        ? data.expectedOutputs.filter((entry) => entry && typeof entry === 'object') as never[]
-        : undefined;
       if (!taskId || !agentId) {
         await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: 'parent_context_required' } }).catch(() => {});
         sendJson(res, 400, { error: 'parent_context_required', detail: 'parentTaskId and parentAgentId are required.' });
@@ -553,6 +609,8 @@ export function startNodeToolsApiServer(): http.Server {
             task,
             label,
             runTimeoutMs,
+            assignment: normalizeAssignment(data.assignment),
+            dependsOnRunIds: data.dependsOnRunIds as string[] | undefined,
             isolation: data.isolation === 'worktree' ? 'worktree' : 'shared',
             ownedPaths: Array.isArray(data.ownedPaths) ? data.ownedPaths.map(String) : undefined,
             maxCostUsd: typeof data.maxCostUsd === 'number' ? data.maxCostUsd : undefined,
@@ -562,15 +620,16 @@ export function startNodeToolsApiServer(): http.Server {
             model: modelProvider && modelId
               ? { provider: modelProvider, model: modelId, ...(modelBaseUrl ? { baseUrl: modelBaseUrl } : {}) }
               : null,
-            expectedOutputs,
+            expectedOutputs: normalizeExpectedOutputs(data.expectedOutputs),
           },
           {
             parentTaskId: taskId,
             parentAgentId: agentId,
           }
         );
-        await emitAfterNodeToolHook({ toolName, data, output: { ok: result.status === 'accepted', status: result.status, runId: result.runId } }).catch(() => {});
-        sendJson(res, result.status === 'accepted' ? 200 : 400, result);
+        const ok = result.status === 'accepted' || result.status === 'direct';
+        await emitAfterNodeToolHook({ toolName, data, output: { ok, status: result.status, runId: result.runId } }).catch(() => {});
+        sendJson(res, ok ? 200 : 400, result);
       } catch (error) {
         const message = error instanceof Error ? error.message : 'subagent_spawn_failed';
         await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: message } }).catch(() => {});
@@ -616,6 +675,7 @@ export function startNodeToolsApiServer(): http.Server {
         return;
       }
       await emitAfterNodeToolHook({ toolName, data, output: { ok: true, parentTaskId: taskId } }).catch(() => {});
+      if (!bindTaskInput()) return;
       acknowledgeSubagentResults(taskId, listSubagentRunsForParentTask(taskId).map(run => run.runId));
       sendJson(res, 200, {
         ok: true,
@@ -640,6 +700,18 @@ export function startNodeToolsApiServer(): http.Server {
         return;
       }
       await emitAfterNodeToolHook({ toolName, data, output: { ok: true, runId } }).catch(() => {});
+      if (!bindTaskInput()) return;
+      if (data.reportOffset !== undefined) {
+        try {
+          const messages = getTask(run.childTaskId,run.childAgentId)?.messages || [];
+          const page = subagentReportPage(run,messages,data.reportOffset,data.reportLimit,data.reportDigest);
+          acknowledgeSubagentResults(normalizeText(data.parentTaskId ?? data.taskId, 128), [runId]);
+          sendJson(res,200,{ok:true,page});
+        } catch (error) {
+          sendJson(res,400,{ok:false,error:'invalid_report_page',detail:error instanceof Error ? error.message : String(error)});
+        }
+        return;
+      }
       acknowledgeSubagentResults(normalizeText(data.parentTaskId ?? data.taskId, 128), [runId]);
       sendJson(res, 200, { ok: true, run });
       return;
@@ -655,11 +727,13 @@ export function startNodeToolsApiServer(): http.Server {
         return;
       }
       try {
-        const result = await waitForSubagentRun({ runId, timeoutMs, pollIntervalMs });
+        const result = await waitForSubagentRun({ runId, timeoutMs, pollIntervalMs, signal: toolScopeSignal(req.headers) });
         await emitAfterNodeToolHook({ toolName, data, output: { ok: true, runId, completed: result.completed } }).catch(() => {});
-        if (req.url === '/subagents/wait') acknowledgeSubagentResults(normalizeText(data.parentTaskId ?? data.taskId, 128), [runId]);
+        if (!bindTaskInput()) return;
+        acknowledgeSubagentResults(normalizeText(data.parentTaskId ?? data.taskId, 128), [runId]);
         sendJson(res, 200, { ok: true, ...result });
       } catch (error) {
+        if (!bindTaskInput()) return;
         const message = error instanceof Error ? error.message : 'subagent_wait_failed';
         await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: message } }).catch(() => {});
         sendJson(res, 500, { error: 'subagent_wait_failed', detail: message });
@@ -680,11 +754,13 @@ export function startNodeToolsApiServer(): http.Server {
         return;
       }
       try {
-        const result = await waitForSubagentRuns({ runIds, timeoutMs, pollIntervalMs, mode });
+        const result = await waitForSubagentRuns({ runIds, timeoutMs, pollIntervalMs, mode, signal: toolScopeSignal(req.headers) });
         await emitAfterNodeToolHook({ toolName, data, output: { ok: true, completed: result.completed, mode, count: runIds.length } }).catch(() => {});
+        if (!bindTaskInput()) return;
         acknowledgeSubagentResults(normalizeText(data.parentTaskId ?? data.taskId, 128), runIds);
         sendJson(res, 200, { ok: true, ...result });
       } catch (error) {
+        if (!bindTaskInput()) return;
         const message = error instanceof Error ? error.message : 'subagent_wait_many_failed';
         const status = message.toLowerCase().includes('not found') ? 404 : 500;
         await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: message } }).catch(() => {});
@@ -961,7 +1037,7 @@ export function startNodeToolsApiServer(): http.Server {
 
     const connector = normalizeText(data.connector, 64).toLowerCase();
     const connectorInstanceId = normalizeText(data.connectorInstanceId, 64) || undefined;
-    const text = normalizeText(data.text, 6000);
+      const text = typeof data.text === 'string' ? data.text : '';
     const targetId = normalizeText(data.targetId, 256) || undefined;
     const targetKindRaw = normalizeText(data.targetKind, 32).toLowerCase();
     const targetKind = targetKindRaw
@@ -1015,6 +1091,10 @@ export function startNodeToolsApiServer(): http.Server {
     }
   });
 
+}
+
+export function startNodeToolsApiServer(): http.Server {
+  const server = createNodeToolsApiServer();
   server.listen(NODE_TOOLS_API_PORT, '127.0.0.1', () => {
     console.log(`[Node Tools API] Server listening on port ${NODE_TOOLS_API_PORT}`);
   });

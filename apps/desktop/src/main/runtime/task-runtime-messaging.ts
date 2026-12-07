@@ -1,4 +1,5 @@
 import { BrowserWindow } from 'electron';
+import { observedToolOutcome } from '../opencode/tool-outcome';
 import type { OpenCodeMessage, TaskActivityEvent, TaskMessage } from '@accomplish/shared';
 import { addTaskActivity, addTaskMessage } from '../store/taskHistory';
 import { buildAssistantContentWithReasoning } from './task-message-reasoning';
@@ -119,6 +120,7 @@ export function toTaskMessage(message: OpenCodeMessage): TaskMessage | null {
       content: `Using tool: ${message.part.tool}`,
       toolName: message.part.tool,
       toolInput: message.part.input,
+      toolExecution: { status: 'started', callId: message.part.id },
       timestamp: new Date().toISOString(),
     };
   }
@@ -135,6 +137,8 @@ export function toTaskMessage(message: OpenCodeMessage): TaskMessage | null {
       type: 'tool',
       content: sanitizedText || 'Tool result',
       toolName: 'tool_result',
+      toolExecution: { status: isError ? 'error' : 'completed', callId: toolResultMsg.part.toolCallID,
+        ...(isError && { failure: 'tool-error' as const }) },
       timestamp: new Date().toISOString(),
       attachments: attachments.length > 0 ? attachments : undefined,
     };
@@ -147,23 +151,29 @@ export function toTaskMessage(message: OpenCodeMessage): TaskMessage | null {
     const toolOutput = toolUseMsg.part.state?.output || '';
     const status = toolUseMsg.part.state?.status;
 
+    if (status === 'pending' || status === 'running') return {
+      id: createMessageId(), type: 'tool', content: 'Using tool: ' + toolName, toolName, toolInput,
+      toolExecution: { status: 'started', callId: toolUseMsg.part.callID || toolUseMsg.part.id }, timestamp: new Date().toISOString(),
+    };
     if (status === 'completed' || status === 'error') {
+      const outcome = observedToolOutcome(toolUseMsg.part.state, toolName);
       const { cleanedText, attachments } = extractScreenshots(toolOutput);
 
-      if (status === 'completed') {
+      if (outcome.status === 'completed') {
         const assistantContent = extractAssistantFromToolOutput(toolName, cleanedText);
         if (assistantContent) {
           return {
             id: createMessageId(),
             type: 'assistant',
             content: assistantContent,
+            toolName, toolInput, toolExecution: { ...outcome, callId: toolUseMsg.part.callID || toolUseMsg.part.id },
             timestamp: new Date().toISOString(),
             attachments: attachments.length > 0 ? attachments : undefined,
           };
         }
       }
 
-      const isError = status === 'error';
+      const isError = outcome.status === 'error';
       const sanitizedText = sanitizeToolOutput(cleanedText, isError);
 
       return {
@@ -172,6 +182,7 @@ export function toTaskMessage(message: OpenCodeMessage): TaskMessage | null {
         content: sanitizedText || `Tool ${toolName} ${status}`,
         toolName,
         toolInput,
+        toolExecution: { ...outcome, callId: toolUseMsg.part.callID || toolUseMsg.part.id },
         timestamp: new Date().toISOString(),
         attachments: attachments.length > 0 ? attachments : undefined,
       };

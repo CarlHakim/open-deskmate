@@ -168,6 +168,7 @@ export interface DispatchTaskOptions {
     buildWorkspaceRelativePath?: string;
     buildBudgetScopeId?: string;
     buildBaselineId?: string;
+    buildDeliverables?: TaskConfig['buildDeliverables'];
     toolsetOverrideIds?: import('@accomplish/shared').ToolsetId[];
     deferredToolDiscoveryOverride?: boolean;
   };

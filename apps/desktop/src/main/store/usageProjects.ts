@@ -924,7 +924,7 @@ export function listUsageProjectWorkItems(projectId: string, opts: { includeArch
   ));
 }
 
-export function createUsageProjectWorkItem(input: UsageProjectWorkItemInput): UsageProjectWorkItem {
+export function createUsageProjectWorkItem(input: UsageProjectWorkItemInput, workspaceUser = false): UsageProjectWorkItem {
   const project = getUsageProject(input.usageProjectId);
   if (!project) throw new Error('Usage project not found.');
   const now = nowIso();
@@ -951,7 +951,7 @@ export function createUsageProjectWorkItem(input: UsageProjectWorkItemInput): Us
     blockedReason: input.blockedReason,
     tags: input.tags || [],
     checklist: input.checklist || [],
-    acceptanceCriteria: parseAcceptanceCriteria(input.acceptanceCriteria, project.id),
+    acceptanceCriteria: parseAcceptanceCriteria(input.acceptanceCriteria, project.id, [], workspaceUser, getWorkItemList()),
     checklistLists: input.checklistLists || [],
     notes: input.notes || [],
     drawings: input.drawings || [],
@@ -967,7 +967,7 @@ export function createUsageProjectWorkItem(input: UsageProjectWorkItemInput): Us
   return item;
 }
 
-export function updateUsageProjectWorkItem(itemId: string, update: UsageProjectWorkItemUpdate): UsageProjectWorkItem {
+export function updateUsageProjectWorkItem(itemId: string, update: UsageProjectWorkItemUpdate, workspaceUser = false): UsageProjectWorkItem {
   const id = normalizeText(itemId);
   const items = getWorkItemList();
   const index = items.findIndex((item) => item.id === id);
@@ -1005,7 +1005,7 @@ export function updateUsageProjectWorkItem(itemId: string, update: UsageProjectW
     acceptanceCriteria: update.acceptanceCriteria === undefined && usageProjectId === existing.usageProjectId
       ? existing.acceptanceCriteria
       : parseAcceptanceCriteria(update.acceptanceCriteria === undefined ? existing.acceptanceCriteria : update.acceptanceCriteria, usageProjectId,
-        usageProjectId === existing.usageProjectId ? existing.acceptanceCriteria : []),
+        usageProjectId === existing.usageProjectId ? existing.acceptanceCriteria : [], workspaceUser, items),
     checklistLists: update.checklistLists !== undefined ? update.checklistLists : existing.checklistLists,
     notes: update.notes !== undefined ? update.notes : existing.notes,
     drawings: update.drawings !== undefined ? update.drawings : existing.drawings,
@@ -1015,6 +1015,13 @@ export function updateUsageProjectWorkItem(itemId: string, update: UsageProjectW
     updatedAt: nowIso(),
   });
   validateAcceptanceEvidence(next, items, !!doneColumn || !!next.completedAt);
+  if (!workspaceUser && existing.acceptanceCriteria?.some(old => !next.acceptanceCriteria?.some(row => row.id === old.id))) {
+    throw new Error('Only the workspace user can remove an existing acceptance criterion.');
+  }
+  if (usageProjectId === existing.usageProjectId && existing.completedAt && items.some(item =>
+    item.completedAt && item.acceptanceCriteria?.some(row => row.evidence?.kind === 'workboard' && row.evidence.itemId === id))) {
+    throw new Error('Reopen the completed item relying on this review first.');
+  }
   if (usageProjectId !== existing.usageProjectId && items.some(item => item.acceptanceCriteria?.some(criterion =>
     criterion.evidence?.kind === 'workboard' && criterion.evidence.itemId === id))) {
     throw new Error('Remove the links to this review item before moving it to another project.');

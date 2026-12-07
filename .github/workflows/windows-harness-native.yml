@@ -1,0 +1,42 @@
+name: Exercise the packaged Windows Sandbox harness
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [self-hosted, Windows, X64, opendeskmate-sandbox]
+    timeout-minutes: 90
+    env:
+      REQUIRE_WINDOWS_SANDBOX: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -F @accomplish/desktop build
+      - name: Package the isolated Windows test executable
+        working-directory: apps/desktop
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "opendeskmate-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          node scripts/package.cjs --win --x64 --dir "--config.directories.output=$output" --publish never
+      - name: Verify the native guest, permission denials, evidence and budget
+        working-directory: apps/desktop
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "opendeskmate-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $exe = Join-Path $output 'win-unpacked/OpenDeskmate.exe'
+          $profile = Join-Path $output 'profile'
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          node scripts/smoke-windows-package.cjs $exe $profile $version portable

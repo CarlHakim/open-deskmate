@@ -103,7 +103,7 @@ export function listSubagentRuns(parentTaskId?: string, options?: { includeArchi
 }
 
 export function countActiveSubagentRuns(parentTaskId: string): number {
-  return listSubagentRuns(parentTaskId).filter((entry) => entry.status === 'accepted' || entry.status === 'running').length;
+  return listSubagentRuns(parentTaskId).filter(entry => !entry.pendingAssignment && (entry.status === 'accepted' || entry.status === 'running')).length;
 }
 
 export function markSubagentTaskStarted(childTaskId: string): void {

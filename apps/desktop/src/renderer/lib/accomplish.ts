@@ -233,7 +233,10 @@ export type TaskWindowInfo = {
 };
 
 // Define the API interface
+import type { HarnessLabCommand, HarnessLabScope, HarnessLabView } from '@accomplish/shared';
+
 interface AccomplishAPI {
+  harnessLab(scope: HarnessLabScope, command: HarnessLabCommand): Promise<HarnessLabView>;
   // App info
   getVersion(): Promise<string>;
   getPlatform(): Promise<string>;
@@ -320,6 +323,7 @@ interface AccomplishAPI {
       buildWorkspaceRelativePath?: string;
       buildBudgetScopeId?: string;
       buildBaselineId?: string;
+      buildDeliverables?: TaskConfig['buildDeliverables'];
     }
   ): Promise<Task>;
 
@@ -663,6 +667,10 @@ interface AccomplishAPI {
   openBuildWorkspacePath(payload: { agentId: string; relativePath?: string }): Promise<{ ok: boolean; path: string; error?: string }>;
   revealBuildWorkspacePath(payload: { agentId: string; relativePath?: string }): Promise<{ ok: boolean; path: string; error?: string }>;
   getBuildWorkspaceFingerprint(payload: { agentId: string; relativePath?: string }): Promise<BuildWorkspaceFingerprint>;
+  inspectBuildScope(payload: { agentId: string; relativePath?: string }): Promise<import('@accomplish/shared').BuildScopeInspection>;
+  checkBuildInputPaths(payload: { agentId: string; relativePath: string; paths: string[] }): Promise<string[]>;
+  saveBuildScope(payload: { agentId: string; relativePath: string; checkpoint: string; scopeId: string; record: import('@accomplish/shared').BuildScopeRecord }): Promise<void>;
+  decideBuildReview(payload: { agentId: string; taskId: string; reviewId: string; accept: boolean; feedback?: string }): Promise<Task>;
   getBuildWorkspaceTree(payload: { agentId: string; relativePath?: string; depth?: number; includeHidden?: boolean; maxEntries?: number }): Promise<BuildFileTreeNode>;
   readBuildWorkspaceFile(payload: { agentId: string; relativePath: string; workspaceRelativePath?: string }): Promise<BuildWorkspaceFileContent>;
   writeBuildWorkspaceFile(payload: { agentId: string; relativePath: string; content: string; workspaceRelativePath?: string }): Promise<{ relativePath: string; size: number; modifiedAt: string }>;

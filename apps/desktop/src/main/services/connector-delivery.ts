@@ -63,8 +63,10 @@ function compactErrorMessage(error: unknown): string {
 }
 
 function isRetryableError(error: unknown): boolean {
-  const message = compactErrorMessage(error);
-  return /\b(429|500|502|503|504|rate|timeout|temporar|network|fetch failed)\b/i.test(message);
+  const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : error;
+  const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
+  return ['ENOTFOUND', 'ECONNREFUSED', 'EAI_AGAIN'].includes(String(code))
+    || /(?:^|\b(?:HTTP|status|error|code)\s*[:=]?\s*)429\b/i.test(compactErrorMessage(error));
 }
 
 function hashText(value: string): string {
@@ -250,14 +252,14 @@ function resolveDeliveryScope(input: {
   threadId?: string;
   deliveryId?: string;
 }): string {
-  return [
+  return JSON.stringify([
     input.connectorId,
     input.connectorInstanceId || 'default',
     input.accountId || '',
     input.targetKind || '',
     input.targetId || '',
     input.threadId || input.targetId || input.deliveryId || '',
-  ].join(':');
+  ]);
 }
 
 function cleanupRecentImageHashes(scope: string): Map<string, number> {
@@ -273,7 +275,7 @@ function cleanupRecentImageHashes(scope: string): Map<string, number> {
 export function splitConnectorMessage(text: string, limit: number): string[] {
   const boundedLimit = Math.max(200, Math.min(40000, Math.floor(limit)));
   const chunks: string[] = [];
-  let remaining = normalizeText(text);
+  let remaining = text;
   while (remaining.length > boundedLimit) {
     let sliceIndex = remaining.lastIndexOf('\n', boundedLimit);
     if (sliceIndex < boundedLimit * 0.6) {
@@ -282,8 +284,9 @@ export function splitConnectorMessage(text: string, limit: number): string[] {
     if (sliceIndex <= 0) {
       sliceIndex = boundedLimit;
     }
-    chunks.push(remaining.slice(0, sliceIndex).trim());
-    remaining = remaining.slice(sliceIndex).trim();
+    if (/[\uD800-\uDBFF]/.test(remaining[sliceIndex - 1]) && /[\uDC00-\uDFFF]/.test(remaining[sliceIndex])) sliceIndex--;
+    chunks.push(remaining.slice(0, sliceIndex));
+    remaining = remaining.slice(sliceIndex);
   }
   if (remaining) chunks.push(remaining);
   return chunks.length > 0 ? chunks : [];
@@ -305,7 +308,7 @@ function stripInternalParagraphs(text: string): { text: string; stripped: boolea
     && !LEARNING_SENTENCE_RE.test(paragraph)
   ));
   return {
-    text: publicParagraphs.join('\n\n').trim(),
+    text: publicParagraphs.length === paragraphs.length ? text : publicParagraphs.join('\n\n'),
     stripped: publicParagraphs.length !== paragraphs.length,
     allInternal: publicParagraphs.length === 0,
   };
@@ -315,7 +318,7 @@ function stripInlineImageData(text: string): { text: string; stripped: boolean }
   const withoutMarkdownImages = text.replace(MARKDOWN_DATA_IMAGE_RE, '[image omitted]');
   const withoutDataImages = withoutMarkdownImages.replace(DATA_IMAGE_RE, '[image data omitted]');
   return {
-    text: withoutDataImages.replace(/\s+\[image data omitted]/g, ' [image data omitted]').trim(),
+    text: withoutDataImages,
     stripped: withoutDataImages !== text,
   };
 }
@@ -330,8 +333,8 @@ export function filterConnectorDeliveryText(rawText: string): {
   internalFiltered: boolean;
   reason?: string;
 } {
-  const original = normalizeText(rawText);
-  if (!original) {
+  const original = typeof rawText === 'string' ? rawText : '';
+  if (!original.trim()) {
     return { text: '', silenced: true, internalFiltered: false, reason: 'empty' };
   }
   if (SILENCE_DIRECTIVE_RE.test(original)) {
@@ -355,7 +358,8 @@ export function filterConnectorDeliveryText(rawText: string): {
     return { text: '', silenced: true, internalFiltered: true, reason: 'internal-status' };
   }
 
-  const withoutThinkingBlocks = original.replace(THINKING_BLOCK_RE, '').trim();
+  const strippedBlocks = original.replace(THINKING_BLOCK_RE, '');
+  const withoutThinkingBlocks = strippedBlocks === original ? original : strippedBlocks.trim();
   const strippedParagraphs = stripInternalParagraphs(withoutThinkingBlocks);
   if (!strippedParagraphs.text) {
     return { text: '', silenced: true, internalFiltered: true, reason: 'reasoning-only' };
@@ -545,6 +549,7 @@ export function createConnectorDelivery(input: {
   const recordChunks: ConnectorDeliveryChunkRecord[] = chunks.map((chunk, index) => ({
     index,
     length: chunk.length,
+    digest: hashText(chunk),
     status: 'pending',
   }));
   const status = filtered.silenced ? (filtered.internalFiltered ? 'filtered' : 'silenced') : 'pending';
@@ -562,7 +567,7 @@ export function createConnectorDelivery(input: {
     direction: input.direction,
     status,
     textPreview: filtered.text || normalizeText(input.text),
-    originalLength: normalizeText(input.text).length,
+    originalLength: input.text.length,
     filteredLength: deliveryText.length,
     chunks: recordChunks,
     attachments: recordAttachments,
@@ -581,6 +586,23 @@ export function createConnectorDelivery(input: {
     });
   }
   return { record, text: deliveryText, chunks, attachments: recordAttachments, silenced: filtered.silenced };
+}
+
+/** A prepared message can only be sent on the channel and thread that own its receipt. */
+export function readPreparedDelivery(id: string, destination: Parameters<typeof resolveDeliveryScope>[0],
+  attachments?: ConnectorDeliveryAttachmentRecord[]) {
+  const record = getConnectorDelivery(id);
+  if (!record || resolveDeliveryScope(record) !== resolveDeliveryScope(destination)) {
+    throw new Error('The saved delivery belongs to another destination or is unavailable.');
+  }
+  if (attachments) {
+    const identity = (entry: ConnectorDeliveryAttachmentRecord) => JSON.stringify([entry.id, entry.kind, entry.source,
+      entry.name, entry.mimeType, entry.path, entry.url, entry.dataUrl, entry.size, entry.contentHash]);
+    if (attachments.length !== record.attachments.length || attachments.some((entry, i) => identity(entry) !== identity(record.attachments[i]))) {
+      throw new Error('The attachments differ from the saved delivery.');
+    }
+  }
+  return record;
 }
 
 export function markConnectorDeliverySilenced(
@@ -620,10 +642,12 @@ export function markConnectorDeliveryFailed(deliveryId: string, error: unknown):
 
 export function markConnectorDeliveryAttachmentSent(
   deliveryId: string,
-  attachmentId: string
+  attachmentId: string,
+  uploadedSha256?: string
 ): void {
   updateConnectorDeliveryAttachment(deliveryId, attachmentId, {
     status: 'sent',
+    uploadedSha256,
     sentAt: new Date().toISOString(),
     error: undefined,
   });
@@ -661,7 +685,7 @@ async function enqueueConnectorDelivery(
 ): Promise<void> {
   const queueKey = getQueueKeyForDelivery(deliveryId);
   const previous = connectorDeliveryQueues.get(queueKey);
-  if (previous) {
+  if (previous && getConnectorDelivery(deliveryId)?.status === 'pending') {
     updateConnectorDeliveryRecord(deliveryId, {
       status: 'queued',
     });
@@ -688,19 +712,31 @@ async function runConnectorDeliveryChunks(
   sendChunk: (chunk: string, index: number) => Promise<void>,
   options?: { maxRetries?: number; retryBaseDelayMs?: number; afterChunks?: () => Promise<void> }
 ): Promise<void> {
-  const maxRetries = Math.max(0, Math.round(options?.maxRetries ?? DEFAULT_MAX_RETRIES));
+  const record = getConnectorDelivery(deliveryId);
+  if (!record) throw new Error('Delivery receipt is missing.');
+  if (record.chunks.length !== chunks.length || record.chunks.some((chunk, index) =>
+    chunk.index !== index || chunk.length !== chunks[index].length || (chunk.digest && chunk.digest !== hashText(chunks[index])))) {
+    throw new Error('Delivery content differs from the original message.');
+  }
+  if (record.silenced || record.status === 'sent') return;
+  if (record.chunks.some(chunk => chunk.status === 'sending' || (chunk.status === 'failed' && !chunk.retrySafe))
+    || (record.status === 'sending' || record.status === 'failed') && record.chunks.every(chunk => chunk.status === 'sent')) {
+    throw new Error('Check the destination before resending. The previous delivery could not be confirmed.');
+  }
+  const maxRetries = Math.max(0, Math.round(options?.maxRetries ?? record.maxRetries));
   const retryBaseDelayMs = Math.max(0, Math.round(options?.retryBaseDelayMs ?? RETRY_BASE_DELAY_MS));
   updateConnectorDeliveryRecord(deliveryId, {
     status: 'sending',
     maxRetries,
-    retryCount: 0,
+    retryCount: record.retryCount,
     lastError: undefined,
     failureReason: undefined,
   });
 
-  let retryCount = 0;
+  let retryCount = record.retryCount;
   try {
     for (let index = 0; index < chunks.length; index += 1) {
+      if (record.chunks[index].status === 'sent') continue;
       const chunk = chunks[index] || ' ';
       let attempt = 0;
       for (;;) {
@@ -745,6 +781,7 @@ async function runConnectorDeliveryChunks(
           updateConnectorDeliveryChunk(deliveryId, index, {
             status: 'failed',
             error: message,
+            retrySafe: isRetryableError(error),
           });
           recordConnectorDeliveryAttempt(deliveryId, {
             status: 'failed',
@@ -766,7 +803,8 @@ async function runConnectorDeliveryChunks(
       failureReason: undefined,
     });
   } catch (error) {
-    const message = compactErrorMessage(error);
+    const confirmed = getConnectorDelivery(deliveryId)?.chunks.filter(chunk => chunk.status === 'sent').length ?? 0;
+    const message = (chunks.length > 1 ? confirmed + ' of ' + chunks.length + ' message parts confirmed. ' : '') + compactErrorMessage(error);
     updateConnectorDeliveryRecord(deliveryId, {
       status: 'failed',
       retryCount,
@@ -774,7 +812,7 @@ async function runConnectorDeliveryChunks(
       lastError: message,
       failureReason: message,
     });
-    throw error;
+    throw new Error(message, { cause: error });
   }
 }
 

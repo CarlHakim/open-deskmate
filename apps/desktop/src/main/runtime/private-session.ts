@@ -53,6 +53,16 @@ export function privateSessionLog(taskId: string): string {
   return path.join(privateSessionDirectory(taskId), 'conversation.jsonl');
 }
 
+/** A private continuation may read only the already registered transcript for its own task. */
+export function allowedSessionLog(mode: 'normal' | 'incognito' | undefined, taskId?: string, file?: string): string | undefined {
+  if (mode !== 'incognito' || !file) return file;
+  const directory = taskId && directories.get(taskId);
+  if (!directory || path.relative(path.join(directory, 'conversation.jsonl'), file)) return;
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.nlink !== 1 || path.relative(file, fs.realpathSync(file)))) return;
+  return file;
+}
+
 export function forgetPrivateSession(taskId: string): void {
   events.emit('forget', taskId);
   const directory = directories.get(taskId);

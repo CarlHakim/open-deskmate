@@ -25,6 +25,19 @@ function requireSeedTranscript(task, prompt, answer) {
 async function checkProfile(page, profile, action, seedProvider) {
   const sandbox = dirname(profile);
   const manifest = join(sandbox, 'upgrade-fixture.json');
+  if (action === 'clean-install') {
+    await page.getByRole('heading', { name: 'Welcome to Open Deskmate', exact: true }).waitFor({ timeout: 30000 });
+    const state = await page.evaluate(async () => ({
+      settings: await window.accomplish.getAppSettings(),
+      tasks: await window.accomplish.listTasks(),
+    }));
+    assert.equal(state.settings.onboardingComplete, false);
+    assert.equal(state.settings.debugMode, false);
+    assert.equal(state.settings.workspaceRoot, null);
+    assert.equal(state.tasks.length, 0, 'A first-time user must have no previous conversations');
+    console.log('The real first-run welcome opened with a clean default profile and no saved conversations.');
+    return;
+  }
   if (action === 'portable') {
     const state = await page.evaluate(async () => ({
       debug: await window.accomplish.getDebugMode(),
@@ -110,8 +123,12 @@ function conversationMessages(task) {
 }
 
 function usesInstalledProfile(scope, action, platform, environment) {
+  if (action === 'clean-install' && (scope !== '--installed-default-profile' || platform !== 'win32' ||
+      environment.GITHUB_ACTIONS !== 'true' || environment.RUNNER_ENVIRONMENT !== 'github-hosted' || environment.RUNNER_OS !== 'Windows')) {
+    throw new Error('First installation requires a fresh hosted Windows VM and its default profile');
+  }
   if (scope === undefined) return false;
-  if (platform !== 'win32' || !['seed', 'preserve'].includes(action)) {
+  if (platform !== 'win32' || !['seed', 'seed-lab', 'preserve', 'clean-install'].includes(action)) {
     throw new Error('Only the installed Windows upgrade tests may use the default profile');
   }
   if (scope === '--disposable-vm-default-profile') return true;
@@ -171,16 +188,16 @@ function smokeEnvironment(base, overrides) {
 }
 
 async function smoke(executable, profile, expectedVersion, action, scope) {
-  if (!isAbsolute(profile) || !['seed', 'preserve', 'portable'].includes(action)) throw new Error('Expected an absolute test profile and a valid smoke mode');
+  if (!isAbsolute(profile) || !['seed', 'seed-lab', 'preserve', 'portable', 'clean-install'].includes(action)) throw new Error('Expected an absolute test profile and a valid smoke mode');
   const installed = usesInstalledProfile(scope, action, process.platform, process.env);
-  if (action === 'preserve') {
+  if (action === 'preserve' || action === 'seed-lab') {
     // Refuse to open an existing profile unless a successful seed run established its workspace.
     const fixture = JSON.parse(await readFile(join(dirname(profile), 'upgrade-fixture.json'), 'utf8'));
     assert.equal(fixture.workspace, join(dirname(profile), 'dirty-workspace'));
     assert.ok(typeof fixture.id === 'string' && fixture.prompt?.startsWith(promptPrefix));
   }
   await mkdir(profile, { recursive: true });
-  if (action !== 'preserve' && (await readdir(profile)).length) {
+  if (['seed', 'portable', 'clean-install'].includes(action) && (await readdir(profile)).length) {
     throw new Error('Provide a fresh, empty test profile for this launch');
   }
   const home = join(profile, 'sandbox-home');
@@ -199,13 +216,16 @@ async function smoke(executable, profile, expectedVersion, action, scope) {
     const childEnv = smokeEnvironment(process.env, {
       ...(installed ? {} : { APPDATA: appData, LOCALAPPDATA: localAppData, USERPROFILE: home, HOME: home }),
       ...seedProvider?.env,
-      E2E_MOCK_TASK_EVENTS: seedProvider ? '0' : '1',
+      ...(action === 'clean-install' ? { E2E_SKIP_AUTH: '0' } : {}),
+      E2E_MOCK_TASK_EVENTS: seedProvider || action === 'clean-install' ? '0' : '1',
+      ...(process.env.REQUIRE_WINDOWS_SANDBOX === '1' ? { OPENDESKMATE_LAB_BROKER_SENTINEL: 'synthetic-host-only' } : {}),
     });
     await seedProvider?.prepareRuntime(executable, childEnv);
     app = spawn(executable, [
       '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`,
-      ...(installed ? [] : [`--user-data-dir=${profile}`]), '--e2e-skip-auth',
-      ...(seedProvider ? [] : ['--e2e-mock-tasks']),
+      ...(installed ? [] : [`--user-data-dir=${profile}`]),
+      ...(action === 'clean-install' ? [] : ['--e2e-skip-auth']),
+      ...(seedProvider || action === 'clean-install' ? [] : ['--e2e-mock-tasks']),
     ], { windowsHide: true, stdio: 'ignore', env: childEnv });
     const exit = new Promise((resolve, reject) => {
       app.once('exit', (code, signal) => resolve({ code, signal }));
@@ -229,6 +249,21 @@ async function smoke(executable, profile, expectedVersion, action, scope) {
     const version = await page.evaluate(() => window.accomplish.getVersion());
     if (version !== expectedVersion) throw new Error(`Expected version ${expectedVersion}, found ${version}`);
     await checkProfile(page, profile, action, seedProvider);
+    const { checkPackagedLab } = require('./smoke-windows-harness.cjs');
+    const { saveOriginal, verifyOriginal } = require('./windows-harness-evidence.cjs');
+    if (action === 'seed' || action === 'seed-lab') {
+      const capable = await page.evaluate(() => typeof window.accomplish.harnessLab === 'function');
+      if (capable) {
+        await checkPackagedLab(page, executable, (...args) => saveOriginal(profile, installed, version, ...args));
+      } else {
+        assert.equal(action, 'seed', 'The versioned lab predecessor must provide the real experiment runner');
+        assert.match(version, /^0\.(?:[0-5]\.\d+|6\.[0-3])$/, 'A lab-capable released version unexpectedly lost its experiment API');
+        await writeFile(join(dirname(profile), 'legacy-before-harness.json'), JSON.stringify({ version }), {flag: 'wx'});
+      }
+    } else {
+      const currentPolicy = await checkPackagedLab(page, executable);
+      if (action === 'preserve') await verifyOriginal(page, profile, installed, version, currentPolicy);
+    }
     await closeAndWait(browser, exit, action === 'portable' ? 120000 : 20000);
   }, async () => {
     await runWithCleanup(async () => {
@@ -247,4 +282,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { closeAndWait, conversationMessages, requireSeedTranscript, runWithCleanup, smokeEnvironment, usesInstalledProfile, waitForCompletedTask };
+module.exports = { checkProfile, closeAndWait, conversationMessages, requireSeedTranscript, runWithCleanup, smokeEnvironment, usesInstalledProfile, waitForCompletedTask };

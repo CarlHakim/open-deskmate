@@ -7,8 +7,13 @@ on:
       - 'apps/desktop/package.json'
       - 'apps/desktop/scripts/*win*'
       - 'apps/desktop/scripts/upgrade-chat-provider.cjs'
+      - 'apps/desktop/__tests__/unit/scripts/*upgrade*.unit.test.ts'
       - 'apps/desktop/scripts/package.cjs'
       - 'apps/desktop/scripts/after-pack.cjs'
+      - 'apps/desktop/src/main/services/harness-lab/**'
+      - 'apps/desktop/src/main/ipc/harness-lab-handlers.ts'
+      - 'apps/desktop/src/renderer/components/build/HarnessLabPanel.tsx'
+      - 'packages/shared/src/types/harness-lab.ts'
   workflow_dispatch:
     inputs:
       publisher_signing:
@@ -25,6 +30,11 @@ concurrency:
 
 jobs:
   verify:
+    name: ${{ matrix.installation == 'upgrade' && 'verify' || 'Clean install on Windows' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        installation: [upgrade, clean]
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -41,9 +51,11 @@ jobs:
         with:
           python-version: '3.11'
       - run: pnpm install --frozen-lockfile
+      - name: Check upgrade verification and evidence integrity
+        run: pnpm -F @accomplish/desktop test:unit __tests__/unit/scripts/windows-upgrade-smoke.unit.test.ts __tests__/unit/scripts/upgrade-chat-provider.unit.test.ts
       - run: pnpm -F @accomplish/desktop build
       - name: Create a disposable test identity
-        if: github.event_name == 'pull_request' || !inputs.publisher_signing
+        if: matrix.installation == 'clean' || github.event_name == 'pull_request' || !inputs.publisher_signing
         timeout-minutes: 4
         run: |
           Write-Host 'Creating the test code-signing certificate'
@@ -63,11 +75,11 @@ jobs:
           "WIN_CSC_KEY_PASSWORD=$password" >> $env:GITHUB_ENV
           "EXPECTED_SIGNER_SHA256=$($cert.GetCertHashString('SHA256'))" >> $env:GITHUB_ENV
       - name: Build fixture-signed installer and portable
-        if: github.event_name == 'pull_request' || !inputs.publisher_signing
+        if: matrix.installation == 'clean' || github.event_name == 'pull_request' || !inputs.publisher_signing
         working-directory: apps/desktop
         run: node scripts/package.cjs --win --x64 --config.forceCodeSigning=true --publish never
       - name: Build publisher-signed installer and portable
-        if: github.event_name == 'workflow_dispatch' && inputs.publisher_signing
+        if: matrix.installation == 'upgrade' && github.event_name == 'workflow_dispatch' && inputs.publisher_signing
         working-directory: apps/desktop
         env:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
@@ -80,6 +92,7 @@ jobs:
           "EXPECTED_SIGNER_SHA256=$env:EXPECTED_SIGNER_SHA256" >> $env:GITHUB_ENV
           node scripts/package.cjs --win --x64 --config.forceCodeSigning=true --publish never
       - name: Verify the update manifest and perform an installed upgrade
+        if: matrix.installation == 'upgrade'
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: apps/desktop
@@ -90,8 +103,14 @@ jobs:
           python scripts/verify-windows-manifest.py release $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/verify-windows-upgrade.ps1 -Artifacts release -ExpectedVersion $version -SignerSha256 $env:EXPECTED_SIGNER_SHA256
+      - name: Install the candidate into the clean VM and launch its default profile
+        if: matrix.installation == 'clean'
+        working-directory: apps/desktop
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          ./scripts/verify-windows-upgrade.ps1 -CleanInstall -Artifacts release -ExpectedVersion $version -SignerSha256 $env:EXPECTED_SIGNER_SHA256
       - name: Save verified publisher artifacts
-        if: github.event_name == 'workflow_dispatch' && inputs.publisher_signing
+        if: matrix.installation == 'upgrade' && github.event_name == 'workflow_dispatch' && inputs.publisher_signing
         uses: actions/upload-artifact@v4
         with:
           name: OpenDeskmate-verified-Windows-x64

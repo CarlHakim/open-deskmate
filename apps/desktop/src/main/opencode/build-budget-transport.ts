@@ -1,4 +1,5 @@
 // This module is copied verbatim into OpenCode's plugin directory. Keep it self-contained.
+import { createHash } from 'node:crypto';
 type ProviderOptions = { fetch?: typeof fetch };
 type Config = { provider?: Record<string, { options?: ProviderOptions }>; enabled_providers?: string[] };
 type Model = { providerID: string; api: { npm: string }; limit: { input?: number; context: number; output: number } };
@@ -138,6 +139,7 @@ export default async function buildBudgetTransport() {
   const providerId = process.env.OPENDESKMATE_BUILD_BUDGET_PROVIDER;
   const tickets = new Map<string, Model>();
   const modelTickets = new WeakMap<Model, string>();
+  const recentFailures = new Map<string, { attempts: number; terminal: boolean }>();
   const networkFetch = globalThis.fetch;
   const worker = globalThis as Record<symbol, unknown>;
   const sentRequest = Symbol.for('opendeskmate.build-budget-request-sent');
@@ -194,12 +196,27 @@ export default async function buildBudgetTransport() {
     }
     const tokens = inputLimit + wireOutput;
     if (!Number.isSafeInteger(tokens)) throw pause('The token ceiling is invalid.');
+    const requestKey = createHash('sha256').update(input instanceof Request ? input.url : input.toString())
+      .update('\0').update(init.body).digest('hex');
+    const failure = recentFailures.get(requestKey);
+    if (failure?.terminal || (failure?.attempts ?? 0) >= 3) {
+      throw pause(failure?.terminal ? 'The provider rejected the request. Check the model, credentials and allowance.' :
+        'The provider did not respond successfully after two retries.');
+    }
+    const recordFailure = (terminal: boolean) => {
+      if (recentFailures.size >= 64 && !recentFailures.has(requestKey)) recentFailures.delete(recentFailures.keys().next().value!);
+      recentFailures.set(requestKey, { attempts: (recentFailures.get(requestKey)?.attempts ?? 0) + 1, terminal });
+    };
     const requestId = crypto.randomUUID();
     try { await ledger('/reserve', requestId, tokens); }
     catch (error) { throw pause(error instanceof Error ? error.message : 'The task allowance could not be verified.'); }
     // A redirect would be another outbound attempt without a reservation.
     worker[sentRequest] = true;
-    const res = await networkFetch(input, { ...init, headers, redirect: 'error' });
+    let res: Response;
+    try { res = await networkFetch(input, { ...init, headers, redirect: 'error' }); }
+    catch (error) { recordFailure(false); throw error; }
+    if (res.ok) recentFailures.delete(requestKey);
+    else recordFailure([400, 401, 402, 403, 404, 413, 422].includes(res.status));
     return observeResponse(res, (amount, cachedInput) => ledger('/settle', requestId, amount, cachedInput));
   }
 

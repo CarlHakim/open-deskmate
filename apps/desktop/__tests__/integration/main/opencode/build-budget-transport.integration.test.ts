@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import { closeBuildTokenBudget, getBuildTokenBudget, getBuildTokenBudgetEnv, setBuildTokenBudget } from '../../../../src/main/services/build-mode/token-budget';
 import { installedCli as cli } from './installed-cli';
+import { issueToolScope, resolveToolScope } from '../../../../src/main/runtime/task-tool-scope';
 import { pendingBuildCorrections, queueBuildCorrection, steeringDirectory } from '../../../../src/main/services/build-mode/steering';
 
 const profile = vi.hoisted(() => ({ directory: '' }));
@@ -29,6 +30,56 @@ it('preserves actual spend when a later tool step pauses the same runner', async
     expect(provider.requests).toHaveLength(1);
     expect(result.stdout, result.log).toContain('"buildNoRequestsDispatched":false');
     expect(getBuildTokenBudget('one-turn')).toMatchObject({ used: 43, cachedInput: 30, reserved: 0 });
+  } finally { await provider.close(); }
+}, 90_000);
+
+it('passes the task lease through the native CLI and retrieves a stored tool result in the same Build session', async () => {
+  const task = 'build-wire';
+  const scope = issueToolScope({ taskId: task, agentId: 'fixture', workspace: '.', build: true });
+  const logs = Array.from({ length: 60 }, (_, seq) => ({ seq, at: '10:29', stream: 'stdout', line: 'fixture log ' + seq }));
+  const raw = JSON.stringify({ ok: true, logs, nextCursor: 60, truncated: false });
+  let queries = 0;
+  const bridge = createServer((req, res) => {
+    if (resolveToolScope(req.headers)?.taskId !== task || req.url !== '/build-runtime/get_runtime_logs') { res.writeHead(403); res.end(); return; }
+    queries++;
+    res.setHeader('content-type', 'application/json'); res.end(raw);
+  });
+  await new Promise<void>(resolve => bridge.listen(0, '127.0.0.1', resolve));
+  const address = bridge.address();
+  if (!address || typeof address === 'string') throw new Error('Fixture bridge did not start');
+  let step = 0;
+  const provider = await startRecordingProvider(15_000, { prompt: 240, output: 10, cached: 10 }, async payload => {
+    if (++step === 1) return { tool: 'build-runtime-tools_get_runtime_logs', args: {} };
+    if (step === 2) {
+      const content = JSON.stringify(JSON.parse(payload).messages.filter((message: {role:string}) => message.role === 'tool'));
+      const reference = content.match(/msg_[a-zA-Z0-9_-]+\.prt_[a-zA-Z0-9_-]+\.[a-f0-9]{64}/)?.[0];
+      if (reference) return { tool: 'build-runtime-tools_get_prior_result', args: { reference, offset: 122, limit: 30 } };
+    }
+  }, false, { port: address.port, token: scope.token });
+  try {
+    setBuildTokenBudget(task, 100_000);
+    const result = await provider.run(task, 'Look up runtime logs, then inspect the exact stored original.');
+    const calls = provider.requests.map(request => JSON.parse(request.payload));
+    const context = JSON.stringify({ tools: calls[0]?.tools?.map((t: {function:{name:string}}) => t.function.name),
+      responses: calls.map(call => JSON.stringify(call.messages.at(-1)).slice(0, 320)), cli: result.log.slice(-2800) });
+    expect(queries, context).toBe(1);
+    expect(calls, context).toHaveLength(3);
+    const last = JSON.parse(provider.requests[2].payload).messages.at(-1);
+    const page = JSON.parse(last.content);
+    expect(page, JSON.stringify(page)).toMatchObject({ status: 'completed', nextOffset: 152, text: raw.slice(122,152) });
+  } finally { scope.revoke(); bridge.closeAllConnections(); await new Promise<void>(resolve => bridge.close(() => resolve())); await provider.close(); }
+}, 90_000);
+
+it.each([401, 503])('bounds physical provider retries after HTTP %s, retaining unresolved reservations', async status => {
+  const task = 'bounded-http-' + status;
+  const provider = await startRecordingProvider(4000, { prompt: 40, output: 3, cached: 0 }, async () => ({ httpError: status }));
+  try {
+    setBuildTokenBudget(task, 50_000);
+    const result = await provider.run(task, 'Briefly describe this fixture.');
+    expect(provider.requests.length, result.log.slice(-1200)).toBeGreaterThan(0);
+    expect(provider.requests.length).toBeLessThanOrEqual(status === 401 ? 1 : 3);
+    const snapshot = getBuildTokenBudget(task);
+    expect(snapshot.used + snapshot.reserved).toBe(provider.requests.length * 5000);
   } finally { await provider.close(); }
 }, 90_000);
 
@@ -65,7 +116,10 @@ it('applies a correction to the same guarded session after a tool, without an ex
   } finally { await provider.close(); }
 }, 90_000);
 
-async function startRecordingProvider(inputLimit: number, usage: { prompt: number; cached: number; output: number }, beforeReply?: (payload: string) => Promise<void | 'read'>, fragmentUsage = false) {
+type FixtureReply = 'read' | { tool: string; args: Record<string, unknown> } | { httpError: number };
+async function startRecordingProvider(inputLimit: number, usage: { prompt: number; cached: number; output: number },
+  beforeReply?: (payload: string) => Promise<void | FixtureReply>, fragmentUsage = false,
+  runtimeMcp?: { port: number; token: string }) {
   const directory = await mkdtemp(path.join(tmpdir(), 'opendeskmate-budget-'));
   profile.directory = directory;
   const requests: Recording[] = [];
@@ -74,11 +128,17 @@ async function startRecordingProvider(inputLimit: number, usage: { prompt: numbe
     for await (const chunk of req) payload += chunk;
     requests.push({ payload, authorization: req.headers.authorization, ticket: req.headers['x-opendeskmate-budget-ticket'] });
     const tool = await beforeReply?.(payload);
+    if (tool && typeof tool === 'object' && 'httpError' in tool) {
+      res.writeHead(tool.httpError, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Fixture HTTP ' + tool.httpError } }));
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const event = (value: object) => res.write('data: ' + JSON.stringify(value) + '\n\n');
-    if (tool === 'read') {
+    if (tool) {
+      const call = tool === 'read' ? { tool: 'read', args: { filePath: directory } } : tool;
       event({ id: 'one', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{
-        index: 0, id: 'fixture_read', type: 'function', function: { name: 'read', arguments: JSON.stringify({ filePath: directory }) },
+        index: 0, id: 'fixture_call_' + requests.length, type: 'function', function: { name: call.tool, arguments: JSON.stringify(call.args) },
       }] }, finish_reason: 'tool_calls' }] });
     } else {
       event({ id: 'one', choices: [{ index: 0, delta: { role: 'assistant', content: 'Finished.' }, finish_reason: 'stop' }] });
@@ -114,9 +174,15 @@ async function startRecordingProvider(inputLimit: number, usage: { prompt: numbe
       models: { 'budget-model': { name: 'Budget fixture', limit: { input: inputLimit, context: inputLimit + 1000, output: 1000 } } },
     } },
   };
+  const skill = path.resolve('skills', 'build-runtime-tools');
+  const mcp = runtimeMcp ? { 'build-runtime-tools': { type: 'local', enabled: true,
+    command: [process.execPath, path.join(skill, 'node_modules', 'tsx', 'dist', 'cli.cjs'), path.join(skill, 'src', 'index.ts')],
+    environment: { ACCOMPLISH_BUILD_MODE: '1', ACCOMPLISH_AGENT_ID: 'fixture', BUILD_RUNTIME_TOOLS_API_PORT: String(runtimeMcp.port),
+      OPENDESKMATE_TOOL_SCOPE: '{env:OPENDESKMATE_TOOL_SCOPE}' } } } : {};
   const enabled = path.join(directory, 'fixture.json');
   const missing = path.join(directory, 'missing-plugin.json');
-  await writeFile(enabled, JSON.stringify({ ...config, plugin: [pathToFileURL(guards).href, pathToFileURL(plugin).href] }));
+  await writeFile(enabled, JSON.stringify({ ...config, mcp, permission: { 'build-runtime-tools_*': 'allow' },
+    plugin: [pathToFileURL(guards).href, pathToFileURL(plugin).href] }));
   await writeFile(missing, JSON.stringify(config));
   return {
     requests,
@@ -133,6 +199,7 @@ async function startRecordingProvider(inputLimit: number, usage: { prompt: numbe
         OPENCODE_EXPERIMENTAL_NATIVE_LLM: 'false', OPENDESKMATE_BUILD_REQUEST: '1',
         OPENDESKMATE_BUILD_STEERING_DIR: steeringDirectory(scope, {}),
         OPENDESKMATE_BUILD_BUDGET_PROVIDER: 'fixture', ...await getBuildTokenBudgetEnv(scope),
+        ...(runtimeMcp ? { OPENDESKMATE_TOOL_SCOPE: runtimeMcp.token } : {}),
       };
       const result = exec(cli, ['run', '--print-logs', '--model', 'fixture/budget-model', '--format', 'json', '--title', 'Fixture', prompt], {
         cwd: directory, env, timeout: 60_000, windowsHide: true,

@@ -3,7 +3,7 @@ import { composeAgentSystemPromptAppend, resolveSelectedModelForAgent, type Agen
 import { buildMemoryFlushPrompt } from '../services/memory';
 import { preparePayloadForSend } from '../services/context/prepare-payload';
 import { getRuntimeSpeedMode } from '../services/task-intent';
-import { buildOpenCodeSessionResetMessage, inspectOpenCodeSessionIntegrity } from '../opencode/session-integrity';
+import { buildOpenCodeSessionResetMessage, guardCorruptSessionRecovery, inspectOpenCodeSessionIntegrity } from '../opencode/session-integrity';
 import { getMiniMaxHistoricalImageSessionResetReason } from '../services/context/image-history-policy';
 import {
   appendAgenticLoopProtocol,
@@ -15,6 +15,7 @@ import {
 } from './task-execution-preparation';
 
 type ExistingTaskSnapshot = {
+  result?: import('@accomplish/shared').TaskResult;
   buildMode?: boolean;
   buildBudgetScopeId?: string;
   buildBaselineId?: string;
@@ -49,6 +50,7 @@ export async function prepareResumeTaskExecution(params: {
     buildWorkspaceRelativePath?: string;
     buildBudgetScopeId?: string;
     buildBaselineId?: string;
+    buildDeliverables?: TaskConfig['buildDeliverables'];
     toolsetOverrideIds?: import('@accomplish/shared').ToolsetId[];
     deferredToolDiscoveryOverride?: boolean;
   };
@@ -75,7 +77,8 @@ export async function prepareResumeTaskExecution(params: {
       requiresBrowser: params.resume?.requiresBrowser,
       buildMode: params.existingTask?.buildMode || params.resume?.buildMode || undefined,
       buildBudgetScopeId: params.existingTask?.buildBudgetScopeId ?? params.resume?.buildBudgetScopeId,
-      buildBaselineId: params.resume?.buildBaselineId ?? params.existingTask?.buildBaselineId,
+      buildBaselineId: params.resume?.buildMode ? params.resume.buildBaselineId : (params.resume?.buildBaselineId ?? params.existingTask?.buildBaselineId),
+      buildDeliverables: params.resume?.buildDeliverables,
       buildWorkspaceRelativePath: params.resume?.buildWorkspaceRelativePath,
       toolsetOverrideIds: params.resume?.toolsetOverrideIds,
       deferredToolDiscoveryOverride: params.resume?.deferredToolDiscoveryOverride,
@@ -182,9 +185,12 @@ export async function prepareResumeTaskExecution(params: {
     buildWorkspaceRelativePath: patchedResumeConfig.buildWorkspaceRelativePath,
     buildBudgetScopeId: patchedResumeConfig.buildBudgetScopeId,
     buildBaselineId: patchedResumeConfig.buildBaselineId,
+    buildDeliverables: patchedResumeConfig.buildDeliverables,
     speedMode: getRuntimeSpeedMode(),
   };
 
+  if (!sessionIntegrity.healthy) guardCorruptSessionRecovery(validatedConfig, params.validatedSessionId, sessionIntegrity.issues, params.existingTask,
+    params.validatedPrompt, !params.options?.internal);
   if (prepared.shouldResetSession || sessionResetReason) {
     delete validatedConfig.sessionId;
   }
@@ -193,6 +199,6 @@ export async function prepareResumeTaskExecution(params: {
     prepared,
     validatedConfig,
     shouldFlush,
-    sessionResetReason,
+    sessionResetReason: validatedConfig.recoveryHold ? undefined : sessionResetReason,
   };
 }

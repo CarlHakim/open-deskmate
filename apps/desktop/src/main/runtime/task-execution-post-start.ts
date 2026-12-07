@@ -52,7 +52,7 @@ export function persistStartedTask(params: {
   }
 
   if (params.updateRunningStatusWhenReused) {
-  updateBuildTaskScope(params.taskId, params.task.buildBudgetScopeId, params.task.buildBaselineId, params.task.attachedFiles);
+    updateBuildTaskScope(params.taskId, params.task.buildBudgetScopeId, params.task.buildBaselineId, params.task.attachedFiles, params.task.buildDeliverables);
     updateTaskStatus(params.taskId, params.task.status, new Date().toISOString());
   }
 }

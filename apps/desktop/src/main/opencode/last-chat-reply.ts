@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import type { OpenCodeStepFinishMessage } from '@accomplish/shared';
 
 export type ExportedMessage = {
-  info?: { id?: string; role?: string; parentID?: string; time?: { created?: number; completed?: number } };
-  parts?: { id?: string; type?: string; text?: string; reason?: string; tokens?: OpenCodeStepFinishMessage['part']['tokens']; cost?: number }[];
+  info?: { id?: string; sessionID?: string; role?: string; parentID?: string; time?: { created?: number; completed?: number } };
+  parts?: { id?: string; type?: string; tool?: string; text?: string; reason?: string; tokens?: OpenCodeStepFinishMessage['part']['tokens']; cost?: number }[];
 };
 
 /** Recover only the latest finished answer to this invocation's user turn from the pinned CLI. */

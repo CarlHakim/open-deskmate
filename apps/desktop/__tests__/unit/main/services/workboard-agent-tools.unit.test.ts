@@ -158,9 +158,18 @@ describe('workboard agent tools', () => {
         { text: 'Changes reviewed', evidence: { kind: 'workboard', itemId: review.id } },
       ],
     });
+    expect(() => workboard.executeWorkboardAgentTool('complete', { itemId })).toThrow(/passing reviews/);
+    const verdicts = getItem().acceptanceCriteria!.map(row => ({ ...row, reviewRequest: { reviewer: 'Sam', verdict: 'pass' as const } }));
+    expect(() => workboard.executeWorkboardAgentTool('update', { itemId, acceptanceCriteria: verdicts })).toThrow(/workspace reviewer/);
+    usageProjects.updateUsageProjectWorkItem(itemId, { acceptanceCriteria: verdicts }, true);
+    expect(() => workboard.executeWorkboardAgentTool('complete', { itemId })).toThrow(/Complete the linked review/);
+    workboard.executeWorkboardAgentTool('complete', { itemId: review.id });
+    expect(() => workboard.executeWorkboardAgentTool('complete', { itemId })).toThrow(/linked review changed/);
+    usageProjects.updateUsageProjectWorkItem(itemId, { acceptanceCriteria: getItem().acceptanceCriteria!.map(row =>
+      row.evidence?.kind === 'workboard' ? { ...row, reviewRequest: { reviewer: 'Sam', verdict: 'pass' as const } } : row) }, true);
     workboard.executeWorkboardAgentTool('complete', { itemId });
     expect(getItem().completedAt).toBeTruthy();
-    expect(getItem().acceptanceCriteria).toEqual([
+    expect(getItem().acceptanceCriteria).toMatchObject([
       { ...criterion, evidence: { kind: 'test', url: 'https://ci.example/runs/12' } },
       { id: expect.any(String), text: 'Changes reviewed', evidence: { kind: 'workboard', itemId: review.id } },
     ]);
@@ -185,9 +194,26 @@ describe('workboard agent tools', () => {
     history.updateBuildTaskSession({ sessionId: session.id, latestQualityCheckRun: null });
     expect(history.listWorkboardBuildTestResults(project.id)).toEqual([]);
     workboard.executeWorkboardAgentTool('update', { itemId: item.id, acceptanceCriteria: [criterion] });
-    const completed = workboard.executeWorkboardAgentTool('complete', { itemId: item.id });
-    expect(completed.item).toMatchObject({ acceptanceCriteria: [{ evidence: { runId: 'win-12', summary: '8 passed' } }] });
+    expect(() => workboard.executeWorkboardAgentTool('complete', { itemId: item.id })).toThrow(/current committed project/);
     expect(() => workboard.executeWorkboardAgentTool('create', { projectId: project.id, title: 'Other card', acceptanceCriteria: [criterion] })).toThrow(/recorded passing Build test/);
+  });
+
+  it('requires independent matching decisions on the same criterion and evidence revision', () => {
+    const project = usageProjects.createUsageProject({ name: 'Peer review' });
+    const initial = { id: 'tone', text: 'Tone fits the audience', requiredReviewers: 2 as const,
+      evidence: { kind: 'review' as const, url: 'https://review.example/versions/1' } };
+    const item = usageProjects.createUsageProjectWorkItem({ usageProjectId: project.id, title: 'Review text', acceptanceCriteria: [initial] });
+    const vote = (reviewer: string, verdict: 'pass' | 'fail', row = initial) => usageProjects.updateUsageProjectWorkItem(item.id, {
+      acceptanceCriteria: [{ ...row, reviewRequest: { reviewer, verdict } }],
+    }, true);
+    vote('Ada', 'pass');
+    expect(() => vote('ADA', 'pass')).toThrow(/one decision/);
+    vote('Grace', 'fail');
+    expect(() => workboard.executeWorkboardAgentTool('complete', { itemId: item.id })).toThrow(/matching passing reviews/);
+    const revised = { ...initial, evidence: { kind: 'review' as const, url: 'https://review.example/versions/2' } };
+    expect(vote('Grace', 'pass', revised).acceptanceCriteria![0].reviews).toHaveLength(1);
+    vote('Ada', 'pass', revised);
+    expect(workboard.executeWorkboardAgentTool('complete', { itemId: item.id }).item).toMatchObject({ completedAt: expect.any(String) });
   });
 
   it('lists and shows boards without mutating item content', async () => {

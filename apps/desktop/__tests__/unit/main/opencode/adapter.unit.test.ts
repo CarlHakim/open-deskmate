@@ -31,6 +31,7 @@ import type {
 } from '@accomplish/shared';
 
 // Mock electron module
+vi.mock('@main/services/harness-lab/task-version', () => ({ resolveBuildHarnessForTask: vi.fn() }));
 const mockApp = {
   isPackaged: false,
   getAppPath: vi.fn(() => '/mock/app/path'),
@@ -229,6 +230,21 @@ describe('OpenCode Adapter Module', () => {
 
   describe('OpenCodeAdapter Class', () => {
     describe('ToolLoopGuard', () => {
+      it('allows productive Build iterations even past the conversation tool limit', () => {
+        const guard = new ToolLoopGuard();
+        for (let step = 0; step < 100; step++) {
+          expect(guard.record('read', { path: 'report' }, { output: String(step), buildMode: true }).shouldStop).toBe(false);
+        }
+      });
+
+      it('recognizes repeated failures without treating a different result as a repeat', () => {
+        const guard = new ToolLoopGuard();
+        const fail = () => guard.record('read', { path: 'report' }, { output: 'missing', isError: true });
+        expect(fail().shouldStop).toBe(false);
+        expect(fail().shouldStop).toBe(false);
+        expect(fail().shouldStop).toBe(true);
+        expect(guard.record('read', { path: 'report' }, { output: 'ready' }).shouldStop).toBe(false);
+      });
       it('stops after the same successful tool call repeats consecutively', () => {
         const guard = new ToolLoopGuard();
 
@@ -452,7 +468,7 @@ describe('OpenCode Adapter Module', () => {
         expect(toolResultEvents[0]).toBe('File contents here');
       });
 
-      it('should emit complete event on step_finish with stop reason', async () => {
+      it('pauses when step_finish reports stop without a final assistant reply', async () => {
         // Arrange
         const adapter = new OpenCodeAdapter();
         const completeEvents: Array<{ status: string; sessionId?: string }> = [];
@@ -477,7 +493,7 @@ describe('OpenCode Adapter Module', () => {
 
         // Assert
         expect(completeEvents.length).toBe(1);
-        expect(completeEvents[0].status).toBe('success');
+        expect(completeEvents[0].status).toBe('interrupted');
       });
 
       it('should not emit complete event on step_finish with tool_use reason', async () => {
@@ -535,6 +551,8 @@ describe('OpenCode Adapter Module', () => {
       it('reports each step once, including usage recovered with the final response', async () => {
         const { spawnSync } = await import('child_process');
         const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
         const inputs: number[] = [];
         adapter.on('message', (message) => {
           if (message.type === 'step_finish') inputs.push(message.part.tokens?.input ?? 0);
@@ -567,6 +585,7 @@ describe('OpenCode Adapter Module', () => {
         vi.mocked(spawnSync).mockReturnValueOnce({ stdout } as ReturnType<typeof spawnSync>);
         emitCliExit(0);
         expect(inputs).toEqual([30, 40]);
+        expect(complete).toHaveBeenCalledWith(expect.objectContaining({ replyReceipt: expect.objectContaining({ source: 'session-export' }) }));
       });
 
       it('should emit complete with error status on error message', async () => {
@@ -786,6 +805,33 @@ describe('OpenCode Adapter Module', () => {
         expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('without a reply') }));
       });
 
+      it('keeps diagnostic CLI output separate from a real assistant answer', async () => {
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn(), error = vi.fn(), progress = vi.fn(), message = vi.fn();
+        adapter.on('complete', complete).on('error', error).on('progress', progress).on('message', message);
+        await adapter.startTask({ prompt: 'Check the project' });
+        emitCliData('WARNING: package manager detected a stale cache.\n');
+        emitCliExit(0);
+        expect(message).not.toHaveBeenCalled();
+        expect(complete).not.toHaveBeenCalled();
+        expect(error).toHaveBeenCalledOnce();
+        expect(progress).toHaveBeenCalledWith(expect.objectContaining({ stage: 'diagnostic' }));
+      });
+
+      it('holds a Build after an ambiguous nonzero command exit without replaying it', async () => {
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn();
+        adapter.on('complete', complete);
+        await adapter.startTask({ prompt: 'Apply the changes', buildMode: true });
+        const retry = vi.spyOn(adapter, 'startTask');
+        emitCliData(JSON.stringify({ type: 'tool_use', part: { tool: 'bash', id: 'apply', callID: 'c1',
+          state: { status: 'completed', input: { command: 'apply-changes' }, metadata: { exit: 2 }, output: 'partially applied' } } }) + '\n');
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'interrupted', error: expect.stringContaining('already have taken effect') }));
+        emitCliExit(0);
+        expect(retry).not.toHaveBeenCalled();
+        expect(complete).toHaveBeenCalledTimes(1);
+      });
+
       it.each([false, true])('recovers an empty resumed run once with its context (empty recovery: %s)', async (emptyRecovery) => {
         const adapter = new OpenCodeAdapter();
         const complete = vi.fn();
@@ -831,7 +877,8 @@ describe('OpenCode Adapter Module', () => {
           expect(complete).not.toHaveBeenCalled();
         } else {
           expect(error).not.toHaveBeenCalled();
-          expect(complete).toHaveBeenCalledExactlyOnceWith({ status: 'success', sessionId: 'fresh-session' });
+          expect(complete).toHaveBeenCalledExactlyOnceWith({ status: 'success', sessionId: 'fresh-session',
+            replyReceipt: expect.objectContaining({ source: 'stream' }) });
         }
       });
 
@@ -872,7 +919,8 @@ describe('OpenCode Adapter Module', () => {
           } }) + '\n');
           replacementProcess.emit('close', 0, null);
           expect(message).toHaveBeenCalledWith(expect.objectContaining({ type: 'text' }));
-          expect(complete).toHaveBeenCalledExactlyOnceWith({ status: 'success', sessionId: 'fresh' });
+          expect(complete).toHaveBeenCalledExactlyOnceWith({ status: 'success', sessionId: 'fresh',
+            replyReceipt: expect.objectContaining({ source: 'stream' }) });
           expect(error).not.toHaveBeenCalled();
         } finally {
           vi.unstubAllEnvs();
@@ -988,6 +1036,30 @@ describe('OpenCode Adapter Module', () => {
     });
 
     describe('cancelTask()', () => {
+      it.each(['cancelTask', 'interruptTask'] as const)('revokes the live task tool lease immediately on %s', async method => {
+        const scopes = await import('@main/runtime/task-tool-scope');
+        const issue = vi.spyOn(scopes, 'issueToolScope');
+        const adapter = new OpenCodeAdapter();
+        await adapter.startTask({ taskId: 'active', prompt: 'Test' });
+        const headers = { authorization: 'Bearer ' + issue.mock.results[0].value.token };
+        expect(scopes.resolveToolScope(headers)?.taskId).toBe('active');
+        const signal = scopes.toolScopeSignal(headers);
+        await adapter[method]();
+        expect(signal?.aborted).toBe(true);
+        expect(scopes.resolveToolScope(headers)).toBeUndefined();
+        adapter.dispose();
+      });
+
+      it('does not issue a late lease if stopped during startup', async () => {
+        const scopes = await import('@main/runtime/task-tool-scope');
+        const issue = vi.spyOn(scopes, 'issueToolScope');
+        const adapter = new OpenCodeAdapter();
+        const starting = adapter.startTask({ prompt: 'Test' });
+        await adapter.cancelTask();
+        await expect(starting).rejects.toThrow('stopped');
+        expect(issue).not.toHaveBeenCalled();
+      });
+
       it('should kill PTY process', async () => {
         // Arrange
         const adapter = new OpenCodeAdapter();

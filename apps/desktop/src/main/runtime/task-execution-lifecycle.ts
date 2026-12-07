@@ -73,7 +73,7 @@ export function applyTaskCompletionLifecycle(params: {
   clearTaskFilePermissionPolicy(params.taskId);
 
   const taskStatus = resolveTaskStatusFromResult(params.result);
-  updateTaskStatus(params.taskId, taskStatus, new Date().toISOString());
+  updateTaskStatus(params.taskId, taskStatus, new Date().toISOString(), params.result);
 
   const nextSessionId = params.result.sessionId || params.fallbackSessionId || undefined;
   if (nextSessionId) {

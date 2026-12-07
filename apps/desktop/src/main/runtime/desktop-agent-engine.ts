@@ -14,7 +14,7 @@ import type {
   TaskStatus,
 } from '@accomplish/shared';
 import { getTaskManager, type TaskManager, type TaskCallbacks } from '../opencode/task-manager';
-import { buildOpenCodeSessionResetMessage, inspectOpenCodeSessionIntegrity } from '../opencode/session-integrity';
+import { buildOpenCodeSessionResetMessage, guardCorruptSessionRecovery, inspectOpenCodeSessionIntegrity } from '../opencode/session-integrity';
 import { getDebugMode } from '../store/appSettings';
 import {
   getActiveAgentEngineTaskCount,
@@ -66,7 +66,7 @@ import {
 import { TaskActivityRuntime } from './task-activity';
 import { finalizeTaskTurnTracking, type ActiveTurnRecord } from './task-execution-bootstrap';
 import { schedulePostTaskLearning } from './post-task-learning';
-import { buildAssistantContentWithReasoning } from './task-message-reasoning';
+import { toTaskMessage } from './task-runtime-messaging';
 import { resolveSelectedModelForAgent } from '../services/agent-context';
 import {
   getMiniMaxHistoricalImageSessionResetReason,
@@ -495,196 +495,6 @@ function reconcileDesktopUsageFromOpenCodeMessage(taskId: string, message: OpenC
   });
 }
 
-function extractScreenshots(output: string): {
-  cleanedText: string;
-  attachments: Array<{ type: 'screenshot' | 'json'; data: string; label?: string }>;
-} {
-  const attachments: Array<{ type: 'screenshot' | 'json'; data: string; label?: string }> = [];
-
-  const dataUrlRegex = /data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+/g;
-  let match;
-  while ((match = dataUrlRegex.exec(output)) !== null) {
-    attachments.push({
-      type: 'screenshot',
-      data: match[0],
-      label: 'Browser screenshot',
-    });
-  }
-
-  const rawBase64Regex = /(?<![;,])(?:^|["\s])?(iVBORw0[A-Za-z0-9+/=]{100,})(?:["\s]|$)/g;
-  while ((match = rawBase64Regex.exec(output)) !== null) {
-    const base64Data = match[1];
-    if (base64Data && base64Data.length > 100) {
-      attachments.push({
-        type: 'screenshot',
-        data: `data:image/png;base64,${base64Data}`,
-        label: 'Browser screenshot',
-      });
-    }
-  }
-
-  const cleanedText = output
-    .replace(dataUrlRegex, '[Screenshot captured]')
-    .replace(rawBase64Regex, '[Screenshot captured]');
-
-  return { cleanedText, attachments };
-}
-
-function sanitizeToolOutput(text: string, isError: boolean): string {
-  let result = text;
-
-  if (isError) {
-    const timeoutMatch = result.match(/timed? ?out after (\d+)ms/i);
-    if (timeoutMatch) {
-      const seconds = Math.round(parseInt(timeoutMatch[1]) / 1000);
-      return `Timed out after ${seconds}s`;
-    }
-
-    const protocolMatch = result.match(/Protocol error \([^)]+\):\s*(.+)/i);
-    if (protocolMatch) {
-      result = protocolMatch[1].trim();
-    }
-
-    result = result.replace(/^Error executing code:\s*/i, '');
-    result = result.replace(/browserType\.connectOverCDP:\s*/i, '');
-    result = result.replace(/\s+at\s+.+/g, '');
-    result = result.replace(/\w+Error:\s*/g, '');
-  }
-
-  return result.trim();
-}
-
-function extractAssistantFromToolOutput(toolName: string, toolOutput: string): string | null {
-  if (toolName.toLowerCase() !== 'bash') {
-    return null;
-  }
-
-  const trimmed = toolOutput.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  const pageTitleMatch = trimmed.match(/(?:RESULT_TITLE|PAGE_TITLE|TITLE):\s*([^\r\n]+)/i);
-  if (pageTitleMatch) {
-    return `Page title: ${pageTitleMatch[1].trim()}`;
-  }
-
-  const jsonMatch = trimmed.match(/\{[^\r\n]*\}/);
-  if (jsonMatch) {
-    try {
-      const parsed = JSON.parse(jsonMatch[0]) as { title?: unknown; url?: unknown };
-      if (typeof parsed.title === 'string' && parsed.title.trim()) {
-        const title = parsed.title.trim();
-        const url = typeof parsed.url === 'string' ? parsed.url.trim() : '';
-        return url ? `Page title: ${title}\nURL: ${url}` : `Page title: ${title}`;
-      }
-    } catch {
-      return null;
-    }
-  }
-
-  return null;
-}
-
-function toDesktopTaskMessage(message: OpenCodeMessage): TaskMessage | null {
-  if (message.type === 'text') {
-    const content = buildAssistantContentWithReasoning(message, message.part.text);
-    if (content) {
-      return {
-        id: createDesktopMessageId(),
-        type: 'assistant',
-        content,
-        timestamp: new Date().toISOString(),
-      };
-    }
-    return null;
-  }
-
-  if (message.type === 'tool_call') {
-    return {
-      id: createDesktopMessageId(),
-      type: 'tool',
-      content: `Using tool: ${message.part.tool}`,
-      toolName: message.part.tool,
-      toolInput: message.part.input,
-      timestamp: new Date().toISOString(),
-    };
-  }
-
-  if (message.type === 'tool_result') {
-    const toolResultMsg = message as import('@accomplish/shared').OpenCodeToolResultMessage;
-    const toolOutput = toolResultMsg.part.output || '';
-    const isError = Boolean(toolResultMsg.part.isError);
-    const { cleanedText, attachments } = extractScreenshots(toolOutput);
-    const sanitizedText = sanitizeToolOutput(cleanedText, isError);
-
-    return {
-      id: createDesktopMessageId(),
-      type: 'tool',
-      content: sanitizedText || 'Tool result',
-      toolName: 'tool_result',
-      timestamp: new Date().toISOString(),
-      attachments: attachments.length > 0 ? attachments : undefined,
-    };
-  }
-
-  if (message.type === 'tool_use') {
-    const toolUseMsg = message as import('@accomplish/shared').OpenCodeToolUseMessage;
-    const toolName = toolUseMsg.part.tool || 'unknown';
-    const toolInput = toolUseMsg.part.state?.input;
-    const toolOutput = toolUseMsg.part.state?.output || '';
-    const status = toolUseMsg.part.state?.status;
-
-    if (status === 'completed' || status === 'error') {
-      const { cleanedText, attachments } = extractScreenshots(toolOutput);
-
-      if (status === 'completed') {
-        const assistantContent = extractAssistantFromToolOutput(toolName, cleanedText);
-        if (assistantContent) {
-          return {
-            id: createDesktopMessageId(),
-            type: 'assistant',
-            content: assistantContent,
-            timestamp: new Date().toISOString(),
-            attachments: attachments.length > 0 ? attachments : undefined,
-          };
-        }
-      }
-
-      const isError = status === 'error';
-      const sanitizedText = sanitizeToolOutput(cleanedText, isError);
-
-      return {
-        id: createDesktopMessageId(),
-        type: 'tool',
-        content: sanitizedText || `Tool ${toolName} ${status}`,
-        toolName,
-        toolInput,
-        timestamp: new Date().toISOString(),
-        attachments: attachments.length > 0 ? attachments : undefined,
-      };
-    }
-    return null;
-  }
-
-  const fallbackText = (message as { part?: { text?: unknown }; text?: unknown; content?: unknown }).part?.text
-    ?? (message as { text?: unknown }).text
-    ?? (message as { content?: unknown }).content;
-  const fallbackContent = buildAssistantContentWithReasoning(
-    message,
-    typeof fallbackText === 'string' ? fallbackText : undefined
-  );
-  if (fallbackContent) {
-    return {
-      id: createDesktopMessageId(),
-      type: 'assistant',
-      content: fallbackContent,
-      timestamp: new Date().toISOString(),
-    };
-  }
-
-  return null;
-}
 
 function createDesktopTaskCallbacks(params: {
   taskId: string;
@@ -707,7 +517,7 @@ function createDesktopTaskCallbacks(params: {
     onMessage: (message: OpenCodeMessage) => {
       if (isDesktopTaskIgnored(taskId)) return;
       reconcileDesktopUsageFromOpenCodeMessage(taskId, message);
-      const taskMessage = toDesktopTaskMessage(message);
+      const taskMessage = toTaskMessage(message);
       if (!taskMessage) return;
       queueDesktopMessage(taskId, taskMessage, forwardToRenderer);
     },
@@ -819,7 +629,7 @@ function createDesktopTaskCallbacks(params: {
         taskStatus = 'failed';
       }
 
-      updateTaskStatus(taskId, taskStatus, new Date().toISOString());
+      updateTaskStatus(taskId, taskStatus, new Date().toISOString(), result);
 
       const sessionId = result.sessionId || taskManager.getSessionId(taskId);
       if (sessionId) {
@@ -1031,6 +841,7 @@ export async function startDesktopTaskFlow(params: {
   task.buildWorkspaceRelativePath = validatedConfig.buildWorkspaceRelativePath;
   task.buildBudgetScopeId = validatedConfig.buildBudgetScopeId;
   task.buildBaselineId = validatedConfig.buildBaselineId;
+  task.buildDeliverables = validatedConfig.buildDeliverables;
   task.usageProjectId = validatedConfig.usageProjectId;
   (task as Task & { sessionFilePath?: string }).sessionFilePath = sessionFilePath;
 
@@ -1195,6 +1006,7 @@ export async function resumeDesktopSessionFlow(params: {
     : buildOpenCodeSessionResetMessage(sessionIntegrity.issues);
   resumeConfig.systemPromptAppend = prepared.systemPromptAppend;
   resumeConfig.resumeSystemPromptAppend = prepared.resumeSystemPromptAppend;
+  if (!sessionIntegrity.healthy) guardCorruptSessionRecovery(resumeConfig, validatedSessionId, sessionIntegrity.issues, existingTask, validatedPrompt, true);
   resumeConfig.requiresBrowser = prepared.requiresBrowser;
   trackDesktopTaskSkillRun(taskId, {
     agentId: resumeConfig.agentId,
@@ -1268,11 +1080,12 @@ export async function resumeDesktopSessionFlow(params: {
   task.buildMode = resumeConfig.buildMode;
   task.buildBudgetScopeId = resumeConfig.buildBudgetScopeId;
   task.buildBaselineId = resumeConfig.buildBaselineId;
-  updateBuildTaskScope(taskId, resumeConfig.buildBudgetScopeId, resumeConfig.buildBaselineId, currentAttachedFiles);
+  task.buildDeliverables = resumeConfig.buildDeliverables;
+  updateBuildTaskScope(taskId, resumeConfig.buildBudgetScopeId, resumeConfig.buildBaselineId, currentAttachedFiles, resumeConfig.buildDeliverables);
   task.usageProjectId = resumeConfig.usageProjectId;
   (task as Task & { sessionFilePath?: string }).sessionFilePath = sessionFilePath;
   updateTaskSessionFilePath(taskId, sessionFilePath);
-  if (sessionResetReason) {
+  if (sessionResetReason && !resumeConfig.recoveryHold) {
     if (isMiniMaxHistoricalImageSessionResetReason(sessionResetReason)) {
       markTaskMiniMaxHistoricalImageSessionReset(taskId, new Date().toISOString());
     } else {
@@ -1314,6 +1127,7 @@ export async function resumeDesktopSessionRequest(params: {
     buildWorkspaceRelativePath?: string;
     buildBudgetScopeId?: string;
     buildBaselineId?: string;
+    buildDeliverables?: TaskConfig['buildDeliverables'];
   };
   applyAgentContext: (config: TaskConfig) => TaskConfig;
 }): Promise<Task> {
@@ -1373,7 +1187,8 @@ export async function resumeDesktopSessionRequest(params: {
     requiresBrowser: resumeOptions?.requiresBrowser,
     buildMode: existingTask?.buildMode || resumeOptions?.buildMode || undefined,
     buildBudgetScopeId: existingTask?.buildBudgetScopeId ?? resumeOptions?.buildBudgetScopeId,
-    buildBaselineId: resumeOptions?.buildBaselineId ?? existingTask?.buildBaselineId,
+    buildBaselineId: resumeOptions?.buildMode ? resumeOptions.buildBaselineId : (resumeOptions?.buildBaselineId ?? existingTask?.buildBaselineId),
+    buildDeliverables: resumeOptions?.buildDeliverables,
     buildWorkspaceRelativePath: resumeOptions?.buildWorkspaceRelativePath,
   });
   assertUsageBudgetAllowsRun(resumeConfig.agentId, resumeConfig.usageProjectId);

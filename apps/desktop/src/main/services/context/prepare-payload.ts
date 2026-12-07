@@ -1,4 +1,5 @@
 import { getAgentContext, resolveSelectedModelForAgent } from '../agent-context';
+import { allowedSessionLog } from '../../runtime/private-session';
 import { INTERACTIVE_ANSWER_INSTRUCTIONS } from '@accomplish/shared';
 import { getOllamaConfig } from '../../store/appSettings';
 import { getApiKey } from '../../store/secureStorage';
@@ -193,7 +194,8 @@ export async function preparePayloadForSend(params: {
     (params.baseSystemPromptAppend || '').trim(),
   ].filter(Boolean).join('\n\n');
 
-  const rawHistoryLines = params.sessionFilePath ? readSessionLines(params.sessionFilePath) : [];
+  const sessionLog = allowedSessionLog(params.privacyMode, params.taskId, params.sessionFilePath);
+  const rawHistoryLines = sessionLog ? readSessionLines(sessionLog) : [];
   const historyLines = shouldStripHistoricalImagesForMiniMax({
     selectedModel,
     userMessage: params.userMessage,

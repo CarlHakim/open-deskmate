@@ -16,6 +16,19 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it('retains individual missing outputs when a legacy child claims success in a final report', () => {
+  state.run.status = 'done';
+  state.run.resultStatus = 'success';
+  state.run.finalReport = 'I made both files.';
+  state.run.expectedOutputs = [
+    { id: 'first', kind: 'file', path: 'one.txt', label: 'First', required: true },
+    { id: 'second', kind: 'file', path: 'two.txt', label: 'Second', required: true },
+  ];
+  const synced = syncSubagentRunSupervisor('one');
+  expect(synced?.resultBundle?.missingExpectedOutputIds).toEqual(['first', 'second']);
+  expect(synced?.supervisor?.recommendedAction).toBe('synthesize_partial');
+});
+
 it('retains the assignment and failure evidence when the parent supplies replacement instructions', () => {
   state.run.task = 'Repair the export command';
   state.run.error = 'ENOENT: missing export-config.json';

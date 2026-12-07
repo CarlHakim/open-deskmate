@@ -27,6 +27,18 @@ it('stops on explicit quota exhaustion once, but allows transient retries in Cha
   expect(write).toHaveBeenCalledWith(expect.stringContaining('exhausted usage quota'));
 });
 
+it.each([
+  [['503 temporarily unavailable', '429 Too many requests', 'gateway timeout'], 3],
+  [['invalid_api_key'], 1], [['model_not_found'], 1],
+] as const)('bounds Build provider retries for %j', async (messages, stopAt) => {
+  const { hooks, abort } = await setup();
+  vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  for (const [i, message] of messages.entries()) {
+    await hooks.event({ event: { type: 'session.status', properties: { sessionID: 'main', status: { type: 'retry', message } } } });
+    expect(abort).toHaveBeenCalledTimes(i + 1 < stopAt ? 0 : 1);
+  }
+});
+
 it.each([true, false])('defaults only unbounded Build reads (build=%s)', async build => {
   const { hooks } = await setup(build);
   const args: { limit?: number } = {};
@@ -52,6 +64,51 @@ it('shortens previous reads without changing source records, reminders or curren
 });
 
 const source = Array.from({ length: 24 }, (_, i) => i === 4 ? '' : `\t  ${i}: value  `);
+
+it('preserves every log field and diagnostic in compact Build runtime output with a retrievable original', async () => {
+  vi.stubEnv('OPENDESKMATE_BUILD_REQUEST', '1');
+  const logs = Array.from({ length: 80 }, (_, seq) => ({ seq, at: '09:00', stream: seq === 47 ? 'stderr' : 'stdout',
+    line: seq === 47 ? 'error: missing field path' : 'ok' }));
+  const raw = JSON.stringify({ ok: true, logs, nextCursor: 80, truncated: true });
+  const original = { info: { role: 'assistant', id: 'msg_a', sessionID: 'ses_a' },
+    parts: [{ type: 'tool', id: 'prt_a', callID: 'call_a', tool: 'build-runtime-tools_get_runtime_logs', state: { status: 'completed', output: raw } }] };
+  const hooks = await requestGuards({ client: { session: { abort: vi.fn(), message: async () => ({ data: original }) } } });
+  const messages = [original];
+  await hooks['experimental.chat.messages.transform']({}, { messages });
+  expect(messages[0].parts[0].state.output.length).toBeLessThan(raw.length);
+  const result = JSON.parse(messages[0].parts[0].state.output);
+  expect(result).toMatchObject({ ok: true, nextCursor: 80, truncated: true, originalResult: { session: 'ses_a', call: 'call_a' } });
+  expect(result.logs.rows.map((row: unknown[]) => Object.fromEntries(row.map((value, i) => [result.logs.columns[i], value])))).toEqual(logs);
+  const request = { sessionID: 'ses_a', callID: 'lookup', tool: 'build-runtime-tools_get_prior_result' };
+  await hooks['tool.execute.before'](request, { args: { reference: result.originalResult.reference, offset: 50, limit: 500 } });
+  const page = { output: '' };
+  await hooks['tool.execute.after'](request, page);
+  expect(JSON.parse(page.output)).toMatchObject({ text: raw.slice(50,550), totalLength: raw.length });
+});
+
+it('pages exact prior evidence from its original session and detects changed records', async () => {
+  vi.stubEnv('OPENDESKMATE_BUILD_REQUEST', '1');
+  const raw = 'old snapshot\n'.repeat(300);
+  const original = { info: { role: 'assistant', id: 'msg_a', sessionID: 'ses_a' },
+    parts: [{ type: 'tool', id: 'prt_a', callID: 'call_a', tool: 'webfetch', state: { status: 'completed', output: raw } }] };
+  const lookup = vi.fn(async () => ({ data: original }));
+  const hooks = await requestGuards({ client: { session: { abort: vi.fn(), message: lookup } } });
+  const messages = [original, { info: { role: 'user' }, parts: [] }];
+  await hooks['experimental.chat.messages.transform']({}, { messages });
+  const reference = messages[0].parts[0].state.output.match(/reference (msg_a\.prt_a\.[a-f0-9]{64})/)?.[1];
+  expect(reference).toBeTruthy();
+  const read = async (sessionID: string) => {
+    const request = { sessionID, callID: 'lookup', tool: 'build-runtime-tools_get_prior_result' };
+    const result = { output: '' };
+    await hooks['tool.execute.before'](request, { args: { reference, offset: 211, limit: 32 } });
+    await hooks['tool.execute.after'](request, result);
+    return JSON.parse(result.output);
+  };
+  expect(await read('ses_a')).toMatchObject({ call: 'call_a', status: 'completed', text: raw.slice(211, 243), nextOffset: 243 });
+  expect(await read('ses_b')).toMatchObject({ status: 'unavailable' });
+  original.parts[0].state.output = 'different evidence';
+  expect(await read('ses_a')).toMatchObject({ status: 'unavailable' });
+});
 const header = '<path>src/test.ts</path>\n<type>file</type>\n<content>\n';
 const footer = '\n\n(Showing lines 121-144 of 200. Use offset=145 to continue.)\n</content>\n<system-reminder>Keep this</system-reminder>';
 const numbered = header + source.map((line, i) => `${121 + i}: ${line}`).join('\n') + footer;

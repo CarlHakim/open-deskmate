@@ -1,5 +1,9 @@
 import { getTaskCost } from '../../store/tokenUsage';
+import { getBuildTokenBudget } from '../build-mode/token-budget';
+import { recordedBuilds } from '../harness-lab/recorded-builds';
+import { assignedAttachments, assignmentContextIds, directAssignmentReason, normalizeAssignment, rankSpecialists } from './subagent-assignment';
 import { createSubagentWorktree } from './subagent-worktree';
+import { checkRunPrerequisites, normalizePrerequisites } from './subagent-dependencies';
 import { normalizeOwnedPaths, findOwnershipConflicts, ownershipPrompt } from './subagent-ownership';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -10,7 +14,7 @@ import { getGatewaySessionByTaskId, patchGatewaySession, upsertGatewaySession } 
 import { getTask } from '../../store/taskHistory';
 import { countActiveSubagentRuns, getSubagentRun, listSubagentRuns, patchSubagentRun, registerSubagentRun } from '../../store/subagentRegistry';
 import { setTaskModelOverride } from '../../store/taskModelOverrides';
-import { injectAgentEngineTaskMessage, resolveAgentEngineKnownSessionId, resumeAgentEngineTask, startAgentEngineTask } from '../../runtime/agent-engine';
+import { hasActiveAgentEngineTask, injectAgentEngineTaskMessage, isAgentEngineTaskQueued, resolveAgentEngineKnownSessionId, resumeAgentEngineTask, startAgentEngineTask } from '../../runtime/agent-engine';
 import { resolveSelectedModelForAgent } from '../agent-context';
 import {
   filterToolsetIdsForOllamaToolMode,
@@ -19,6 +23,8 @@ import {
   resolveToolDiscoveryRuntimeMetadata,
 } from '../toolsets';
 import { appendSubagentProgressEvent, syncSubagentRunSupervisor } from './subagent-supervisor';
+import { captureOutputBaselines, expectedOutputPrompt, normalizeExpectedOutputs, verifySubagentOutputs } from './subagent-output-evidence';
+import { findSiblingEvidenceConflicts } from './subagent-evidence-conflicts';
 import { captureSubagentBuildHandoffBaseline, generateSubagentBuildHandoffBundle } from './subagent-build-handoff';
 import { resolveAgentWorkspaceRoot } from '../build-mode/file-service';
 import { sharedWorkspaceCheckpoint } from '../build-mode/workspace-checkpoint';
@@ -351,14 +357,21 @@ function findReusableSessionRun(params: {
   label?: string;
 }): SubagentRunRecord | undefined {
   const persistentKey = buildPersistentSubagentKey(params.parentTaskId, params.childAgentId, params.label);
-  return listSubagentRuns(params.parentTaskId).find((run) => (
+  const siblings = listSubagentRuns(params.parentTaskId);
+  return siblings.find((run) => (
     run.mode === 'session'
+    && !run.assignment
+    && (run.status === 'done' || run.status === 'error')
+    && !run.archivedAt && !run.closedAt
+    && !run.pendingAssignment
+    && !run.dependsOnRunIds?.length
+    && !siblings.some(other => other.dependsOnRunIds?.includes(run.runId))
     && run.childAgentId === params.childAgentId
     && run.persistentKey === persistentKey
   ));
 }
 
-function resolveParentDepth(taskId: string, agentId: string): number {
+function resolveParentDepth(taskId: string, agentId: string, maxDepth: number): number {
   let depth = 1;
   let currentTaskId: string | undefined = taskId;
   let currentAgentId: string | undefined = agentId;
@@ -366,14 +379,17 @@ function resolveParentDepth(taskId: string, agentId: string): number {
 
   while (currentTaskId && currentAgentId) {
     const key = `${currentAgentId}:${currentTaskId}`;
-    if (seen.has(key)) break;
+    if (seen.has(key)) return Number.POSITIVE_INFINITY;
     seen.add(key);
     const task = getTask(currentTaskId, currentAgentId);
-    const parentTaskId = task?.parentTaskId?.trim();
+    const parentTaskId: string | undefined = task?.parentTaskId?.trim();
     if (!parentTaskId) break;
     depth += 1;
     currentTaskId = parentTaskId;
-    currentAgentId = currentAgentId;
+    currentAgentId = getTask(parentTaskId)?.agentId;
+    if (!currentAgentId) return Number.POSITIVE_INFINITY;
+    maxDepth = Math.min(maxDepth, getAgent(currentAgentId)?.subagentMaxDepth ?? 1);
+    if (depth > maxDepth) return Number.POSITIVE_INFINITY;
   }
 
   return depth;
@@ -381,9 +397,11 @@ function resolveParentDepth(taskId: string, agentId: string): number {
 
 function relaySubagentCompletionToParent(run: SubagentRunRecord): void {
   const content = [
-    `Subagent ${run.childAgentId}${run.label ? ` (${run.label})` : ''} completed.`,
+    `Subagent ${run.childAgentId}${run.label ? ` (${run.label})` : ''} ${run.resultStatus === 'success' ? 'completed' : 'has unfinished work'}.`,
     `Status: ${run.resultStatus || 'success'}`,
     `Session: ${run.childSessionKey}`,
+    ...(run.resultBundle?.evidenceIssues ?? []),
+    ...(run.error ? [run.error] : []),
     '',
     summarizeChildTask(run.parentTaskId, run),
   ].join('\n');
@@ -419,13 +437,31 @@ export function attachTrackedSubagentCompletion(params: {
       const stored = report
         ? truncateSubagentReport(report, SUBAGENT_REPORT_STORE_MAX_CHARS)
         : null;
+      const evidence = current.expectedOutputs?.length ? await verifySubagentOutputs(current, report,
+        getTask(current.childTaskId, current.childAgentId)?.messages ?? [], completedAt) : undefined;
+      if (getSubagentRun(params.runId)?.lastResumedAt !== trackedGeneration || getSubagentRun(params.runId)?.closedAt) return;
+      const missing = evidence?.missingExpectedOutputIds ?? [];
+      const unexpected = finalBuildHandoff?.unassignedChangedPaths ?? [];
+      const needsOwnershipReview = !!current.ownedPaths?.length && !!current.inheritedContext?.buildMode && !finalBuildHandoff?.baselineAvailable;
+      const conflicts = evidence && completion.status === 'success' ? findSiblingEvidenceConflicts({ ...current, resultBundle: evidence, completedAt },
+        listSubagentRuns(current.parentTaskId, { includeArchived: true })) : [];
+      for (const conflict of conflicts) {
+        patchSubagentRun(conflict.runId, { resultDelivery: { state: 'ready', updatedAt: completedAt, reviewRequested: true, error: conflict.detail } });
+      }
+      const issues = [missing.length ? 'Missing required outputs: ' + missing.join(', ') : '',
+        unexpected.length ? 'Review changes outside the file assignment: ' + unexpected.join(', ') : '',
+        needsOwnershipReview ? 'The file ownership baseline is unavailable. Review this assignment before integration.' : '',
+        ...conflicts.map(conflict => conflict.detail), completion.error].filter(Boolean).join('\n');
+      const resultStatus = completion.status === 'success' && issues ? 'interrupted' : completion.status;
       const next = patchSubagentRun(params.runId, {
-        status: completion.status === 'error' ? 'error' : 'done',
+        status: resultStatus === 'success' ? 'done' : 'error',
         lifecycle: 'finished',
         ...getTaskCost(current.childTaskId),
         ...(finalBuildHandoff ? { buildHandoff: finalBuildHandoff } : {}),
-        resultDelivery: { state: 'ready', updatedAt: completedAt },
-        resultStatus: completion.status,
+        resultDelivery: { state: 'ready', updatedAt: completedAt, ...(issues && { error: issues, reviewRequested: true }) },
+        resultStatus,
+        error: issues || undefined,
+        ...(evidence && { resultBundle: evidence }),
         sessionId,
         sessionState: sessionId ? 'ready' : (current?.sessionState ?? 'missing'),
         completedAt,
@@ -435,9 +471,9 @@ export function attachTrackedSubagentCompletion(params: {
       if (next) {
         appendSubagentProgressEvent(next.runId, {
           type: 'completed',
-          title: completion.status === 'success' ? 'Subagent completed' : 'Subagent finished with an issue',
-          detail: stored?.text || completion.error,
-          status: completion.status === 'success' ? 'success' : 'error',
+          title: resultStatus === 'success' ? 'Subagent completed' : 'Subagent finished with an issue',
+          detail: issues || stored?.text,
+          status: resultStatus === 'success' ? 'success' : 'error',
         });
         syncSubagentRunSupervisor(next.runId);
       }
@@ -479,13 +515,43 @@ export function attachTrackedSubagentCompletion(params: {
 
 export async function spawnSubagent(
   request: SubagentSpawnRequest,
-  context: SpawnSubagentContext
+  context: SpawnSubagentContext,
+  queuedRun?: SubagentRunRecord,
 ): Promise<SubagentSpawnResult> {
+  try { request = { ...request, assignment: normalizeAssignment(request.assignment), expectedOutputs: normalizeExpectedOutputs(request.expectedOutputs) }; }
+  catch (error) { return { status: 'error', error: error instanceof Error ? error.message : 'Invalid child outputs.' }; }
   const parentAgent = getAgent(context.parentAgentId);
   if (!parentAgent?.subagentsEnabled) {
     return { status: 'forbidden', error: 'Subagents are disabled for this agent.' };
   }
-  const resolvedTarget = resolveTargetAgentId(request.targetAgentId, context.parentAgentId);
+  const parentTask = getTask(context.parentTaskId, context.parentAgentId);
+  const requestedModel = (request.model as SelectedModel | null | undefined) ?? parentAgent.subagentDefaultModel ?? null;
+  let resolvedTarget = resolveTargetAgentId(request.targetAgentId, context.parentAgentId);
+  let routingReason: string | undefined;
+  if (request.assignment) {
+    const stopped = !parentTask || ['cancelled', 'failed', 'interrupted'].includes(parentTask.status);
+    const remaining = !stopped && parentTask?.buildMode
+      ? getBuildTokenBudget(parentTask.buildBudgetScopeId || context.parentTaskId).remaining : undefined;
+    const direct = directAssignmentReason(request.assignment, request.dependsOnRunIds, remaining, stopped);
+    if (direct) {
+      if (!stopped && request.assignment.shape === 'simple') {
+        try { recordedBuilds()?.avoidedChild(context.parentTaskId); } catch { /* Optional local recording. */ }
+      }
+      return { status: 'direct', routingReason: direct };
+    }
+    if (request.targetAgentId && !resolvedTarget.targetAgentId) return { status: 'forbidden', error: resolvedTarget.error };
+    const inherited = resolveAgentToolRuntime({ agentId: context.parentAgentId, taskId: context.parentTaskId, buildMode: parentTask?.buildMode });
+    const eligible = resolvedTarget.availableTargets.filter(target => !request.targetAgentId || resolvedTarget.targetAgentId === target.id);
+    const candidates = eligible.map(target => {
+      const child = resolveAgentToolRuntime({ agentId: target.id, buildMode: parentTask?.buildMode, modelOverride: requestedModel });
+      const inheritedTools = child.localModel ? filterToolsetIdsForOllamaToolMode(inherited.runtime.enabledToolsetIds, child.ollamaToolMode) : inherited.runtime.enabledToolsetIds;
+      return { ...target, description: child.agent?.description, tools: mergeToolsetIds(child.toolsetIds, inheritedTools) };
+    });
+    const ranked = rankSpecialists(request.assignment, request.task, candidates, context.parentAgentId);
+    if (!ranked.id) return { status: 'forbidden', error: ranked.reason, availableTargets: resolvedTarget.availableTargets };
+    routingReason = ranked.reason;
+    resolvedTarget = { ...resolvedTarget, targetAgentId: ranked.id };
+  }
   if (!resolvedTarget.targetAgentId) {
     return {
       status: 'error',
@@ -502,8 +568,8 @@ export async function spawnSubagent(
       availableTargets: resolvedTarget.availableTargets,
     };
   }
-  const parentDepth = resolveParentDepth(context.parentTaskId, context.parentAgentId);
   const maxDepth = parentAgent.subagentMaxDepth ?? 1;
+  const parentDepth = resolveParentDepth(context.parentTaskId, context.parentAgentId, maxDepth);
   if (parentDepth > maxDepth) {
     return { status: 'forbidden', error: `Maximum subagent depth reached (${maxDepth}).` };
   }
@@ -519,7 +585,6 @@ export async function spawnSubagent(
   const persistentKey = mode === 'session'
     ? buildPersistentSubagentKey(context.parentTaskId, targetAgentId, request.label)
     : undefined;
-  const requestedModel = (request.model as SelectedModel | null | undefined) ?? parentAgent.subagentDefaultModel ?? null;
   const executionPolicy = buildExecutionPolicy({
     parentAgentId: context.parentAgentId,
     mode,
@@ -530,7 +595,35 @@ export async function spawnSubagent(
     resolveInheritedContext(context.parentTaskId, context.parentAgentId),
   );
   baseInheritedContext = { ...baseInheritedContext, workingDirectory: baseInheritedContext.workingDirectory || targetAgent.workspaceRoot || undefined };
+  try {
+    baseInheritedContext = { ...baseInheritedContext, attachedFiles: assignedAttachments(request.assignment, baseInheritedContext.attachedFiles, baseInheritedContext.workingDirectory) };
+  } catch (error) { return { status: 'forbidden', error: String(error) }; }
   const ownedPaths = normalizeOwnedPaths(request.ownedPaths);
+  const dependencies = normalizePrerequisites(request.dependsOnRunIds);
+  const contextRunIds = assignmentContextIds(request.assignment, dependencies);
+  if (contextRunIds?.some(id => getSubagentRun(id)?.parentTaskId !== context.parentTaskId)) return { status: 'forbidden', error: 'The requested context must come from sibling runs of this task.' };
+  const siblings = dependencies.length ? listSubagentRuns(context.parentTaskId, { includeArchived: true }) : [];
+  const readiness = checkRunPrerequisites(dependencies, context.parentTaskId, siblings, queuedRun?.runId);
+  if (readiness.state === 'blocked') return { status: 'forbidden', error: readiness.reason };
+  if (readiness.state === 'waiting') {
+    if (queuedRun) return { status: 'accepted', runId: queuedRun.runId, childTaskId: queuedRun.childTaskId, childSessionKey: queuedRun.childSessionKey };
+    if (siblings.filter(run => run.pendingAssignment && !run.closedAt).length >= 32) {
+      return { status: 'forbidden', error: 'There are already 32 waiting assignments for this task.' };
+    }
+    const now = new Date().toISOString();
+    const queued: SubagentRunRecord = {
+      runId: 'subrun_' + crypto.randomUUID(), childTaskId: 'subtask_' + crypto.randomUUID(),
+      childSessionKey: 'agent:' + targetAgentId + ':subagent:' + crypto.randomUUID(),
+      parentTaskId: context.parentTaskId, parentAgentId: context.parentAgentId, parentRunId: context.parentRunId,
+      parentSessionKey: context.parentSessionKey, childAgentId: targetAgentId, task: request.task.trim(),
+      label: request.label, depth: parentDepth, mode, status: 'accepted', lifecycle: 'queued',
+      dependsOnRunIds: dependencies, pendingAssignment: { ...request, targetAgentId, dependsOnRunIds: dependencies },
+      ownedPaths, executionPolicy, inheritedContext: baseInheritedContext, assignment: request.assignment, routingReason, createdAt: now, updatedAt: now, queuedAt: now,
+      supervisor: { state: 'waiting', notes: readiness.reason },
+    };
+    registerSubagentRun(queued);
+    return { status: 'accepted', runId: queued.runId, childTaskId: queued.childTaskId, childSessionKey: queued.childSessionKey, targetAgentId, routingReason };
+  }
   const parentCheckpoint = request.isolation === 'worktree' ? undefined : sharedWorkspaceCheckpoint(
     getTask(context.parentTaskId)?.buildBaselineId, baseInheritedContext.buildBudgetScopeId, baseInheritedContext.workingDirectory,
   );
@@ -548,7 +641,7 @@ export async function spawnSubagent(
     inheritedContext: baseInheritedContext,
   });
 
-  if (mode === 'session' && request.reuseExistingSession !== false && request.isolation !== 'worktree') {
+  if (mode === 'session' && !request.assignment && !dependencies.length && request.reuseExistingSession !== false && request.isolation !== 'worktree') {
     const existingRun = findReusableSessionRun({
       parentTaskId: context.parentTaskId,
       childAgentId: targetAgentId,
@@ -569,11 +662,23 @@ export async function spawnSubagent(
         ...inheritedToolContext,
       };
       const sharedContext = buildSubagentSharedContext(context.parentTaskId, { excludeRunId: existingRun.runId });
-      const resumedPrompt = buildSubagentResumePrompt(request.task.trim(), inheritedContext, sharedContext) + ownershipPrompt(ownedPaths);
+      const resumedPrompt = buildSubagentResumePrompt(request.task.trim(), inheritedContext, sharedContext) + ownershipPrompt(ownedPaths) + expectedOutputPrompt(request.expectedOutputs);
+      const expectedOutputBaselines = await captureOutputBaselines(request.expectedOutputs, inheritedContext.workingDirectory);
+      const current = getSubagentRun(existingRun.runId);
+      if (!current || current.closedAt || current.archivedAt || (current.status !== 'done' && current.status !== 'error')
+          || hasActiveAgentEngineTask(existingRun.childTaskId) || isAgentEngineTaskQueued(existingRun.childTaskId)
+          || countActiveSubagentRuns(context.parentTaskId) >= (parentAgent.subagentMaxChildren ?? 3)) {
+        return { status: 'forbidden', error: 'The helper session or parent capacity changed while preparing this assignment.' };
+      }
+      const competing = findOwnershipConflicts(ownedPaths, listSubagentRuns(undefined, { includeArchived: true }), inheritedContext.workingDirectory, current.runId);
+      if (competing.length) return { status: 'forbidden', error: 'Overlapping file assignments: ' + competing.join('; ') };
+      const reuseCount = (current.reuseCount ?? 0) + 1;
       if (requestedModel) {
         setTaskModelOverride(existingRun.childTaskId, requestedModel);
       }
       patchSubagentRun(existingRun.runId, {
+        expectedOutputBaselines,
+        resultBundle: undefined,
         ownedPaths,
         lifecycle: 'starting',
         startedAt: undefined,
@@ -595,7 +700,7 @@ export async function spawnSubagent(
         sharedContext,
         buildHandoff,
         lastResumedAt: new Date().toISOString(),
-        reuseCount: (existingRun.reuseCount ?? 0) + 1,
+        reuseCount,
         expectedOutputs: request.expectedOutputs,
       });
       if (buildHandoff) {
@@ -614,25 +719,45 @@ export async function spawnSubagent(
         detail: request.task.trim(),
         status: 'running',
       });
-      const resumed = await resumeAgentEngineTask(existingRun.childTaskId, resumedPrompt, {
-        agentIdOverride: targetAgentId,
-        sessionId: existingSessionId,
-        options: {
-          source: 'manual',
-          sessionKey: existingRun.childSessionKey,
-          resume: {
-            workingDirectory: inheritedContext.workingDirectory,
-            attachedFiles: inheritedContext.attachedFiles ? [...inheritedContext.attachedFiles] : undefined,
-            privacyMode: inheritedContext.privacyMode,
-            buildMode: inheritedContext.buildMode,
-            buildBudgetScopeId: inheritedContext.buildBudgetScopeId,
-            buildBaselineId: parentCheckpoint ?? buildHandoff?.baselineId,
-            buildWorkspaceRelativePath: inheritedContext.buildWorkspaceRelativePath,
-            toolsetOverrideIds: inheritedContext.toolsetIds,
-            deferredToolDiscoveryOverride: inheritedContext.deferredToolDiscoveryEnabled,
+      let resumed: Awaited<ReturnType<typeof resumeAgentEngineTask>>;
+      try {
+        resumed = await resumeAgentEngineTask(existingRun.childTaskId, resumedPrompt, {
+          agentIdOverride: targetAgentId,
+          sessionId: existingSessionId,
+          options: {
+            source: 'manual',
+            sessionKey: existingRun.childSessionKey,
+            resume: {
+              workingDirectory: inheritedContext.workingDirectory,
+              attachedFiles: inheritedContext.attachedFiles ? [...inheritedContext.attachedFiles] : undefined,
+              privacyMode: inheritedContext.privacyMode,
+              buildMode: inheritedContext.buildMode,
+              buildBudgetScopeId: inheritedContext.buildBudgetScopeId,
+              buildBaselineId: parentCheckpoint ?? buildHandoff?.baselineId,
+              buildWorkspaceRelativePath: inheritedContext.buildWorkspaceRelativePath,
+              toolsetOverrideIds: inheritedContext.toolsetIds,
+              deferredToolDiscoveryOverride: inheritedContext.deferredToolDiscoveryEnabled,
+            },
           },
-        },
-      });
+        });
+      } catch (failure) {
+        const error = failure instanceof Error ? failure.message : 'Unable to resume the helper session.';
+        const latest = getSubagentRun(existingRun.runId);
+        if (latest?.reuseCount === reuseCount && !latest.closedAt && !latest.archivedAt && latest.status === 'running'
+            && !hasActiveAgentEngineTask(existingRun.childTaskId) && !isAgentEngineTaskQueued(existingRun.childTaskId)) {
+          const completedAt = new Date().toISOString();
+          patchSubagentRun(existingRun.runId, { status: 'error', lifecycle: 'finished', resultStatus: 'error', completedAt, error,
+            resultDelivery: { state: 'ready', updatedAt: completedAt } });
+          appendSubagentProgressEvent(existingRun.runId, { type: 'completed', title: 'Helper resume failed', detail: error, status: 'error' });
+        }
+        return { status: 'error', error, runId: existingRun.runId, childTaskId: existingRun.childTaskId,
+          childSessionKey: existingRun.childSessionKey, targetAgentId };
+      }
+      const afterResume = getSubagentRun(existingRun.runId);
+      if (afterResume?.reuseCount !== reuseCount || afterResume.closedAt || afterResume.archivedAt || afterResume.status !== 'running') {
+        return { status: 'error', error: 'The helper assignment changed during resume.', runId: existingRun.runId,
+          childTaskId: existingRun.childTaskId, childSessionKey: existingRun.childSessionKey, targetAgentId };
+      }
       patchSubagentRun(existingRun.runId, {
         status: resumed.task.status === 'queued' ? 'accepted' : 'running',
         lifecycle: resumed.task.status === 'queued' ? 'queued' : 'working',
@@ -659,9 +784,9 @@ export async function spawnSubagent(
     return { status: 'forbidden', error: `Maximum active subagents reached (${maxChildren}).` };
   }
 
-  const runId = `subrun_${crypto.randomUUID()}`;
-  const childTaskId = `subtask_${crypto.randomUUID()}`;
-  const childSessionKey = `agent:${targetAgentId}:subagent:${crypto.randomUUID()}`;
+  const runId = queuedRun?.runId ?? `subrun_${crypto.randomUUID()}`;
+  const childTaskId = queuedRun?.childTaskId ?? `subtask_${crypto.randomUUID()}`;
+  const childSessionKey = queuedRun?.childSessionKey ?? `agent:${targetAgentId}:subagent:${crypto.randomUUID()}`;
   let worktree: SubagentRunRecord['worktree'];
   if (request.isolation === 'worktree') {
     if (!baseInheritedContext.workingDirectory) return { status: 'forbidden', error: 'Select a repository working folder first.' };
@@ -685,13 +810,17 @@ export async function spawnSubagent(
     ...baseInheritedContext,
     ...inheritedToolContext,
   };
-  const sharedContext = buildSubagentSharedContext(context.parentTaskId);
+  const sharedContext = buildSubagentSharedContext(context.parentTaskId, { includeRunIds: contextRunIds });
   const parentSession =
     context.parentSessionKey
     || getGatewaySessionByTaskId(context.parentTaskId)?.key
     || `agent:${context.parentAgentId}:task:${context.parentTaskId}`;
   const createdAt = new Date().toISOString();
+  const expectedOutputBaselines = await captureOutputBaselines(request.expectedOutputs, inheritedContext.workingDirectory);
   const record: SubagentRunRecord = {
+    assignment: request.assignment, routingReason,
+    expectedOutputBaselines,
+    dependsOnRunIds: dependencies,
     runId,
     childTaskId,
     childSessionKey,
@@ -726,6 +855,16 @@ export async function spawnSubagent(
   };
   // Recheck after baseline capture: another spawn may have acquired files while awaiting IO.
   const latestRuns = listSubagentRuns(undefined, { includeArchived: true });
+  if (queuedRun) {
+    const live = getSubagentRun(runId);
+    const parent = getTask(context.parentTaskId);
+    if (!live?.pendingAssignment || live.closedAt || live.archivedAt || live.status !== 'accepted' ||
+        !parent || ['cancelled', 'failed', 'interrupted'].includes(parent.status)) {
+      return { status: 'forbidden', error: 'Waiting assignment or parent task was stopped.' };
+    }
+  }
+  const latestReadiness = checkRunPrerequisites(dependencies, context.parentTaskId, latestRuns, runId);
+  if (latestReadiness.state !== 'ready') return { status: 'forbidden', error: latestReadiness.reason };
   const latestConflicts = findOwnershipConflicts(ownedPaths, latestRuns, inheritedContext.workingDirectory);
   if (latestConflicts.length) return { status: 'forbidden', error: 'Overlapping file assignments: ' + latestConflicts.join('; ') };
   if (countActiveSubagentRuns(context.parentTaskId) >= maxChildren) return { status: 'forbidden', error: 'Maximum active subagents reached.' };
@@ -733,7 +872,7 @@ export async function spawnSubagent(
   appendSubagentProgressEvent(runId, {
     type: 'started',
     title: request.replacesRunId ? 'Replacement subagent started' : 'Subagent accepted',
-    detail: request.task.trim(),
+    detail: [routingReason, request.task.trim()].filter(Boolean).join('\n'),
     status: 'running',
   });
   if (buildHandoff) {
@@ -761,7 +900,7 @@ export async function spawnSubagent(
   try {
     const result = await startAgentEngineTask(
       {
-        prompt: request.task.trim() + ownershipPrompt(ownedPaths),
+        prompt: request.task.trim() + ownershipPrompt(ownedPaths) + expectedOutputPrompt(request.expectedOutputs),
         taskId: childTaskId,
         agentId: targetAgentId,
         speedMode: 'balanced',
@@ -808,6 +947,7 @@ export async function spawnSubagent(
     return {
       status: 'accepted',
       runId,
+      routingReason,
       childTaskId,
       childSessionKey,
       targetAgentId,

@@ -1,4 +1,6 @@
 import { getTaskCost } from '../../store/tokenUsage';
+import { assignmentContextIds } from './subagent-assignment';
+import { recordedBuilds } from '../harness-lab/recorded-builds';
 import crypto from 'node:crypto';
 import type {
   SubagentProgressEvent,
@@ -196,10 +198,12 @@ function countRecoveryAttempts(run: SubagentRunRecord): number {
 }
 
 function inferResultBundle(run: SubagentRunRecord, events: SubagentProgressEvent[]): SubagentResultBundle | undefined {
+  if (isTerminal(run) && run.resultBundle?.evidenceVersion === 1 &&
+      run.resultBundle.generatedAt >= (run.lastResumedAt || run.createdAt)) return run.resultBundle;
   const finalReport = truncateText(run.finalReport, PARTIAL_REPORT_LIMIT);
   const latestOutput = [...events].reverse().find((event) => event.type === 'output' && event.detail)?.detail;
   const partialReport = finalReport || truncateText(latestOutput, PARTIAL_REPORT_LIMIT);
-  if (!partialReport && !run.error) return run.resultBundle;
+  if (!partialReport && !run.error && !run.expectedOutputs?.length) return run.resultBundle;
   return {
     summary: truncateText(finalReport || latestOutput || run.error, SUMMARY_LIMIT),
     partialReport,
@@ -220,7 +224,7 @@ function inferResultBundle(run: SubagentRunRecord, events: SubagentProgressEvent
       }] : []),
     ],
     missingExpectedOutputIds: (run.expectedOutputs || [])
-      .filter((item) => item.required && !partialReport)
+      .filter((item) => item.required)
       .map((item) => item.id),
     generatedAt: nowIso(),
   };
@@ -267,6 +271,9 @@ function computeSupervisor(
     return { state: 'failed', recommendedAction: run.resultBundle?.partialReport ? 'synthesize_partial' : 'replace_child', recoveryEligible: true };
   }
   if (run.status === 'done') {
+    if (run.resultBundle?.missingExpectedOutputIds?.length) {
+      return { state: 'failed', recommendedAction: 'synthesize_partial', recoveryEligible: true };
+    }
     return { state: 'complete', recommendedAction: 'answer_now', recoveryEligible: false };
   }
   if (runTimeoutMs && ageMs >= runTimeoutMs) {
@@ -420,7 +427,7 @@ export function syncSubagentRunSupervisor(runId: string): SubagentRunRecord | un
   const progressChanged = comparableJson(run.progressEvents || []) !== comparableJson(progressEvents);
   const supervisorChanged = comparableJson(comparableSupervisor(run.supervisor)) !== comparableJson(comparableSupervisor(nextSupervisor));
   const bundleChanged = resultBundleChanged(run.resultBundle, resultBundle);
-  const sharedContext = buildSubagentSharedContext(run.parentTaskId);
+  const sharedContext = buildSubagentSharedContext(run.parentTaskId, { includeRunIds: assignmentContextIds(run.assignment,run.dependsOnRunIds) });
   const sharedContextChanged = comparableJson(comparableSharedContext(run.sharedContext)) !== comparableJson(comparableSharedContext(sharedContext));
   if (!progressChanged && !supervisorChanged && !bundleChanged && !sharedContextChanged) {
     return run;
@@ -525,6 +532,9 @@ export function recordSubagentRecoveryStarted(
   const run = syncSubagentRunSupervisor(runId) || getSubagentRun(runId);
   if (!run) return {};
   const recoveryId = createRecoveryId();
+  if (['resume','retry','replace'].includes(params.action)) {
+    try { recordedBuilds()?.recoveryStarted(run); } catch { /* Optional local comparison. */ }
+  }
   const entry = {
     id: recoveryId,
     action: params.action,
@@ -635,7 +645,7 @@ export function buildReplacementPrompt(run: SubagentRunRecord, reason?: string, 
   const partial = synced.resultBundle?.partialReport || synced.finalReport || synced.supervisor?.notes || '';
   const replacementReason = reason || synced.supervisor?.stalledReason;
   const buildHandoff = formatBuildHandoffForPrompt(synced.buildHandoff);
-  const sharedContext = synced.sharedContext || buildSubagentSharedContext(synced.parentTaskId);
+  const sharedContext = synced.sharedContext || buildSubagentSharedContext(synced.parentTaskId, { includeRunIds: assignmentContextIds(synced.assignment, synced.dependsOnRunIds) });
   const inheritedTools = synced.inheritedContext?.enabledToolsetIds?.length
     ? synced.inheritedContext.enabledToolsetIds.join(', ')
     : synced.inheritedContext?.toolsetIds?.join(', ');

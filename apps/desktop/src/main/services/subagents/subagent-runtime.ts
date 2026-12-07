@@ -4,9 +4,45 @@ import { getAgent } from '../../store/agents';
 import { getSubagentRun, listSubagentRuns, patchSubagentRun, onSubagentRegistryChange } from '../../store/subagentRegistry';
 import { hasActiveAgentEngineTask, isAgentEngineTaskQueued, resumeAgentEngineTask, stopAgentEngineTask } from '../../runtime/agent-engine';
 import { syncSubagentRunSupervisor } from './subagent-supervisor';
+import { checkRunPrerequisites } from './subagent-dependencies';
+import type { SubagentRunRecord } from '@accomplish/shared';
 
 const delivering = new Set<string>();
 let stopRuntime: (() => void) | undefined;
+
+async function dispatchReadyAssignment(run: SubagentRunRecord): Promise<void> {
+  if (!run.pendingAssignment || run.status !== 'accepted' || run.archivedAt || run.closedAt) return;
+  const parent = getTask(run.parentTaskId);
+  let error: string | undefined;
+  if (!parent || ['cancelled', 'failed', 'interrupted'].includes(parent.status)) {
+    error = 'Parent task stopped before dependent work was dispatched.';
+  } else {
+    const siblings = listSubagentRuns(run.parentTaskId, { includeArchived: true });
+    const readiness = checkRunPrerequisites(run.dependsOnRunIds ?? [], run.parentTaskId, siblings, run.runId);
+    if (readiness.state === 'waiting') return;
+    if (readiness.state === 'ready') {
+      const active = siblings.filter(item => !item.pendingAssignment && (item.status === 'accepted' || item.status === 'running'));
+      if (active.length >= (getAgent(run.parentAgentId)?.subagentMaxChildren ?? 3)) return;
+      const { spawnSubagent } = await import('./subagent-spawn');
+      try {
+        const result = await spawnSubagent(run.pendingAssignment, {
+          parentAgentId: run.parentAgentId, parentTaskId: run.parentTaskId,
+          parentRunId: run.parentRunId, parentSessionKey: run.parentSessionKey,
+        }, run);
+        if (result.status === 'accepted') return;
+        error = result.error || 'Unable to start dependent assignment.';
+      } catch (cause) {
+        error = cause instanceof Error ? cause.message : String(cause);
+      }
+    } else error = readiness.reason;
+  }
+  const latest = getSubagentRun(run.runId);
+  if (latest?.pendingAssignment && latest.status === 'accepted' && !latest.closedAt && !latest.archivedAt) {
+    const now = new Date().toISOString();
+    patchSubagentRun(run.runId, { pendingAssignment: undefined, status: 'error', lifecycle: 'finished',
+      resultStatus: 'error', error, completedAt: now, resultDelivery: { state: 'ready', updatedAt: now } });
+  }
+}
 
 /** Wake an idle parent once per recovery episode, with a durable task-wide budget. */
 export async function wakeParentForSubagentRecovery(parentTaskId: string): Promise<boolean> {
@@ -43,6 +79,7 @@ export async function wakeParentForSubagentRecovery(parentTaskId: string): Promi
       options: { source: 'manual', internal: { hiddenPrompt: true }, resume: {
         workingDirectory: parent.workingDirectory, attachedFiles: parent.attachedFiles,
         privacyMode: parent.privacyMode, buildMode: parent.buildMode, buildWorkspaceRelativePath: parent.buildWorkspaceRelativePath,
+        buildBudgetScopeId: parent.buildBudgetScopeId, buildBaselineId: parent.buildBaselineId, buildDeliverables: parent.buildDeliverables,
       } },
     });
     const result = await dispatched.completion;
@@ -81,6 +118,7 @@ export async function consumeSubagentResults(parentTaskId: string, automatic = f
       options: { source: 'manual', internal: { hiddenPrompt: true }, resume: {
         workingDirectory: parent.workingDirectory, attachedFiles: parent.attachedFiles,
         privacyMode: parent.privacyMode, buildMode: parent.buildMode, buildWorkspaceRelativePath: parent.buildWorkspaceRelativePath,
+        buildBudgetScopeId: parent.buildBudgetScopeId, buildBaselineId: parent.buildBaselineId, buildDeliverables: parent.buildDeliverables,
       } },
     });
     const result = await dispatched.completion;
@@ -131,6 +169,10 @@ export function startSubagentRuntime(): () => void {
       for (const original of listSubagentRuns(undefined, { includeArchived: true })) {
         if (stopped) break;
         if (original.closedAt) continue;
+        if (original.pendingAssignment) {
+          await dispatchReadyAssignment(original);
+          continue;
+        }
         if (original.resultDelivery?.state === 'ready' && !original.resultDelivery.error) parents.add(original.parentTaskId);
         if (original.status !== 'accepted' && original.status !== 'running' && original.status !== 'error') continue;
         parents.add(original.parentTaskId);

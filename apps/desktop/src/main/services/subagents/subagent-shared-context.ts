@@ -96,6 +96,7 @@ export function extractSubagentFailureSignals(input: {
 function addBlockedSource(
   map: Map<string, SubagentSharedBlockedSource>,
   event: SubagentProgressEvent,
+  runId: string,
 ): void {
   const signals = extractSubagentFailureSignals({
     text: [event.title, event.detail].filter(Boolean).join(' '),
@@ -107,6 +108,7 @@ function addBlockedSource(
   const sourceUrl = event.sourceUrl || signals.sourceUrl;
   const httpStatus = event.httpStatus ?? signals.httpStatus;
   const failureKind = event.failureKind || signals.failureKind;
+  if (!failureKind && !(httpStatus && httpStatus >= 400) && event.type !== 'blocked' && event.status !== 'error') return;
   if (!domain && !sourceUrl && !httpStatus && !failureKind) return;
   const key = [domain || sourceUrl || 'unknown-source', httpStatus || '', failureKind || ''].join('|');
   const existing = map.get(key);
@@ -114,6 +116,7 @@ function addBlockedSource(
   const example = truncate(normalizeWhitespace(event.detail || event.title || sourceUrl || domain || 'Blocked source'));
   if (!existing) {
     map.set(key, {
+      runIds: [runId],
       domain,
       sourceUrl,
       httpStatus,
@@ -126,6 +129,7 @@ function addBlockedSource(
     return;
   }
   existing.count += 1;
+  if (!existing.runIds!.includes(runId) && existing.runIds!.length < 8) existing.runIds!.push(runId);
   existing.lastSeenAt = timestamp > existing.lastSeenAt ? timestamp : existing.lastSeenAt;
   if (!existing.example && example) existing.example = example;
 }
@@ -136,33 +140,46 @@ function addUnique(values: string[], value: unknown, max: number): void {
   values.push(text);
 }
 
-export function buildSubagentSharedContext(parentTaskId: string, options?: { excludeRunId?: string }): SubagentSharedContext {
+export function buildSubagentSharedContext(parentTaskId: string, options?: { excludeRunId?: string; includeRunIds?: readonly string[] }): SubagentSharedContext {
   const blockedMap = new Map<string, SubagentSharedBlockedSource>();
   const blockedTools: string[] = [];
   const successfulFallbacks: string[] = [];
   const confirmedFindings: string[] = [];
+  const reportedFindings: string[] = [];
   const openGaps: string[] = [];
-
+  const conflicts: string[] = [];
   for (const run of listSubagentRuns(parentTaskId, { includeArchived: true })) {
+    if (options?.includeRunIds && !options.includeRunIds.includes(run.runId)) continue;
     if (options?.excludeRunId && run.runId === options.excludeRunId) continue;
+    if (run.replacedByRunId) continue;
     for (const event of run.progressEvents || []) {
-      addBlockedSource(blockedMap, event);
+      addBlockedSource(blockedMap, event, run.runId);
       if (event.failureKind === 'tool_unavailable' && event.toolName) addUnique(blockedTools, event.toolName, 8);
       const text = normalizeWhitespace([event.title, event.detail].filter(Boolean).join(' '));
       if (/\bfallback\b|\bswitched to\b|\bused dev-browser\b|\bused browser\b/i.test(text)) {
-        addUnique(successfulFallbacks, text, 8);
+        addUnique(successfulFallbacks, run.runId + ': ' + text, 8);
       }
       if (/\bverified\b|\bconfirmed\b|\bfound\b|\bsource\b/i.test(text) && !event.failureKind) {
-        addUnique(confirmedFindings, text, 10);
+        addUnique(reportedFindings, run.runId + ': ' + text, 10);
       }
       if (/\bgap\b|\bmissing\b|\bcould not verify\b|\bunverified\b/i.test(text)) {
-        addUnique(openGaps, text, 8);
+        addUnique(openGaps, run.runId + ': ' + text, 8);
       }
     }
-    if (run.resultBundle?.summary) addUnique(confirmedFindings, run.resultBundle.summary, 10);
-    if (run.error) addUnique(openGaps, run.error, 8);
+    if (run.resultBundle?.summary) addUnique(reportedFindings, run.runId + ': ' + run.resultBundle.summary, 10);
+    for (const id of run.resultBundle?.missingExpectedOutputIds ?? []) addUnique(openGaps, run.runId + ' is missing ' + id, 12);
+    if (run.resultDelivery?.reviewRequested && run.resultDelivery.error) addUnique(conflicts, run.resultDelivery.error, 12);
+    if (run.resultBundle?.evidenceVersion === 1 && run.resultStatus === 'success' && !run.resultDelivery?.error) {
+      for (const item of run.resultBundle.items) {
+        const proof = item.metadata;
+        if (proof?.verified !== true || proof.runId !== run.runId) continue;
+        const fingerprint = proof.sha256 === null ? 'deleted' : typeof proof.sha256 === 'string' ? proof.sha256 : undefined;
+        if (!fingerprint) continue;
+        addUnique(confirmedFindings, 'Observed ' + (item.path || item.label) + ' from ' + run.runId + '/' + item.id + ' (' + fingerprint.slice(0, 12) + ')', 10);
+      }
+    }
+    if (run.error) addUnique(openGaps, run.runId + ': ' + run.error, 8);
   }
-
   return {
     parentTaskId,
     generatedAt: new Date().toISOString(),
@@ -172,7 +189,8 @@ export function buildSubagentSharedContext(parentTaskId: string, options?: { exc
     blockedTools,
     successfulFallbacks,
     confirmedFindings,
-    openGaps,
+    reportedFindings,
+    openGaps: [...conflicts, ...openGaps],
   };
 }
 
@@ -185,7 +203,8 @@ export function formatSubagentSharedContextForPrompt(context?: SubagentSharedCon
       const label = source.domain || source.sourceUrl || 'unknown source';
       const status = source.httpStatus ? ` HTTP ${source.httpStatus}` : '';
       const kind = source.failureKind ? ` ${source.failureKind}` : '';
-      lines.push(`- ${label}${status}${kind} (${source.count}x). Avoid retry loops; switch source type. ${source.example || ''}`.trim());
+      const provenance = source.runIds?.length ? ' from ' + source.runIds.join(', ') : '';
+      lines.push(`- ${label}${status}${kind} (${source.count}x${provenance}). Avoid retry loops; switch source type. ${source.example || ''}`.trim());
     }
   }
   if (context.blockedTools.length) {
@@ -196,6 +215,9 @@ export function formatSubagentSharedContextForPrompt(context?: SubagentSharedCon
   }
   if (context.confirmedFindings.length) {
     lines.push('Useful findings already collected:', ...context.confirmedFindings.slice(0, 5).map((item) => `- ${item}`));
+  }
+  if (context.reportedFindings?.length) {
+    lines.push('Child reports pending independent confirmation:', ...context.reportedFindings.slice(0, 4).map(item => '- ' + item));
   }
   if (context.openGaps.length) {
     lines.push('Open gaps from earlier helper work:', ...context.openGaps.slice(0, 5).map((item) => `- ${item}`));

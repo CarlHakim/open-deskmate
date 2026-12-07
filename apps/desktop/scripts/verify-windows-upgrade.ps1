@@ -13,6 +13,8 @@ param(
     [Parameter(Mandatory)][string]$Artifacts,
     [Parameter(Mandatory)][string]$ExpectedVersion,
     [Parameter(Mandatory)][string]$SignerSha256,
+    # Run the candidate's actual first install and first launch in a separate clean hosted VM.
+    [switch]$CleanInstall,
     # Run inside an explicitly designated disposable Windows VM with a clean user profile.
     [switch]$DisposableWindowsVm
 )
@@ -21,6 +23,7 @@ $hostedRunner = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or (!$hostedRunner -and !$DisposableWindowsVm)) {
     throw 'Run this installation test on a hosted Windows runner or use -DisposableWindowsVm inside a clean Windows test VM.'
 }
+if ($CleanInstall -and !$hostedRunner) { throw 'The clean installation leg requires its own fresh GitHub-hosted Windows VM.' }
 if ($SignerSha256 -notmatch '^[0-9A-Fa-f]{64}$') { throw 'Expected a SHA-256 publisher certificate fingerprint.' }
 $candidate = [version]$ExpectedVersion
 $repo = 'CarlHakim/open-deskmate'
@@ -63,6 +66,32 @@ $installer = Join-Path $artifactsPath "OpenDeskmate-$ExpectedVersion-win-x64-ins
 $portable = Join-Path $artifactsPath "OpenDeskmate-$ExpectedVersion-win-x64-portable.exe"
 Assert-Publisher $installer
 Assert-Publisher $portable
+if ($CleanInstall) {
+    function Get-RegisteredApp([string]$hive) {
+        Get-ItemProperty "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -match '^Open\s*Desk\s*Mate(\s|$)' }
+    }
+    if (@(Get-RegisteredApp 'HKCU:').Count -or @(Get-RegisteredApp 'HKLM:').Count) { throw 'OpenDeskmate is already installed on this runner.' }
+    foreach ($name in @('Open Deskmate','OpenDeskmate','Accomplish','@accomplish/desktop','ai.accomplish.desktop','com.accomplish.desktop')) {
+        if (Test-Path -LiteralPath (Join-Path $env:APPDATA $name)) { throw "The hosted runner already has an app profile at $name." }
+    }
+    # Use the normal per-user default install destination and discover it through the actual uninstall entry.
+    Install-Build $installer
+    $entry = @(Get-RegisteredApp 'HKCU:')
+    if ($entry.Count -ne 1 -or $entry[0].DisplayVersion -ne $ExpectedVersion -or
+        $entry[0].UninstallString -notmatch '^"([^"]+\.exe)"\s+/currentuser$') {
+        throw 'Missing or incorrect per-user installation registration for the candidate.'
+    }
+    $location = Split-Path -Parent (Resolve-Path -LiteralPath $Matches[1]).Path
+    if (!$location.StartsWith($env:LOCALAPPDATA.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Unexpected per-user installation location: $location"
+    }
+    $installedExe = Join-Path $location 'OpenDeskmate.exe'
+    Assert-Publisher $installedExe
+    Test-App $installedExe $profile $ExpectedVersion 'clean-install'
+    Write-Output "Verified the clean NSIS installation, registration, signed executable, and normal first launch of v$ExpectedVersion in $location."
+    return
+}
 $allPages = gh api --paginate --slurp "repos/$repo/releases?per_page=100"
 if ($LASTEXITCODE -ne 0) { throw "Failed to fetch published releases for $repo." }
 $previous = @(
@@ -92,9 +121,40 @@ Write-Output "Installing $($previous.Tag) and saving the upgrade conversation."
 Install-Build $oldInstaller -firstInstall
 $installedExe = Join-Path $installDir 'OpenDeskmate.exe'
 Test-App $installedExe $profile $previous.Version.ToString() 'seed'
+$legacy = Join-Path $sandbox 'legacy-before-harness.json'
+if (Test-Path -LiteralPath $legacy) {
+    # Older installers cannot create real harness evidence. Build a test-only, distinct packaged
+    # prerelease from the first lab implementation and open that same disposable user's profile.
+    # The published legacy NSIS installation remains in place for the target installer to upgrade.
+    if ((Get-Content -LiteralPath $legacy -Raw | ConvertFrom-Json).version -ne $previous.Version.ToString()) {
+        throw 'Pre-lab version record does not match the installed published binary.'
+    }
+    $fixtureVersion = "$ExpectedVersion-lab-fixture.1"
+    $fixtureDir = Join-Path $sandbox 'lab-predecessor'
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WorkingDirectory = (Resolve-Path "$PSScriptRoot/..").Path
+    foreach ($arg in @('scripts/package.cjs', '--win', '--x64', '--dir', "--config.extraMetadata.version=$fixtureVersion", "--config.directories.output=$fixtureDir", '--config.win.signAndEditExecutable=false', '--publish', 'never')) {
+        $start.ArgumentList.Add($arg)
+    }
+    foreach ($name in @('GH_TOKEN','GITHUB_TOKEN','ACTIONS_RUNTIME_TOKEN','WIN_CSC_LINK','WIN_CSC_KEY_PASSWORD','CSC_LINK','CSC_KEY_PASSWORD')) {
+        $start.Environment.Remove($name) | Out-Null
+    }
+    $start.Environment['CSC_IDENTITY_AUTO_DISCOVERY'] = 'false'
+    $fixtureBuild = [Diagnostics.Process]::Start($start)
+    $fixtureBuild.WaitForExit()
+    if ($fixtureBuild.ExitCode -ne 0) { throw 'Failed to build the lab predecessor fixture.' }
+    Write-Output "Opening packaged test fixture $fixtureVersion to seed original trial evidence before NSIS upgrades the installed release."
+    Test-App (Join-Path $fixtureDir 'win-unpacked/OpenDeskmate.exe') $profile $fixtureVersion 'seed-lab'
+}
+if (!(Test-Path -LiteralPath (Join-Path $sandbox 'original-harness-trial.json') -PathType Leaf)) {
+    throw 'The pre-upgrade app must save an independently verified original harness trial.'
+}
 Write-Output "Installing v$ExpectedVersion over $($previous.Tag)."
 Install-Build $installer
 Assert-Publisher $installedExe
 Test-App $installedExe $profile $ExpectedVersion 'preserve'
 Test-App $portable $portableProfile $ExpectedVersion 'portable'
-Write-Output "Verified the signed upgrade from $($previous.Tag) to v$ExpectedVersion, retained chat, preferences and uncommitted workspace changes, and launched the portable download with a clean profile."
+Write-Output "Verified the signed upgrade from $($previous.Tag) to v$ExpectedVersion, retained the original harness trial and its evidence, chat, preferences and uncommitted workspace changes, and launched the portable download with a clean profile."

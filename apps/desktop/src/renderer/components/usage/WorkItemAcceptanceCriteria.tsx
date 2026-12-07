@@ -17,6 +17,7 @@ export function WorkItemAcceptanceCriteria({ criteria, projectId, reviewItems, o
   const [openError, setOpenError] = useState('');
   const [results, setResults] = useState<WorkboardBuildTestResult[]>([]);
   const [resultsStatus, setResultsStatus] = useState('');
+  const [reviewDrafts, setReviewDrafts] = useState<Record<string, { reviewer: string; verdict: '' | 'pass' | 'fail' }>>({});
   const needsResults = !!onChange && criteria.some(row => row.evidence?.kind === 'build-test');
   useEffect(() => {
     if (!needsResults) return;
@@ -37,7 +38,8 @@ export function WorkItemAcceptanceCriteria({ criteria, projectId, reviewItems, o
     return evidence?.url;
   }).length;
   const update = (id: string, patch: Partial<WorkItemAcceptanceCriterion>) =>
-    onChange?.(criteria.map(row => row.id === id ? { ...row, ...patch } : row));
+    onChange?.(criteria.map(row => row.id === id ? { ...row,
+      ...(('text' in patch || 'evidence' in patch || 'requiredReviewers' in patch) && { reviews: undefined, reviewRequest: undefined }), ...patch } : row));
 
   async function openEvidence(evidence: Exclude<WorkItemEvidence, WorkboardBuildTestResult>) {
     setOpenError('');
@@ -77,6 +79,9 @@ export function WorkItemAcceptanceCriteria({ criteria, projectId, reviewItems, o
       </div>
       {criteria.map((row, index) => {
         const evidence = row.evidence;
+        if (evidence?.kind === 'workboard' && reviewItems.find(item => item.id === evidence.itemId)?.updatedAt !== evidence.reviewUpdatedAt) {
+          row = { ...row, reviews: undefined };
+        }
         const kind = evidence?.kind ?? '';
         return (
           <div key={row.id} className="mt-3 grid gap-2 border-t border-border/60 pt-3">
@@ -111,6 +116,34 @@ export function WorkItemAcceptanceCriteria({ criteria, projectId, reviewItems, o
               </div>
             </> : <p className="text-sm">{row.text}</p>}
             {evidenceLink(evidence)}
+            {onChange && <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={row.requiredReviewers === 2}
+                onChange={event => update(row.id, { requiredReviewers: event.target.checked ? 2 : 1 })} />
+              Require two independent reviews
+            </label>}
+            {row.reviews?.length ? <p className="text-xs" role="status">{row.reviews.length < (row.requiredReviewers ?? 1)
+              ? 'First decision recorded. A second reviewer must assess the evidence independently.'
+              : row.reviews.every(review => review.verdict === 'pass') ? 'Accepted by ' + row.reviews.map(review => review.reviewer).join(' and ')
+              : row.reviews.some(review => review.verdict === 'pass') ? 'Reviewers disagree. Revisit the evidence.' : 'Review failed. Revisit the evidence.'}</p> : null}
+            {onChange && evidence && (row.reviews?.length ?? 0) < (row.requiredReviewers ?? 1) && (() => {
+              const draft = reviewDrafts[row.id] ?? { reviewer: '', verdict: '' };
+              return <div className="flex flex-wrap items-center gap-2 text-xs">
+                <input aria-label={'Reviewer for ' + row.text} placeholder="Reviewer name" className={fieldClass} value={draft.reviewer}
+                  maxLength={100} onChange={event => setReviewDrafts({ ...reviewDrafts, [row.id]: { ...draft, reviewer: event.target.value } })} />
+                <select aria-label={'Verdict for ' + row.text} className={fieldClass} value={draft.verdict}
+                  onChange={event => setReviewDrafts({ ...reviewDrafts, [row.id]: { ...draft, verdict: event.target.value as typeof draft.verdict } })}>
+                  <option value="">Assess the linked evidence</option><option value="pass">Pass</option><option value="fail">Fail</option>
+                </select>
+                <Button type="button" size="sm" variant="outline" disabled={!draft.reviewer.trim() || !draft.verdict || !!row.reviewRequest}
+                  onClick={() => {
+                    if (!draft.verdict) return;
+                    update(row.id, { reviewRequest: { reviewer: draft.reviewer.trim(), verdict: draft.verdict } });
+                    setReviewDrafts({ ...reviewDrafts, [row.id]: { reviewer: '', verdict: '' } });
+                  }}>
+                  {row.reviewRequest ? 'Decision ready to save' : 'Record decision'}
+                </Button>
+              </div>;
+            })()}
             {!onChange && !evidence && <span className="text-xs text-muted-foreground">Evidence pending</span>}
           </div>
         );
