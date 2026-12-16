@@ -140,6 +140,7 @@ import type {
   GatewayConfig,
   GatewayConnectorRuntimeDiscoveryItem,
   GatewayConnectorDiscoverySnapshot,
+  MessagingSchedule,
   GatewayConnectorExtensionConfig,
   GatewayConnectorExtensionConfigInput,
   GatewayConnectorExtensionState,
@@ -243,6 +244,7 @@ interface AccomplishAPI {
 
   // Shell
   openExternal(url: string): Promise<void>;
+  readAnswerPreview(payload: { taskId: string; path: string }): Promise<Uint8Array>;
   openPath(filePath: string): Promise<{ ok: boolean; path: string; error?: string }>;
 
   // Task windows
@@ -276,6 +278,7 @@ interface AccomplishAPI {
   cancelTask(taskId: string): Promise<void>;
   interruptTask(taskId: string): Promise<void>;
   steerBuildTask(payload: { agentId: string; taskId: string; text: string }): Promise<void>;
+  confirmBuildRecovery(payload: { agentId: string; taskId: string; reviewId: string }): Promise<void>;
   getTask(taskId: string, agentId?: string): Promise<Task | null>;
   listTasks(agentId?: string): Promise<Task[]>;
   deleteTask(taskId: string): Promise<void>;
@@ -323,7 +326,10 @@ interface AccomplishAPI {
       buildWorkspaceRelativePath?: string;
       buildBudgetScopeId?: string;
       buildBaselineId?: string;
+      newBuildRequest?: boolean;
       buildDeliverables?: TaskConfig['buildDeliverables'];
+      chatDelivery?: TaskConfig['chatDelivery'];
+      resumeChatDelivery?: boolean;
     }
   ): Promise<Task>;
 
@@ -494,6 +500,10 @@ interface AccomplishAPI {
   approveTelegramPairing(userId: string, code: string): Promise<{ approved: boolean }>;
 
   // Voice wake
+  getVoiceKeywords(): Promise<string[]>;
+  startVoiceTest(words: string[]): Promise<string[]>;
+  stopVoiceTest(): Promise<void>;
+  onVoiceTest(callback: (data: import('@accomplish/shared').VoiceTestEvent) => void): () => void;
   getVoiceWakeConfig(): Promise<VoiceWakeConfig>;
   setVoiceWakeConfig(config: VoiceWakeConfig): Promise<VoiceWakeConfig>;
   getVoiceWakeAccessKeyStatus(): Promise<{ accessKeySet: boolean }>;
@@ -544,6 +554,8 @@ interface AccomplishAPI {
   deleteGatewaySession(sessionKey: string): Promise<{ ok: boolean }>;
   listGatewayRuns(agentId?: string): Promise<GatewayRunRecord[]>;
   getGatewayRun(runId: string): Promise<GatewayRunRecord | null>;
+  listMessagingSchedules(): Promise<MessagingSchedule[]>;
+  cancelMessagingSchedule(id: string): Promise<boolean>;
   listGatewayConnectorExtensions(): Promise<GatewayConnectorExtensionState[]>;
   setGatewayConnectorExtensionConfig(config: GatewayConnectorExtensionConfigInput): Promise<{
     config: GatewayConnectorExtensionConfig;
@@ -726,7 +738,7 @@ interface AccomplishAPI {
   listBuildTaskHistorySessions(payload: BuildTaskHistoryListInput): Promise<BuildTaskSessionListResult>;
   getBuildTaskHistorySession(payload: { sessionId: string }): Promise<BuildTaskSession | null>;
   getBuildTokenBudget(scopeId: string): Promise<BuildTokenBudgetStatus>;
-  setBuildTokenBudget(scopeId: string, limit: number): Promise<BuildTokenBudgetStatus>;
+  setBuildTokenBudget(scopeId: string, limit: number | import('@accomplish/shared').BuildBudgetPolicy): Promise<BuildTokenBudgetStatus>;
   createBuildTaskHistorySession(payload: BuildTaskSessionCreateInput): Promise<BuildTaskSession>;
   updateBuildTaskHistorySession(payload: BuildTaskSessionUpdateInput): Promise<BuildTaskSession>;
   renameBuildTaskHistorySession(payload: BuildTaskSessionRenameInput): Promise<BuildTaskSession>;
@@ -812,6 +824,7 @@ interface AccomplishAPI {
   setSelectedModel(model: { provider: string; model: string; baseUrl?: string }): Promise<void>;
   getUserSkillAssistantModel(): Promise<{ provider: string; model: string; baseUrl?: string } | null>;
   setUserSkillAssistantModel(model: { provider: string; model: string; baseUrl?: string } | null): Promise<void>;
+  manageSubscription(id: string, action: 'connect' | 'disconnect' | 'refresh' | 'cancel'): Promise<void>;
   listModelProviders(): Promise<ProviderConfig[]>;
   listToolsets(): Promise<ToolsetListResult>;
   searchToolsets(query: string): Promise<ToolDiscoverySearchResult>;
@@ -845,6 +858,7 @@ interface AccomplishAPI {
   onTaskCreated?(callback: (task: Task) => void): () => void;
   onTaskUpdateBatch?(callback: (event: { taskId: string; messages: TaskMessage[] }) => void): () => void;
   onPermissionRequest(callback: (request: PermissionRequest) => void): () => void;
+  onAgentQuestionClosed?(callback: (requestId: string) => void): () => void;
   onTaskProgress(callback: (progress: TaskProgress) => void): () => void;
   onDebugLog(callback: (log: unknown) => void): () => void;
   onDebugModeChange?(callback: (data: { enabled: boolean }) => void): () => void;

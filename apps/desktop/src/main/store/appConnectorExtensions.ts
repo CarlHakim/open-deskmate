@@ -123,6 +123,8 @@ function normalizeConfig(
     enabled: typeof input.enabled === 'boolean' ? input.enabled : existing.enabled,
     autoBindTools:
       typeof input.autoBindTools === 'boolean' ? input.autoBindTools : existing.autoBindTools,
+    accessByAgent: input.accessByAgent ?? existing.accessByAgent,
+    allowedActionsByAgent: input.allowedActionsByAgent ?? existing.allowedActionsByAgent,
     agentId: normalizeText(input.agentId ?? existing.agentId),
     accountId: normalizeText(input.accountId ?? existing.accountId),
     baseUrl: normalizeConnectorBaseUrl(input.id, input.baseUrl ?? existing.baseUrl),
@@ -174,9 +176,10 @@ function writeConfigs(next: Record<string, AppConnectorExtensionConfig>): void {
 }
 
 function getConfigsForConnector(
-  id: AppConnectorExtensionId
+  id: AppConnectorExtensionId,
+  snapshot = Object.values(getConfigsNormalized())
 ): AppConnectorExtensionConfig[] {
-  const all = Object.values(getConfigsNormalized())
+  const all = snapshot
     .filter((config) => config.id === id);
   if (all.length === 0) {
     return [createDefaultConfig(id)];
@@ -242,8 +245,9 @@ export function listAppConnectorExtensionConfigs(
   if (id) {
     return getConfigsForConnector(id);
   }
+  const snapshot = Object.values(getConfigsNormalized());
   return APP_CONNECTOR_EXTENSION_CATALOG.flatMap((definition) =>
-    getConfigsForConnector(definition.id)
+    getConfigsForConnector(definition.id, snapshot)
   );
 }
 

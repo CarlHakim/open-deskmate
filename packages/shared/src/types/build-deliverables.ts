@@ -6,7 +6,13 @@ export interface BuildDeliverable {
   operation: 'create' | 'update' | 'verify';
   format?: 'text' | 'json' | 'csv';
   contains?: string;
-  jsonFields?: Record<string, string>;
+  /** One labeled line per expected fact, e.g. "Version: 1.2.3" in a release report. */
+  facts?: { label: string; expected?: string; source?: { path: string; pointer: string } }[];
+  /** Require exactly one newly delivered file with this basename throughout the bounded workspace search. */
+  unique?: boolean;
+  documentTitle?: string;
+  sections?: string[];
+  jsonFields?: Record<string, string | number | boolean | null>;
   role?: { field: string; value: string };
   csvHeaders?: string[];
   /** Count matching regular files in this output's directory. */
@@ -19,6 +25,8 @@ export interface BuildDeliverableCheck {
   passed: boolean;
   detail: string;
   sha256?: string;
+  observedPath?: string;
+  requirements?: { name: string; verdict: 'passed' | 'failed' | 'unverified'; detail: string }[];
   qualityChecks?: { kind: BuildQualityCheckKind; runId: string; passed: boolean; verdict?: 'passed' | 'failed' | 'unavailable'; detail: string; artifactPath?: string; artifactSha256?: string }[];
 }
 
@@ -41,7 +49,7 @@ export function validateBuildDeliverables(value: unknown): BuildDeliverable[] | 
   const paths = new Set<string>();
   const outputs = value.map((raw): BuildDeliverable => {
     if (!object(raw)) throw new Error('Invalid Build deliverable.');
-    const known = ['path', 'operation', 'format', 'contains', 'jsonFields', 'role', 'csvHeaders', 'siblings', 'requiredChecks'];
+    const known = ['path', 'operation', 'format', 'contains', 'facts', 'unique', 'documentTitle', 'sections', 'jsonFields', 'role', 'csvHeaders', 'siblings', 'requiredChecks'];
     if (Object.keys(raw).some(key => !known.includes(key))) throw new Error('Unrecognized Build deliverable rule.');
     const name = string(raw.path, 512).replace(/\\/g, '/');
     const parts = name.split('/');
@@ -60,10 +68,40 @@ export function validateBuildDeliverables(value: unknown): BuildDeliverable[] | 
       rule.format = raw.format;
     }
     if (raw.contains !== undefined) rule.contains = string(raw.contains, 2048);
+    if (raw.unique !== undefined) {
+      if (typeof raw.unique !== 'boolean' || rule.operation !== 'create') throw new Error('Use unique on a newly created output.');
+      rule.unique = raw.unique;
+    }
+    if (raw.documentTitle !== undefined) rule.documentTitle = string(raw.documentTitle, 256);
+    if (raw.sections !== undefined) {
+      if (!Array.isArray(raw.sections) || !raw.sections.length || raw.sections.length > 32) throw new Error('Use 1 to 32 Markdown section headings.');
+      rule.sections = raw.sections.map(section => string(section,256));
+      if (new Set(rule.sections).size !== rule.sections.length) throw new Error('Use distinct section names.');
+    }
+    if (raw.facts !== undefined) {
+      if (!Array.isArray(raw.facts) || !raw.facts.length || raw.facts.length > 32) throw new Error('Specify 1 to 32 labeled fact checks.');
+      const labels = new Set<string>();
+      rule.facts = raw.facts.map(fact => {
+        if (!object(fact) || Object.keys(fact).some(key => !['label','expected','source'].includes(key)) || ('expected' in fact) === ('source' in fact)) throw new Error('Give each fact one expected value or JSON source.');
+        const label = string(fact.label, 128).trim();
+        if (!label || /[:\r\n]/.test(label) || labels.has(label.toLowerCase())) throw new Error('Use distinct single-line fact labels.');
+        labels.add(label.toLowerCase());
+        if ('source' in fact) {
+          if (!object(fact.source) || Object.keys(fact.source).some(key => key !== 'path' && key !== 'pointer')) throw new Error('Invalid fact source.');
+          const source = validateBuildDeliverables([{path:fact.source.path,operation:'verify'}])![0].path;
+          const pointer = string(fact.source.pointer,512);
+          if (source.toLowerCase() === name.toLowerCase() || !pointer.startsWith('/') || /~(?![01])/.test(pointer)) throw new Error('Choose a separate source file and a JSON Pointer such as /version.');
+          return {label,source:{path:source,pointer}};
+        }
+        const expected = string(fact.expected, 512).trim();
+        if (!expected || /[\r\n]/.test(expected)) throw new Error('Use single-line expected values.');
+        return { label, expected };
+      });
+    }
     if (raw.jsonFields !== undefined) {
       if (!object(raw.jsonFields) || !Object.keys(raw.jsonFields).length || Object.keys(raw.jsonFields).length > 32) throw new Error('Invalid JSON field rules.');
       rule.jsonFields = Object.fromEntries(Object.entries(raw.jsonFields).sort(([a],[b]) => a.localeCompare(b))
-        .map(([key, val]) => [string(key, 128), string(val, 512)]));
+        .map(([key, val]) => [string(key, 128), val === null || typeof val === 'boolean' || (typeof val === 'number' && Number.isFinite(val)) ? val : string(val, 512)]));
     }
     if (raw.role !== undefined) {
       if (!object(raw.role)) throw new Error('Invalid JSON role rule.');

@@ -1,3 +1,4 @@
+import { resolvePathInWorkspace } from '../services/build-mode/file-service';
 import Store from 'electron-store';
 import { getTaskTokenTotals } from '../services/usage-summary';
 import { randomUUID } from 'crypto';
@@ -171,6 +172,14 @@ function touchRecent(agentId: string, sessionId: string): void {
 function removeFromIndexes(agentId: string, sessionId: string): void {
   setRecentIds(agentId, getRecentIds(agentId).filter((id) => id !== sessionId));
   setArchivedIds(agentId, getArchivedIds(agentId).filter((id) => id !== sessionId));
+}
+
+export function workboardBuildWorkspaces(projectId: string): string[] {
+  return [...new Set(Object.values(getSessionMap()).filter(session => session.execution?.usageProjectId === projectId)
+    .flatMap(session => {
+      try { return [resolvePathInWorkspace(session.agentId, session.execution.workspaceRelativePath || '.')]; }
+      catch { return []; }
+    }))];
 }
 
 export function listWorkboardBuildTestResults(projectId: string): WorkboardBuildTestResult[] {

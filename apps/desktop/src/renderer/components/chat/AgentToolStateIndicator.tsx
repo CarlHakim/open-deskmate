@@ -1,3 +1,4 @@
+import { appConnectorLabel } from '@shared/types/app-connectors';
 import { AgentCharacterButton } from '../agents/AgentCharacterCard';
 import type { TaskActivityEvent, TaskMessage, TaskStatus } from '@accomplish/shared';
 import type { CSSProperties } from 'react';
@@ -108,6 +109,8 @@ export function getAgentToolPresence(
   if (status === 'queued') {
     return { state: 'Queued', label: 'Queued', detail: 'Waiting for the current task slot', icon: Clock };
   }
+  const appAction = appConnectorLabel(toolName, toolInput);
+  if (appAction) return { state: 'Working', label: appAction, icon: Wrench };
   if (!toolName) {
     return { state: 'Thinking', label: 'Thinking', icon: Brain };
   }
@@ -226,7 +229,7 @@ export function getToolActivityStepsFromMessages(
     const isLatest = index === toolMessages.length - 1;
     return {
       id: message.id,
-      label: TOOL_PROGRESS_MAP[toolName]?.label || toolName,
+      label: appConnectorLabel(toolName,message.toolInput) || TOOL_PROGRESS_MAP[toolName]?.label || toolName,
       detail: toolName,
       status: aiBusy && isLatest ? 'running' : 'success',
       icon: iconForTool(toolName),

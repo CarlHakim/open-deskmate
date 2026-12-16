@@ -1388,66 +1388,35 @@ async function executeGatewayRpc(request: GatewayRpcRequest): Promise<{ result?:
   }
 }
 
-let _logoPngBuffer: Buffer | null = null;
-let _logoDataUri: string | null = null;
-let _logoResolved = false;
-
 function getFallbackFaviconSvg(): string {
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1d4ed8"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#g)"/><text x="50%" y="56%" dominant-baseline="middle" text-anchor="middle" font-family="Arial,sans-serif" font-size="26" font-weight="700" fill="#ffffff">OD</text></svg>';
 }
 
-function resolveLogoPngPath(): string | null {
-  const appRoot = (process.env.APP_ROOT || '').trim();
-  const cwd = process.cwd();
-  const candidates = [
-    appRoot ? path.join(appRoot, 'public', 'assets', 'open-deskmate-logo.png') : '',
-    path.join(cwd, 'apps', 'desktop', 'public', 'assets', 'open-deskmate-logo.png'),
-    path.join(cwd, 'public', 'assets', 'open-deskmate-logo.png'),
-    path.join(cwd, 'open_deskmate_thumbnail-no_background.png'),
-    path.join(cwd, 'open_deskmate_thumbnail-no_background.png'.toLowerCase()),
-  ];
-  for (const candidate of candidates) {
-    if (!candidate) continue;
+type BrandAsset = 'icon.png' | 'icon-mini.png' | 'open-deskmate-logo.png' | 'open-deskmate-logo-dark.png';
+const brandAssets = new Map<BrandAsset, Buffer>();
+
+function getBrandAsset(name: BrandAsset): Buffer | null {
+  const cached = brandAssets.get(name);
+  if (cached) return cached;
+  const root = process.env.APP_ROOT || process.cwd();
+  const directories = name.startsWith('icon')
+    ? [process.resourcesPath, path.join(root, 'resources'), path.join(root, 'apps/desktop/resources')]
+    : [path.join(root, 'public/assets'), path.join(root, 'dist/assets'), path.join(root, 'apps/desktop/public/assets')];
+  for (const directory of directories) {
+    if (!directory) continue;
     try {
-      if (fs.existsSync(candidate)) return candidate;
+      const png = fs.readFileSync(path.join(directory, name));
+      brandAssets.set(name, png);
+      return png;
     } catch {
-      // ignore
+      // Development and packaged builds use different resource directories.
     }
   }
   return null;
 }
 
-function getLogoPngBuffer(): Buffer | null {
-  if (_logoResolved) return _logoPngBuffer;
-  _logoResolved = true;
-  try {
-    const logoPath = resolveLogoPngPath();
-    if (!logoPath) {
-      _logoPngBuffer = null;
-      return _logoPngBuffer;
-    }
-    _logoPngBuffer = fs.readFileSync(logoPath);
-    return _logoPngBuffer;
-  } catch {
-    _logoPngBuffer = null;
-    return _logoPngBuffer;
-  }
-}
-
-function getLogoDataUri(): string {
-  if (_logoDataUri) return _logoDataUri;
-  const png = getLogoPngBuffer();
-  if (png) {
-    _logoDataUri = `data:image/png;base64,${png.toString('base64')}`;
-    return _logoDataUri;
-  }
-  const fallbackSvg = getFallbackFaviconSvg();
-  _logoDataUri = `data:image/svg+xml;base64,${Buffer.from(fallbackSvg, 'utf8').toString('base64')}`;
-  return _logoDataUri;
-}
-
-function sendFavicon(res: http.ServerResponse): void {
-  const png = getLogoPngBuffer();
+function sendBrandAsset(res: http.ServerResponse, name: BrandAsset): void {
+  const png = getBrandAsset(name);
   if (png) {
     res.writeHead(200, {
       'Content-Type': 'image/png',
@@ -1467,9 +1436,10 @@ function sendFavicon(res: http.ServerResponse): void {
 }
 
 function renderWebchatPage(): string {
-  const logoUri = getLogoDataUri();
-  const faviconHref = '/favicon.ico?v=3';
-  const appleTouchIconHref = '/apple-touch-icon.png?v=3';
+  const logoMarkup = '<img class="brand-light" src="/open-deskmate-logo.png" alt="OpenDeskMate" />'
+    + '<img class="brand-dark" src="/open-deskmate-logo-dark.png" alt="OpenDeskMate" />';
+  const faviconHref = '/favicon.ico?v=4';
+  const appleTouchIconHref = '/apple-touch-icon.png?v=4';
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -1668,6 +1638,9 @@ function renderWebchatPage(): string {
       .search-empty { padding: 24px 16px; text-align: center; font-size: 13px; color: var(--muted-foreground); }
 
       .sidebar-footer { padding: 12px 16px; border-top: 1px solid rgba(226, 232, 240, 0.5); display: flex; align-items: center; justify-content: space-between; background: linear-gradient(to top, rgba(241, 245, 249, 0.3), transparent); }
+      .logo img { height: 30px; }
+      .logo .brand-dark, body.theme-dark .logo .brand-light { display: none; }
+      body.theme-dark .logo .brand-dark { display: block; }
       .sidebar-footer .logo { height: 36px; }
       .sidebar-footer .logo img { height: 100%; width: auto; }
       .sidebar-footer-controls { display: flex; align-items: center; gap: 8px; }
@@ -2260,7 +2233,7 @@ function renderWebchatPage(): string {
       </div>
       <div class="mobile-task-panel-list" id="mobileTaskList"></div>
       <div class="mobile-task-panel-footer">
-        <div class="logo">${logoUri ? '<img src="' + logoUri + '" alt="Open Deskmate" style="height:30px;" />' : '<span style="font-weight:700;font-size:13px;color:var(--primary);">Open Deskmate</span>'}</div>
+        <div class="logo">${logoMarkup}</div>
       </div>
     </div>
 
@@ -2322,7 +2295,7 @@ function renderWebchatPage(): string {
           </div>
         </div>
         <div class="sidebar-footer">
-          <div class="logo">${logoUri ? '<img src="' + logoUri + '" alt="Open Deskmate" />' : '<span style="font-weight:700;font-size:14px;color:var(--primary);">Open Deskmate</span>'}</div>
+          <div class="logo">${logoMarkup}</div>
           <div class="sidebar-footer-controls">
             <span
               id="connectedBadge"
@@ -7365,31 +7338,15 @@ function renderWebchatPage(): string {
 
 function renderNodeCompanionPage(): string {
   const companionBadge = getMobileNodesDisplayName();
-  const fallbackLogoDataUrl = getLogoDataUri();
-  const logoDataUrl = (() => {
-    try {
-      const candidatePaths = [
-        path.join(process.cwd(), 'open_deskmate_thumbnail-no_background.png'),
-        path.join(process.cwd(), 'open_deskmate_thumbnail-no_background.png'.toLowerCase()),
-      ];
-      const logoPath = candidatePaths.find((p) => fs.existsSync(p));
-      if (!logoPath) return fallbackLogoDataUrl || null;
-      const buffer = fs.readFileSync(logoPath);
-      return `data:image/png;base64,${buffer.toString('base64')}`;
-    } catch {
-      return fallbackLogoDataUrl || null;
-    }
-  })();
-
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Open Deskmate Companion (Camera, Microphone, Screen Sharing)</title>
-    <link rel="icon" type="image/png" href="/favicon.ico?v=3" />
-    <link rel="shortcut icon" href="/favicon.ico?v=3" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3" />
+    <link rel="icon" type="image/png" href="/favicon.ico?v=4" />
+    <link rel="shortcut icon" href="/favicon.ico?v=4" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=4" />
     <style>
       :root { font-family: 'DM Sans', system-ui, sans-serif; color: #0f172a; background: #eef2ff; }
       body { margin: 0; padding: 24px; background: radial-gradient(circle at top, #eef2ff 0%, #f8fafc 45%, #f1f5f9 100%); }
@@ -7515,7 +7472,7 @@ function renderNodeCompanionPage(): string {
       <div class="card">
         <div class="hero">
           <div class="logo">
-            ${logoDataUrl ? `<img src="${logoDataUrl}" alt="Open Deskmate" />` : 'OD'}
+            <img src="/apple-touch-icon.png?v=4" alt="OpenDeskMate" />
           </div>
           <div>
             <h1>Open Deskmate Companion</h1>
@@ -8919,12 +8876,17 @@ export function startWebhookServer(): http.Server {
     if (
       req.method === 'GET'
       && (
-        url.pathname === '/favicon.ico'
+        url.pathname === '/open-deskmate-logo.png'
+        || url.pathname === '/open-deskmate-logo-dark.png'
+        || url.pathname === '/favicon.ico'
         || url.pathname === '/favicon.png'
         || url.pathname === '/apple-touch-icon.png'
       )
     ) {
-      sendFavicon(res);
+      const asset = url.pathname === '/open-deskmate-logo.png' ? 'open-deskmate-logo.png'
+        : url.pathname === '/open-deskmate-logo-dark.png' ? 'open-deskmate-logo-dark.png'
+        : url.pathname === '/apple-touch-icon.png' ? 'icon.png' : 'icon-mini.png';
+      sendBrandAsset(res, asset);
       return;
     }
 

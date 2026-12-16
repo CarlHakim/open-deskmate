@@ -11,14 +11,16 @@ import type {
   BuildRuntimeToolStatus,
   BuildTerminalEntry,
   BuildUiInteractionAction,
+  BuildUiInteractionEffect,
   BuildUiInteractionMatchedElement,
+  BuildUiInteractionTestError,
   BuildUiInteractionTestResult,
 } from '@accomplish/shared';
 import { buildDevProcessManager } from './dev-process-manager';
 import { buildTerminalManager } from './terminal-manager';
 import { runBuildQualityChecks } from './quality-checks';
 import { readBuildGitSummary } from './git-service';
-import { gitToolResult, qualityToolResult } from './runtime-tool-results';
+import { gitToolResult, qualityToolResult, runtimeToolSnapshot } from './runtime-tool-results';
 import { listBuildModePresets } from '../../store/buildModePresets';
 
 const FULL_PREVIEW_CAPTURE_MAX_WIDTH = 6000;
@@ -130,12 +132,22 @@ async function loadPreviewWindow(previewUrl: string, options?: { width?: number;
   });
   previewWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   withConsoleCapture(previewWindow, consoleEvents);
-  await Promise.race([
-    previewWindow.loadURL(url),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('Runtime preview load timed out.')), 15_000)),
-  ]);
-  await new Promise((resolve) => setTimeout(resolve, 650));
-  return { window: previewWindow, consoleEvents };
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      previewWindow.loadURL(url),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('Runtime preview load timed out.')), 15_000);
+      }),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    return { window: previewWindow, consoleEvents };
+  } catch (error) {
+    if (!previewWindow.isDestroyed()) previewWindow.destroy();
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function saveVisibleScreenshot(window: BrowserWindow, prefix: string): Promise<{
@@ -319,6 +331,12 @@ type RunActionResult = {
   candidates?: BuildUiInteractionMatchedElement[];
 };
 
+// Keep action code, result objects and DOM methods separate from JavaScript in the preview.
+const interactionWorld = 1001;
+function inspectOrInteract(window: BrowserWindow, code: string): Promise<unknown> {
+  return window.webContents.executeJavaScriptInIsolatedWorld(interactionWorld, [{ code }], true);
+}
+
 async function runKeyboardAction(window: BrowserWindow, action: Extract<BuildUiInteractionAction, { type: 'press_key' }>): Promise<RunActionResult> {
   const key = String(action.key || '').trim();
   if (!key) return { ok: false, detail: 'No key was provided.' };
@@ -343,7 +361,7 @@ async function runAction(window: BrowserWindow, action: BuildUiInteractionAction
   }
 
   if (action.type === 'expect_text') {
-    const found = await window.webContents.executeJavaScript(`document.body && document.body.innerText.toLowerCase().includes(${JSON.stringify(action.text.toLowerCase())})`, true);
+    const found = await inspectOrInteract(window, `document.body && document.body.innerText.toLowerCase().includes(${JSON.stringify(action.text.toLowerCase())})`);
     return {
       ok: Boolean(found),
       detail: found ? `Found text "${action.text}".` : `Text "${action.text}" was not found.`,
@@ -355,7 +373,7 @@ async function runAction(window: BrowserWindow, action: BuildUiInteractionAction
   }
 
   const payload = JSON.stringify(action);
-  return await window.webContents.executeJavaScript(`(() => {
+  return await inspectOrInteract(window, `(() => {
     const action = ${payload};
     const norm = (value) => String(value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
     const cssEscape = (value) => {
@@ -441,10 +459,14 @@ async function runAction(window: BrowserWindow, action: BuildUiInteractionAction
     let matchedElement = null;
     let candidates = [];
     if (action.selector) {
-      el = document.querySelector(action.selector);
+      try { el = document.querySelector(action.selector); }
+      catch { return { ok: false, detail: 'Invalid CSS selector.' }; }
       if (!el) return { ok: false, detail: 'Target selector not found.' };
       if (!visible(el)) return { ok: false, detail: 'Target selector matched an element that is not visible.', matchedElement: describe(el) };
       if (el.disabled || el.getAttribute('aria-disabled') === 'true') return { ok: false, detail: 'Target selector matched a disabled element.', matchedElement: describe(el) };
+      if ((action.role || action.label || action.text) && scoreCandidate(el) < 0) {
+        return { ok: false, detail: 'The selector matched a different role or label than requested.', matchedElement: describe(el) };
+      }
       matchedElement = describe(el);
     } else {
       const candidates = Array.from(document.querySelectorAll('button,a[href],input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="checkbox"],[role="switch"],[tabindex]:not([tabindex="-1"])'));
@@ -476,21 +498,29 @@ async function runAction(window: BrowserWindow, action: BuildUiInteractionAction
       el = selected.el;
       matchedElement = describe(el);
     }
-    el.scrollIntoView({ block: 'center', inline: 'center' });
     if (action.type === 'click') {
+      if (typeof el.click !== 'function') return { ok: false, detail: 'The target does not support clicking.' };
+      el.scrollIntoView({ block: 'center', inline: 'center' });
       el.click();
       return { ok: true, detail: 'Clicked ' + (matchedElement.label || matchedElement.text || matchedElement.role || matchedElement.tagName || 'element') + '.', matchedElement };
     }
     if (action.type === 'type') {
-      if (!('value' in el)) return { ok: false, detail: 'Target element is not text-editable.' };
+      const prototype = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+        : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype
+        : el instanceof HTMLInputElement && !['button', 'checkbox', 'file', 'hidden', 'image', 'radio', 'reset', 'submit'].includes(el.type)
+          ? HTMLInputElement.prototype : null;
+      if (!prototype || el.readOnly) return { ok: false, detail: 'Target element is not text-editable.' };
+      const setValue = Object.getOwnPropertyDescriptor(prototype, 'value').set;
+      el.scrollIntoView({ block: 'center', inline: 'center' });
       el.focus();
-      el.value = action.value || '';
+      // Use the native setter so controlled inputs observe the subsequent input event.
+      setValue.call(el, action.value);
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { ok: true, detail: 'Typed into ' + (matchedElement.placeholder || matchedElement.label || matchedElement.role || matchedElement.tagName || 'field') + '.', matchedElement };
     }
     return { ok: false, detail: 'Unsupported action.' };
-  })()`, true) as RunActionResult;
+  })()`) as RunActionResult;
 }
 
 export async function getBuildRuntimeToolStatus(agentId: string, workspaceRelativePath?: string): Promise<ToolResult<BuildRuntimeToolStatus>> {
@@ -499,7 +529,7 @@ export async function getBuildRuntimeToolStatus(agentId: string, workspaceRelati
     const snapshot = await buildDevProcessManager.getSnapshot(context.agentId, context.workspaceRelativePath);
     return {
       ok: true,
-      snapshot,
+      snapshot: runtimeToolSnapshot(snapshot),
       previewUrl: snapshot.runtime.previewUrl,
       recommendedNextAction: recommendedNextAction(snapshot.runtime.status, snapshot.runtime.previewUrl),
     };
@@ -521,7 +551,7 @@ export async function startBuildRuntimeFromTool(agentId: string, workspaceRelati
     });
     return {
       ok: true,
-      snapshot,
+      snapshot: runtimeToolSnapshot(snapshot),
       previewUrl: snapshot.runtime.previewUrl,
       recommendedNextAction: recommendedNextAction(snapshot.runtime.status, snapshot.runtime.previewUrl),
     };
@@ -536,7 +566,7 @@ export async function restartBuildRuntimeFromTool(agentId: string): Promise<Tool
     const snapshot = await buildDevProcessManager.restartProcess(context.agentId);
     return {
       ok: true,
-      snapshot,
+      snapshot: runtimeToolSnapshot(snapshot),
       previewUrl: snapshot.runtime.previewUrl,
       recommendedNextAction: recommendedNextAction(snapshot.runtime.status, snapshot.runtime.previewUrl),
     };
@@ -655,13 +685,61 @@ export async function getBuildPageSnapshotFromTool(agentId: string, workspaceRel
   }
 }
 
+function normalizeActions(value: unknown): BuildUiInteractionAction[] {
+  if (!Array.isArray(value) || !value.length || value.length > 20) throw new Error('Provide between 1 and 20 preview actions.');
+  return value.map((item, index): BuildUiInteractionAction => {
+    const invalid = (message: string): never => { throw new Error(`Action ${index + 1}: ${message}`); };
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return invalid('Expected an action object.');
+    const source = item as Record<string, unknown>;
+    const type = typeof source.type === 'string' ? source.type.trim().toLowerCase() : '';
+    const textField = (key: string, max: number) => {
+      const field = source[key];
+      if (field === undefined) return undefined;
+      if (typeof field !== 'string' || field.length > max) return invalid(`Invalid ${key}.`);
+      return field.trim() || undefined;
+    };
+    if (type === 'click' || type === 'type') {
+      const { nth, exact } = source;
+      if (nth !== undefined && (typeof nth !== 'number' || !Number.isInteger(nth) || nth < 0 || nth > 50)) return invalid('Invalid match index.');
+      if (exact !== undefined && typeof exact !== 'boolean') return invalid('Invalid exact match option.');
+      const target = { selector: textField('selector', 500), text: textField('text', 300), label: textField('label', 300),
+        role: textField('role', 80), nth, exact };
+      if (!target.selector && !target.text && !target.label && !target.role) return invalid('Specify the target selector, text, label, or role.');
+      if (type === 'click') return { type, ...target };
+      if (typeof source.value !== 'string' || source.value.length > 2000) return invalid('Specify a text value of up to 2000 characters.');
+      return { type, ...target, value: source.value };
+    }
+    if (type === 'press_key') {
+      const key = textField('key', 80);
+      if (!key) return invalid('Specify a key.');
+      const modifiers = source.modifiers;
+      if (modifiers !== undefined && (!Array.isArray(modifiers) || modifiers.length > 4 ||
+        !modifiers.every(m => ['Control', 'Ctrl', 'Meta', 'Command', 'Cmd', 'Shift', 'Alt'].includes(m)))) return invalid('Invalid key modifiers.');
+      return { type, key, modifiers };
+    }
+    if (type === 'expect_text') {
+      const text = textField('text', 500);
+      if (!text) return invalid('Specify the expected text.');
+      return { type, text };
+    }
+    if (type === 'wait') {
+      if (source.ms !== undefined && (typeof source.ms !== 'number' || !Number.isFinite(source.ms))) return invalid('Invalid wait duration.');
+      return { type, ms: source.ms };
+    }
+    return invalid('Unsupported action type.');
+  });
+}
+
 export async function runBuildUiInteractionTestFromTool(
   agentId: string,
   workspaceRelativePath: string | undefined,
-  actions: BuildUiInteractionAction[]
-): Promise<ToolResult<BuildUiInteractionTestResult>> {
+  input: unknown
+): Promise<BuildUiInteractionTestResult | BuildUiInteractionTestError> {
   let previewWindow: BrowserWindow | null = null;
+  const steps: BuildUiInteractionTestResult['steps'] = [];
+  let interactionEffects: BuildUiInteractionEffect = 'none';
   try {
+    const actions = normalizeActions(input);
     const context = normalizeContext(agentId, workspaceRelativePath);
     const snapshot = await buildDevProcessManager.getSnapshot(context.agentId, context.workspaceRelativePath);
     if (!snapshot.runtime.previewUrl) {
@@ -670,38 +748,46 @@ export async function runBuildUiInteractionTestFromTool(
     const loaded = await loadPreviewWindow(snapshot.runtime.previewUrl);
     previewWindow = loaded.window;
     const before = await saveVisibleScreenshot(previewWindow, 'ui-test-before').catch(() => null);
-    const safeActions = Array.isArray(actions) ? actions.slice(0, 20) : [];
-    const steps: BuildUiInteractionTestResult['steps'] = [];
-    for (const action of safeActions) {
+    for (const action of actions) {
+      const sendsInput = action.type === 'click' || action.type === 'type' || action.type === 'press_key';
       try {
         const result = await runAction(previewWindow, action);
+        const effect = sendsInput && result.ok ? 'dispatched' : 'none';
+        if (effect === 'dispatched') interactionEffects = effect;
         steps.push({
           action: action.type,
           ok: result.ok,
+          effect,
           detail: result.detail || safeActionDescription(action),
           matchedElement: result.matchedElement,
           candidates: result.candidates,
         });
+        if (!result.ok) break;
         await new Promise((resolve) => setTimeout(resolve, 250));
       } catch (error) {
+        const effect = sendsInput ? 'unknown' : 'none';
+        if (effect === 'unknown') interactionEffects = effect;
         steps.push({
           action: action.type,
           ok: false,
+          effect,
           detail: error instanceof Error ? error.message : safeActionDescription(action),
         });
+        break;
       }
     }
     const after = await saveVisibleScreenshot(previewWindow, 'ui-test-after').catch(() => null);
     return {
       ok: true,
       previewUrl: normalizeLocalPreviewUrl(snapshot.runtime.previewUrl),
+      interactionEffects,
       steps,
       beforeScreenshotPath: before?.filePath,
       afterScreenshotPath: after?.filePath,
       consoleErrors: summarizeConsoleErrors(loaded.consoleEvents),
     };
   } catch (error) {
-    return toToolError(error);
+    return { ...toToolError(error), steps, interactionEffects };
   } finally {
     if (previewWindow && !previewWindow.isDestroyed()) {
       previewWindow.destroy();

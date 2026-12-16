@@ -85,6 +85,19 @@ describe('taskHistory Integration', () => {
   });
 
   describe('saveTask and getTask', () => {
+    it('reopens the latest Build request with its own checks and the original conversation allowance', async () => {
+      const { saveTask, updateBuildTaskScope, flushPendingTasks } = await import('@main/store/taskHistory');
+      const task = { ...createMockTask('build-chat'), buildMode: true, sessionId: 'native-session',
+        buildBudgetScopeId: 'shared-allowance', messages: [createMockMessage('previous-answer')] };
+      saveTask(task);
+      updateBuildTaskScope(task.id, task.buildBudgetScopeId, undefined, undefined, undefined, 'follow-up');
+      flushPendingTasks();
+      vi.resetModules();
+      const { getTask } = await import('@main/store/taskHistory');
+      expect(getTask(task.id)).toMatchObject({ buildRequestId: 'follow-up', sessionId: task.sessionId,
+        buildBudgetScopeId: task.buildBudgetScopeId, messages: task.messages });
+    });
+
     it('should save and retrieve a task by ID', async () => {
       // Arrange
       const { saveTask, getTask, flushPendingTasks } = await import('@main/store/taskHistory');

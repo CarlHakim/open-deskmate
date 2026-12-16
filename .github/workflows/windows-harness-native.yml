@@ -40,3 +40,15 @@ jobs:
           $profile = Join-Path $output 'profile'
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           node scripts/smoke-windows-package.cjs $exe $profile $version portable
+      - name: Remove the native test package and profile
+        if: always()
+        run: |
+          $root = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+          $name = "opendeskmate-native-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if ($name -notmatch '^opendeskmate-native-\d+-\d+$') { throw 'Unexpected native test folder name.' }
+          $output = Join-Path $root $name
+          if (Test-Path -LiteralPath $output -PathType Container) {
+            $item = Get-Item -LiteralPath $output -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected native test folder link.' }
+            Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+          }

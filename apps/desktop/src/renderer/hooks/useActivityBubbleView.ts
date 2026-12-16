@@ -4,13 +4,14 @@ import { projectActivityBubbles } from '@/lib/activity-bubbles';
 import { useActivityBubbleVisibility, type ConversationMode } from '@/stores/activityBubbleStore';
 
 export function useActivityBubbleView({
-  mode, agentId, conversationId, messages, working,
+  mode, agentId, conversationId, messages, working, isAlwaysVisible,
 }: {
   mode: ConversationMode;
   agentId?: string | null;
   conversationId?: string | null;
   messages: TaskMessage[];
   working: boolean;
+  isAlwaysVisible?: (message: TaskMessage) => boolean;
 }) {
   const visibility = useActivityBubbleVisibility(mode, agentId);
   const scope = JSON.stringify([agentId, conversationId]);
@@ -18,7 +19,8 @@ export function useActivityBubbleView({
   const view = useMemo(() => projectActivityBubbles(
     messages, visibility, working,
     expansion?.scope === scope ? expansion.turns : new Set(),
-  ), [messages, visibility, working, expansion, scope]);
+    isAlwaysVisible,
+  ), [messages, visibility, working, expansion, scope, isAlwaysVisible]);
 
   const toggleTurn = useCallback((turnId: string) => {
     setExpansion(previous => {

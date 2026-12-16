@@ -1,6 +1,6 @@
 import type { Task, TaskConfig, TaskResult } from '@accomplish/shared';
 import type { TaskManager } from '../opencode/task-manager';
-import { saveTask, updateBuildTaskScope, updateTaskSessionFilePath, updateTaskStatus, updateTaskSummary } from '../store/taskHistory';
+import { saveTask, updateBuildTaskScope, updateChatDelivery, updateTaskSessionFilePath, updateTaskStatus, updateTaskSummary } from '../store/taskHistory';
 
 export async function startTaskWithExecutionCleanup(params: {
   taskManager: TaskManager;
@@ -29,6 +29,7 @@ export function persistStartedTask(params: {
   promptForSummary: string;
   agentId?: string;
   updateRunningStatusWhenReused?: boolean;
+  previouslyHadChatDelivery?: boolean;
   generateSummary: (prompt: string, agentId?: string) => Promise<string>;
 }): void {
   if (params.sessionFilePath) {
@@ -52,7 +53,8 @@ export function persistStartedTask(params: {
   }
 
   if (params.updateRunningStatusWhenReused) {
-    updateBuildTaskScope(params.taskId, params.task.buildBudgetScopeId, params.task.buildBaselineId, params.task.attachedFiles, params.task.buildDeliverables);
+    if (params.task.chatDelivery || params.previouslyHadChatDelivery) updateChatDelivery(params.taskId,params.task.chatDelivery,params.task.workingDirectory);
+    updateBuildTaskScope(params.taskId, params.task.buildBudgetScopeId, params.task.buildBaselineId, params.task.attachedFiles, params.task.buildDeliverables, params.task.buildRequestId);
     updateTaskStatus(params.taskId, params.task.status, new Date().toISOString());
   }
 }

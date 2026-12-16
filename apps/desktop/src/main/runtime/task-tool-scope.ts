@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-type ToolScope = { taskId: string; agentId: string; build: boolean; workspace: string };
+export type ToolScope = { workingDirectory?: string; taskId: string; agentId: string; build: boolean; workspace: string; incognito?: boolean; allowUserQuestions?: boolean };
 type ToolHeaders = { authorization?: string; origin?: string };
 
 /** Opaque process-lifetime capability. Never persisted, put in model input, or accepted from tool arguments. */

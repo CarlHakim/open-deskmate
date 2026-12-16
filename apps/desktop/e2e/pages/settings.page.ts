@@ -69,7 +69,13 @@ export class SettingsPage {
     await this.page.getByText(modelName).click();
   }
 
+  async openKeyEditor(provider = 'Anthropic') {
+    const row = this.page.getByRole('button', { name: provider, exact: true });
+    if (await row.getAttribute('aria-expanded') !== 'true') await row.click();
+  }
+
   async addApiKey(provider: string, key: string) {
+    await this.openKeyEditor(provider);
     await this.apiKeyInput.fill(key);
     await this.addApiKeyButton.click();
   }

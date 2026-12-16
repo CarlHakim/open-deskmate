@@ -1,16 +1,18 @@
 'use client';
 
 import type { Task } from '@accomplish/shared';
+import { chatActivityTime } from '@/lib/chat-history';
 import { cn } from '@/lib/utils';
 import { Loader2, CheckCircle2, XCircle, AlertCircle } from 'lucide-react';
 
 interface TaskLauncherItemProps {
   task: Task;
+  chat?: boolean;
   isSelected: boolean;
   onClick: () => void;
 }
 
-function formatRelativeDate(dateString: string): string {
+function formatRelativeDate(dateString: string | number): string {
   const date = new Date(dateString);
   const now = new Date();
   const diffDays = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
@@ -39,7 +41,7 @@ function getStatusIcon(status: Task['status']) {
   }
 }
 
-export default function TaskLauncherItem({ task, isSelected, onClick }: TaskLauncherItemProps) {
+export default function TaskLauncherItem({ task, chat, isSelected, onClick }: TaskLauncherItemProps) {
   return (
     <button
       onClick={onClick}
@@ -52,12 +54,12 @@ export default function TaskLauncherItem({ task, isSelected, onClick }: TaskLaun
       )}
     >
       {getStatusIcon(task.status)}
-      <span className="truncate flex-1">{task.prompt}</span>
+      <span className="truncate flex-1">{(chat && task.summary) || task.prompt}</span>
       <span className={cn(
         'text-xs shrink-0',
         isSelected ? 'text-primary-foreground/70' : 'text-muted-foreground'
       )}>
-        {formatRelativeDate(task.createdAt)}
+        {formatRelativeDate(chat ? chatActivityTime(task) : task.createdAt)}
       </span>
     </button>
   );

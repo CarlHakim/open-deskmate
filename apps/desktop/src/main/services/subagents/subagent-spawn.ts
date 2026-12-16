@@ -1,7 +1,7 @@
 import { getTaskCost } from '../../store/tokenUsage';
 import { getBuildTokenBudget } from '../build-mode/token-budget';
 import { recordedBuilds } from '../harness-lab/recorded-builds';
-import { assignedAttachments, assignmentContextIds, directAssignmentReason, normalizeAssignment, rankSpecialists } from './subagent-assignment';
+import { assignedAttachments, assignmentContextIds, coversToolsets, directAssignmentReason, normalizeAssignment, rankSpecialists } from './subagent-assignment';
 import { createSubagentWorktree } from './subagent-worktree';
 import { checkRunPrerequisites, normalizePrerequisites } from './subagent-dependencies';
 import { normalizeOwnedPaths, findOwnershipConflicts, ownershipPrompt } from './subagent-ownership';
@@ -153,13 +153,14 @@ function resolveAgentToolRuntime(params: {
   const localModel = selectedModel?.provider === 'ollama';
   const ollamaToolMode = ollamaConfig?.toolMode;
   const buildRuntimeToolsEnabled = Boolean(params.buildMode && (!localModel || isOllamaBuiltInMcpMode(ollamaToolMode)));
-  const toolsetIds = resolveRuntimeToolsetIds({
+  const configured = resolveRuntimeToolsetIds({
     agentToolsetIds: agent?.toolsetIds,
     localModel,
     ollamaToolMode,
     ollamaToolsetIds: ollamaConfig?.toolsetIds,
     buildRuntimeToolsEnabled,
   });
+  const toolsetIds = localModel ? filterToolsetIdsForOllamaToolMode(configured, ollamaToolMode) : configured;
   const runtime = resolveToolDiscoveryRuntimeMetadata({
     agentId: params.agentId,
     taskId: params.taskId,
@@ -530,8 +531,11 @@ export async function spawnSubagent(
   let routingReason: string | undefined;
   if (request.assignment) {
     const stopped = !parentTask || ['cancelled', 'failed', 'interrupted'].includes(parentTask.status);
-    const remaining = !stopped && parentTask?.buildMode
-      ? getBuildTokenBudget(parentTask.buildBudgetScopeId || context.parentTaskId).remaining : undefined;
+    const budget = !stopped && parentTask?.buildMode
+      ? getBuildTokenBudget(parentTask.buildBudgetScopeId || context.parentTaskId) : undefined;
+    const remaining = budget?.policy?.mode === 'warn' || budget?.policy?.mode === 'unlimited' ? undefined
+      : budget?.policy?.mode === 'auto' ? Math.max(0, budget.policy.maximum! - budget.used - budget.reserved)
+      : budget?.remaining;
     const direct = directAssignmentReason(request.assignment, request.dependsOnRunIds, remaining, stopped);
     if (direct) {
       if (!stopped && request.assignment.shape === 'simple') {
@@ -548,7 +552,24 @@ export async function spawnSubagent(
       return { ...target, description: child.agent?.description, tools: mergeToolsetIds(child.toolsetIds, inheritedTools) };
     });
     const ranked = rankSpecialists(request.assignment, request.task, candidates, context.parentAgentId);
-    if (!ranked.id) return { status: 'forbidden', error: ranked.reason, availableTargets: resolvedTarget.availableTargets };
+    if (!ranked.id) {
+      const required = request.assignment.requiredToolsets ?? [];
+      const reason = request.targetAgentId
+        ? 'The specified helper lacks required tools: ' + required.join(', ')
+        : ranked.reason;
+      const guidance = 'No helper started. ' + reason + '. Do not repeat this unchanged request. ';
+      if (!queuedRun && !request.targetAgentId && request.isolation !== 'worktree'
+          && !request.dependsOnRunIds?.length && !request.ownedPaths?.length
+          && coversToolsets(inherited.runtime.enabledToolsetIds, required)) {
+        return { status: 'direct', toolsetMismatch: true,
+          routingReason: guidance + 'Complete the work directly using your authorized tools.' };
+      }
+      return {
+        status: 'forbidden', toolsetMismatch: true, availableTargets: resolvedTarget.availableTargets,
+        error: guidance + (request.targetAgentId ? 'If the target is optional, omit targetAgentId for automatic selection. ' : '')
+          + 'Continue other permitted work. Respect isolation and dependencies. Report any remaining blocker.',
+      };
+    }
     routingReason = ranked.reason;
     resolvedTarget = { ...resolvedTarget, targetAgentId: ranked.id };
   }

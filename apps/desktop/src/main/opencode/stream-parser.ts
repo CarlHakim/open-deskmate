@@ -18,6 +18,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function validEnvelope(event: Record<string, unknown>): boolean {
   const part = event.part;
+  if (event.type === 'error' && isRecord(event.error) && isRecord(event.error.response)
+      && typeof event.error.response.body === 'string' && String(event.error.message).startsWith('Build paused before sending')) {
+    try { event.buildNoRequestsDispatched = JSON.parse(event.error.response.body).buildNoRequestsDispatched === true; }
+    catch { /* An unknown provider response cannot prove zero spend. */ }
+  }
+  if (event.type === 'tool_use' && isRecord(part) && typeof part.partID === 'string' && isRecord(part.state)) {
+    part.callID = part.id;
+    part.id = part.partID;
+    if (part.tool === 'shell') part.tool = 'bash';
+    if (isRecord(part.state.input) && part.state.input.path && !part.state.input.filePath) part.state.input.filePath = part.state.input.path;
+    if (isRecord(part.state.metadata) && isRecord(part.state.metadata.metadata)) {
+      part.state.metadata = { ...part.state.metadata, ...part.state.metadata.metadata };
+    }
+  }
   switch (event.type) {
     case 'step_start': return isRecord(part) && typeof part.sessionID === 'string';
     case 'text': return isRecord(part) && typeof part.text === 'string';

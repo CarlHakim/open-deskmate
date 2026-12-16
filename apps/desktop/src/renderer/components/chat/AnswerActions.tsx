@@ -1,3 +1,4 @@
+import { RichContext, useRichPreference, type RichTools } from './rich/context';
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TaskMessage } from '@accomplish/shared';
 import { BookImage, BookmarkPlus, Ellipsis, MessageSquarePlus, Shuffle, ThumbsUp } from 'lucide-react';
@@ -33,10 +34,11 @@ export function makeReusableApproach(answer: string, request: string) {
     `Example answer:\n${clip(answer, 6000)}`].filter(Boolean).join('\n\n');
 }
 
-export function AnswerActionsProvider({ children, taskId, messages, canDraft, incognito = false, mode, onDraft, buildSessionId }: {
+export function AnswerActionsProvider({ children, taskId, messages, canDraft, incognito = false, mode, onDraft, buildSessionId, agentId, tools }: {
   children: ReactNode; taskId: string; messages: TaskMessage[]; canDraft: boolean; incognito?: boolean; mode: 'chat' | 'build'; onDraft: (prompt: string) => void;
-  buildSessionId?: string | null;
+  buildSessionId?: string | null; agentId?: string | null; tools?: RichTools;
 }) {
+  const { display } = useRichPreference(mode, agentId);
   const [scrapbookSeed, setScrapbookSeed] = useState<ScrapbookSeed | null>(null);
   const scrapbookProjectId = useUsageProjectStore(state => mode === 'build' ? state.selectedBuildProjectId : state.selectedChatProjectId);
   const [pending, setPending] = useState<{ title: string; content: string; category: string } | null>(null);
@@ -91,7 +93,11 @@ export function AnswerActionsProvider({ children, taskId, messages, canDraft, in
     } finally { lock.current = false; setSaving(false); }
   };
   return <Context.Provider value={context}>
-    {children}
+    <RichContext.Provider value={{
+      taskId, session: buildSessionId || taskId, mode, display, messages, incognito, ...tools,
+      draft: canDraft ? onDraft : undefined,
+      saveSelection: (id, value) => context.act('scrapbook', id, value),
+    }}>{children}</RichContext.Provider>
     {scrapbookSeed && <ScrapbookSaveDialog seed={scrapbookSeed} projectId={scrapbookProjectId} incognito={incognito}
       onClose={() => setScrapbookSeed(null)} onSaved={() => { setScrapbookSeed(null); setNotice('Saved. Find it in Project Management → Scrapbook.'); }} />}
     {notice && <div role="status" className="pointer-events-none fixed bottom-5 left-1/2 z-[60] max-w-[90vw] -translate-x-1/2 rounded-xl border border-primary/30 bg-popover px-4 py-2 text-xs text-popover-foreground shadow-lg">{notice}</div>}

@@ -17,6 +17,7 @@ import fs from 'fs';
 import os from 'os';
 import { detectTaskNeedsBrowser } from '../services/task-intent';
 import { buildDeliverableRepair, prepareBuildDeliverables, verifyBuildDeliverables } from '../services/build-mode/deliverable-contract';
+import { prepareAnswerVerifier } from '../services/answer-contract';
 import { getBuildReviewRequirement, MissingBuildInputError } from '../services/build-mode/task-scope';
 import { inspectEditBoundary, prepareEditBoundary } from '../services/build-mode/scope-drift';
 import { randomUUID } from 'node:crypto';
@@ -568,6 +569,11 @@ export class TaskManager {
     let adapter = new OpenCodeAdapter(taskId);
     let contract: Awaited<ReturnType<typeof prepareBuildDeliverables>>;
     let repairChecks: TaskResult['buildDeliverableChecks'];
+    const repairAttempts = new Map<string, number>();
+    const schema = runtimeConfig.chatDelivery?.answerSchema ?? runtimeConfig.outputSchema;
+    const answerParts = new Map<string,string>();
+    let answerMessage: string | undefined, overAnswerLimit = false, answerChars = 0;
+    let verifyAnswer: ReturnType<typeof prepareAnswerVerifier> | undefined;
     let ownerReview: (Pick<NonNullable<TaskResult['buildReview']>, 'checkpoint' | 'criterion' | 'scopeChangeFingerprint'>) | undefined;
     let editBoundary: Awaited<ReturnType<typeof prepareEditBoundary>>;
     let terminal = false;
@@ -576,6 +582,18 @@ export class TaskManager {
 
     // Wire up event listeners
     const onMessage = (message: OpenCodeMessage) => {
+      if (verifyAnswer) {
+        if (message.type === 'tool_use' || message.type === 'tool_result' || message.type === 'tool_call'
+            || message.type === 'text' && message.part.messageID !== answerMessage) {
+          answerParts.clear(); answerChars = 0; overAnswerLimit = false;
+        }
+        if (message.type === 'text') {
+          answerMessage = message.part.messageID;
+          answerChars += message.part.text.length - (answerParts.get(message.part.id)?.length ?? 0);
+          if (answerChars > 256 * 1024 || answerParts.size > 256) overAnswerLimit = true;
+          if (!overAnswerLimit) answerParts.set(message.part.id,message.part.text);
+        }
+      }
       callbacks.onMessage(message);
     };
 
@@ -603,15 +621,81 @@ export class TaskManager {
         result = { ...result, status: 'interrupted', error: 'Build awaits your review of the approved acceptance criterion.',
           buildReview: { ...ownerReview, id: randomUUID(), status: 'pending' } };
       }
+      if (result.buildCheckRepair) {
+        result = { ...result };
+        delete result.buildCheckRepair;
+        delete result.buildRepairKey;
+        delete result.buildPendingChecks;
+      }
+      if (repairAttempts.size) {
+        // A no-dispatch receipt from a repair describes only that turn.
+        result = { ...result, buildNoRequestsDispatched: undefined,
+          buildDeliverableChecks: result.buildDeliverableChecks ?? repairChecks };
+      }
       canary?.(result);
       if (config.buildMode && config.privacyMode !== 'incognito') finishRecordedBuild(taskId, result);
-      callbacks.onComplete(repairChecks && !result.buildDeliverableChecks
-        ? { ...result, buildNoRequestsDispatched: undefined, buildDeliverableChecks: repairChecks }
-        : result);
+      callbacks.onComplete(result);
       scheduleCleanup();
     };
 
+    const continueBuildRepair = async (result: TaskResult, prompt: string, progress: string, key: string, allowFreshSession = false) => {
+      const sessionId = result.sessionId || adapter.getSessionId() || undefined;
+      const attempts = repairAttempts.get(key) ?? 0;
+      if (!runtimeConfig.buildMode || managedTask.stopRequested || (!sessionId && !allowFreshSession)
+          || result.recoveryHold || result.buildRecoveryReview?.kind === 'action-effects' || result.buildReview
+          || result.buildMissingInputs?.length || result.buildNoRequestsDispatched) {
+        finish(result);
+        return;
+      }
+      if (attempts >= (result.buildCheckRepair ? 2 : 1)) {
+        finish(result.buildCheckRepair ? { ...result, error: 'Build paused after repeated recovery turns ended with the same unresolved issue. ' + (result.error ?? '') } : result);
+        return;
+      }
+      try {
+        const drift = editBoundary && await inspectEditBoundary(editBoundary);
+        if (this.activeTasks.get(taskId) !== managedTask) return;
+        if (managedTask.stopRequested) { finish({ ...result, status:'interrupted' }); return; }
+        if (drift) {
+          // A final acceptance review could mark this unfinished task complete.
+          // Preserve the failed checks while the owner reviews the changed scope.
+          finish({ ...result, status:'interrupted', error:[result.error, drift.explanation].filter(Boolean).join('\n\n') });
+          return;
+        }
+        cleanup();
+        adapter = new OpenCodeAdapter(taskId);
+        managedTask.adapter = adapter;
+        attachListeners();
+        terminal = false;
+        repairAttempts.set(key, attempts + 1);
+        if (attempts) prompt += result.buildRepairKey === 'missing-final-reply'
+          ? '\nThe last turn also ended without an answer. Summarize the confirmed results and identify any work still outstanding.'
+          : '\nThe previous approach left the same issue unresolved. Use a different source of evidence or a different repair, then verify the result. If progress is impossible, explain the specific blocker and what you verified.';
+        answerParts.clear(); answerMessage = undefined; overAnswerLimit = false; answerChars = 0;
+        callbacks.onProgress({ stage: 'working', message: progress });
+        if (managedTask.stopRequested || this.activeTasks.get(taskId) !== managedTask) {
+          finish({ ...result, status:'interrupted' });
+          return;
+        }
+        await adapter.startTask({ ...runtimeConfig, taskId, sessionId,
+          prompt: sessionId ? prompt : runtimeConfig.prompt + '\n\n' + prompt,
+          attachedFiles: sessionId ? undefined : runtimeConfig.attachedFiles }, true, result.buildPendingChecks);
+      } catch (error) {
+        finish({ ...result, status:'interrupted', error:'Build repair paused. ' + (error instanceof Error ? error.message : String(error)) });
+      }
+    };
+
     const finishVerified = (result: TaskResult) => {
+      if (verifyAnswer && (result.status === 'success' || result.buildDeliverableChecks)) {
+        const mayRepairAnswer = runtimeConfig.buildMode && result.status === 'success';
+        const answerSchemaCheck = verifyAnswer(overAnswerLimit ? '' : [...answerParts.values()].join('\n'));
+        result = { ...result, answerSchemaCheck, ...(!answerSchemaCheck.passed && {status:'interrupted' as const,
+          error:[result.error, 'JSON answer incomplete. ' + answerSchemaCheck.detail].filter(Boolean).join('\n')}) };
+        if (!answerSchemaCheck.passed && mayRepairAnswer) {
+          void continueBuildRepair(result, 'Use the existing results and return the final answer as one JSON document matching the approved schema. '
+            + 'The answer failed validation: ' + answerSchemaCheck.detail, 'Correcting the final Build answer within the remaining task allowance.', 'answer');
+          return;
+        }
+      }
       if (!editBoundary || result.status !== 'success') { finish(result); return; }
       void inspectEditBoundary(editBoundary).then(drift => {
         if (drift) ownerReview = { checkpoint: runtimeConfig.buildBaselineId!, scopeChangeFingerprint: drift.fingerprint,
@@ -622,25 +706,25 @@ export class TaskManager {
     const onComplete = (result: TaskResult) => {
       if (terminal) return;
       terminal = true;
+      if (result.status === 'interrupted' && result.buildCheckRepair) {
+        const missingReply = result.buildRepairKey === 'missing-final-reply';
+        const instruction = missingReply ? 'Follow the original request and its scope. Reuse the completed tool results. '
+          : 'Continue the approved Build task yourself. Use the failed tool result and inspect the affected state. Preserve completed work, choose a different action where needed and verify the requested outcome. ';
+        const progress = missingReply ? 'Continuing from the last tool result to finish the reply.'
+          : 'Continuing the unfinished Build checks within the remaining task allowance.';
+        void continueBuildRepair(result, instruction + (result.error ?? ''), progress, 'check:' + (result.buildRepairKey ?? result.error ?? 'pending'));
+        return;
+      }
       if (!contract || result.status !== 'success') { finishVerified(result); return; }
       const current = contract;
       managedTask.verification = new AbortController();
       void verifyBuildDeliverables(current, result, { signal: managedTask.verification.signal }).then(async verified => {
         if (this.activeTasks.get(taskId) !== managedTask) return;
         if (managedTask.stopRequested) { finish({ ...verified, status: 'interrupted' }); return; }
-        const repair = !repairChecks && buildDeliverableRepair(current, verified);
+        const repair = runtimeConfig.buildMode && buildDeliverableRepair(current, verified);
         if (!repair) { finishVerified(verified); return; }
         repairChecks = verified.buildDeliverableChecks;
-        const sessionId = result.sessionId || adapter.getSessionId() || undefined;
-        cleanup();
-        adapter = new OpenCodeAdapter(taskId);
-        managedTask.adapter = adapter;
-        attachListeners();
-        terminal = false;
-        callbacks.onProgress({ stage: 'working', message: 'Repairing unfinished Build deliverables within the remaining task allowance.' });
-        await adapter.startTask({ ...runtimeConfig, taskId, sessionId,
-          prompt: sessionId ? repair : runtimeConfig.prompt + '\n\n' + repair,
-          attachedFiles: sessionId ? undefined : runtimeConfig.attachedFiles }, true);
+        await continueBuildRepair(verified, repair, 'Repairing unfinished Build deliverables within the remaining task allowance.', 'deliverables', true);
       }).catch(error => finish({ ...result, status: 'interrupted',
         error: 'Could not finish the approved Build deliverables. ' + (error instanceof Error ? error.message : String(error)),
         buildDeliverableChecks: repairChecks }));
@@ -649,7 +733,7 @@ export class TaskManager {
     const onError = (error: Error) => {
       if (terminal) return;
       terminal = true;
-      if (repairChecks) { finish({ status: 'interrupted', sessionId: adapter.getSessionId() || undefined, error: 'Build repair paused. ' + error.message }); return; }
+      if (repairAttempts.size) { finish({ status: 'interrupted', sessionId: adapter.getSessionId() || undefined, error: 'Build repair paused. ' + error.message }); return; }
       delivered = true;
       callbacks.onError(error);
       // Auto-cleanup on error and process queue
@@ -720,20 +804,27 @@ export class TaskManager {
           return;
         }
         ownerReview = getBuildReviewRequirement(runtimeConfig);
+        if (schema) {
+          verifyAnswer = prepareAnswerVerifier(schema);
+          runtimeConfig.prompt += '\n\nReturn the final answer as one JSON document matching this approved schema:\n' + JSON.stringify(schema);
+        }
         if (runtimeConfig.buildMode && runtimeConfig.buildBaselineId) editBoundary = await prepareEditBoundary(runtimeConfig);
-        if (runtimeConfig.buildMode && runtimeConfig.buildDeliverables?.length) {
-          contract = await prepareBuildDeliverables(runtimeConfig);
+        if (runtimeConfig.buildMode && runtimeConfig.buildDeliverables?.length || runtimeConfig.chatDelivery?.files?.length) {
+          contract = await prepareBuildDeliverables({ ...runtimeConfig, taskId });
           if (contract) {
             const conflicts = contract.outputs.filter((rule, i) => rule.operation === 'create'
               ? contract!.before[i] !== null : rule.operation === 'update' && contract!.before[i] === null);
             if (conflicts.length) {
-              const checks = conflicts.map(rule => ({ path: rule.path, passed: false,
-                detail: rule.operation === 'create' ? 'The file already exists. Choose a new name or approve an update.' : 'There is no existing file to update.' }));
+              const checks = conflicts.map(rule => {
+                const detail = rule.operation === 'create' ? 'The file already exists. Choose a new name or approve an update.' : 'There is no existing file to update.';
+                return { path: rule.path, passed: false, detail,
+                  requirements:[{name:'Starting file state',verdict:'failed' as const,detail}] };
+              });
               finish({ status: 'interrupted', buildNoRequestsDispatched: true, buildDeliverableChecks: checks,
-                error: 'Build paused before dispatch. ' + checks.map(check => check.path + ': ' + check.detail).join('\n') });
+                error: contract.mode + ' paused before dispatch. ' + checks.map(check => check.path + ': ' + check.detail).join('\n') });
               return;
             }
-            runtimeConfig.prompt += '\n\nApproved Build deliverables (relative to this project):\n' + JSON.stringify(contract.outputs);
+            runtimeConfig.prompt += '\n\nApproved output files (relative to the selected workspace):\n' + JSON.stringify(contract.outputs);
           }
         }
         if (this.activeTasks.get(taskId) !== managedTask || managedTask.stopRequested) {

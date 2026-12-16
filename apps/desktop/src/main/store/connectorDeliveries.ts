@@ -1,3 +1,4 @@
+import { forgetMessagingReplies } from '../services/messaging-reply-context';
 import Store from 'electron-store';
 import type {
   ConnectorDeliveryAttachmentRecord,
@@ -100,11 +101,29 @@ function readAll(): ConnectorDeliveryRecord[] {
 
 function writeAll(records: ConnectorDeliveryRecord[]): void {
   const sorted = [...records].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  connectorDeliveriesStore.set('deliveries', sorted.slice(0, MAX_DELIVERY_RECORDS));
+  connectorDeliveriesStore.set('deliveries', sorted.slice(0, MAX_DELIVERY_RECORDS).map(record=>({
+    ...record, attachments: record.attachments.map(attachment=>({...attachment, dataUrl:undefined})),
+  })));
 }
 
+// Incognito receipts must be available to the delivery queue without entering the Activity log.
+const pendingAttachments = new Map<string, ConnectorDeliveryAttachmentRecord[]>();
+const privateDeliveries = new Map<string, ConnectorDeliveryRecord>();
+export function forgetPrivateDeliveries(taskId: string) {
+  for (const [id,r] of privateDeliveries) if (r.taskId === taskId) privateDeliveries.delete(id);
+}
 function upsertRecord(record: ConnectorDeliveryRecord): ConnectorDeliveryRecord {
   const normalized = normalizeRecord(record);
+  if (normalized.metadata?.incognito === 'true' || privateDeliveries.has(record.id)) {
+    if(privateDeliveries.size >= 100 && !privateDeliveries.has(record.id)) privateDeliveries.delete(privateDeliveries.keys().next().value!);
+    privateDeliveries.set(record.id,normalized);
+    return normalized;
+  }
+  if (['sent','filtered','silenced','failed'].includes(normalized.status)) pendingAttachments.delete(record.id);
+  else if (normalized.attachments.some(a=>a.dataUrl)) {
+    if(pendingAttachments.size>=32 && !pendingAttachments.has(record.id)) pendingAttachments.delete(pendingAttachments.keys().next().value!);
+    pendingAttachments.set(record.id,normalized.attachments);
+  }
   const records = readAll();
   const index = records.findIndex((entry) => entry.id === normalized.id);
   if (index >= 0) {
@@ -124,7 +143,9 @@ export function listConnectorDeliveries(limit = 100): ConnectorDeliveryRecord[] 
 export function getConnectorDelivery(id: string): ConnectorDeliveryRecord | undefined {
   const normalized = normalizeText(id, 128);
   if (!normalized) return undefined;
-  return readAll().find((record) => record.id === normalized);
+  const record=privateDeliveries.get(normalized) ?? readAll().find((record) => record.id === normalized);
+  const attachments=pendingAttachments.get(normalized);
+  return record && attachments ? {...record,attachments} : record;
 }
 
 export function createConnectorDeliveryRecord(input: {
@@ -163,7 +184,7 @@ export function createConnectorDeliveryRecord(input: {
     targetKind: input.targetKind,
     direction: input.direction ?? 'outbound',
     status: input.status ?? 'pending',
-    textPreview: input.textPreview.slice(0, 240),
+    textPreview: input.internalFiltered || input.silenced ? '' : input.textPreview.slice(0, 240),
     originalLength: Math.max(0, Math.round(input.originalLength)),
     filteredLength: Math.max(0, Math.round(input.filteredLength)),
     chunkCount: input.chunks.length,
@@ -324,5 +345,6 @@ export function summarizeConnectorDeliveryHealth(input: {
 }
 
 export function clearConnectorDeliveries(): void {
+  forgetMessagingReplies();
   connectorDeliveriesStore.set('deliveries', []);
 }

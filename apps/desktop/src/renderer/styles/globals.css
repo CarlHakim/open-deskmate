@@ -43,6 +43,23 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Shared by rich Radix help and plain title hints, including portalled menus. */
+:root .app-tooltip {
+  border: 1px solid hsl(var(--popover-foreground) / 0.18);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: 500 12px/1.5 'DM Sans', sans-serif;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+  max-inline-size: min(20rem, calc(100vw - 24px));
+}
+
+/* Passive help should leave the controls under the tooltip clickable. */
+[data-radix-popper-content-wrapper]:has(> [data-build-tooltip-passive]) {
+  pointer-events: none;
+}
+
 /* Open Deskmate Theme - Based on Logo Colors
    Primary colors from logo:
    - Deep Navy Blue: #1e3a5f (text)
@@ -550,6 +567,66 @@ html[data-experience='calm'] .typing-dots span {
   }
   100% {
     transform: translateX(130%);
+  }
+}
+
+.build-operator-phase {
+  --build-phase-accent: 142 25% 44%;
+  position: relative;
+  overflow: hidden;
+  background-color: hsl(var(--build-phase-accent) / 0.08);
+  border-color: hsl(var(--build-phase-accent) / 0.3);
+}
+
+.dark .build-operator-phase {
+  --build-phase-accent: 142 28% 72%;
+}
+
+.build-operator-phase::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, hsl(var(--build-phase-accent) / 0.22), transparent);
+  animation: agent-tool-sweep 4.5s ease-in-out infinite;
+}
+
+.build-token-allowance[data-allowance-tone='normal'] { --allowance-color: 143 28% 29%; }
+.build-token-allowance[data-allowance-tone='low'] { --allowance-color: 25 61% 32%; }
+.build-token-allowance[data-allowance-tone='critical'] { --allowance-color: 352 40% 40%; }
+.dark .build-token-allowance[data-allowance-tone='normal'] { --allowance-color: 143 28% 75%; }
+.dark .build-token-allowance[data-allowance-tone='low'] { --allowance-color: 27 60% 73%; }
+.dark .build-token-allowance[data-allowance-tone='critical'] { --allowance-color: 352 53% 76%; }
+
+.build-token-allowance[data-allowance-tone] {
+  color: hsl(var(--allowance-color));
+  border-color: hsl(var(--allowance-color) / 0.32);
+  background-color: hsl(var(--allowance-color) / 0.09);
+}
+
+.build-token-allowance[data-allowance-tone]:hover {
+  border-color: hsl(var(--allowance-color) / 0.6);
+  background-color: hsl(var(--allowance-color) / 0.16);
+}
+
+.build-token-allowance[data-allowance-tone='critical'] {
+  animation: build-token-allowance-throb 2.8s ease-in-out infinite;
+}
+
+@keyframes build-token-allowance-throb {
+  0%, 100% { background-color: hsl(var(--allowance-color) / 0.09); }
+  50% { background-color: hsl(var(--allowance-color) / 0.25); }
+}
+
+html[data-experience='calm'] .build-operator-phase::after,
+html[data-experience='calm'] .build-token-allowance[data-allowance-tone='critical'] {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .build-operator-phase::after,
+  .build-token-allowance[data-allowance-tone='critical'] {
+    animation: none;
   }
 }
 

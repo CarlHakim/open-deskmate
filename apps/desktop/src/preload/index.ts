@@ -60,6 +60,7 @@ import type {
   SubagentRunTreeNode,
   GatewayConnectorRuntimeDiscoveryItem,
   GatewayConnectorDiscoverySnapshot,
+  MessagingSchedule,
   GatewayConnectorExtensionConfig,
   GatewayConnectorExtensionConfigInput,
   GatewayConnectorExtensionState,
@@ -184,6 +185,8 @@ const accomplishAPI = {
   // Shell
   openExternal: (url: string): Promise<void> =>
     ipcRenderer.invoke('shell:open-external', url),
+  readAnswerPreview: (payload: { taskId: string; path: string }): Promise<Uint8Array> =>
+    ipcRenderer.invoke('answer:preview-file', payload),
   openPath: (filePath: string): Promise<{ ok: boolean; path: string; error?: string }> =>
     ipcRenderer.invoke('shell:open-path', filePath),
 
@@ -243,6 +246,8 @@ const accomplishAPI = {
     ipcRenderer.invoke('task:cancel', taskId),
   steerBuildTask: (payload: { agentId: string; taskId: string; text: string }): Promise<void> =>
     ipcRenderer.invoke('build-mode:steer', payload),
+  confirmBuildRecovery: (payload: { agentId: string; taskId: string; reviewId: string }): Promise<void> =>
+    ipcRenderer.invoke('build-mode:confirm-recovery', payload),
   interruptTask: (taskId: string): Promise<void> =>
     ipcRenderer.invoke('task:interrupt', taskId),
   getTask: (taskId: string, agentId?: string): Promise<unknown> =>
@@ -300,7 +305,10 @@ const accomplishAPI = {
       buildWorkspaceRelativePath?: string;
       buildBudgetScopeId?: string;
       buildBaselineId?: string;
+      newBuildRequest?: boolean;
       buildDeliverables?: import('@accomplish/shared').TaskConfig['buildDeliverables'];
+      chatDelivery?: import('@accomplish/shared').TaskConfig['chatDelivery'];
+      resumeChatDelivery?: boolean;
     }
   ): Promise<unknown> =>
     ipcRenderer.invoke('session:resume', sessionId, prompt, taskId, attachedFiles, privacyMode, usageProjectId, options),
@@ -553,6 +561,14 @@ const accomplishAPI = {
     ipcRenderer.invoke('telegram:pairing:approve', userId, code),
 
   // Voice wake
+  getVoiceKeywords: (): Promise<string[]> => ipcRenderer.invoke('voicewake:keywords'),
+  startVoiceTest: (words: string[]): Promise<string[]> => ipcRenderer.invoke('voicewake:test-start', words),
+  stopVoiceTest: (): Promise<void> => ipcRenderer.invoke('voicewake:test-stop'),
+  onVoiceTest: (callback: (data: import('@accomplish/shared').VoiceTestEvent) => void) => {
+    const listener = (_: unknown, data: import('@accomplish/shared').VoiceTestEvent) => callback(data);
+    ipcRenderer.on('voicewake:test-event', listener);
+    return () => ipcRenderer.removeListener('voicewake:test-event', listener);
+  },
   getVoiceWakeConfig: (): Promise<unknown> =>
     ipcRenderer.invoke('voicewake:get'),
   setVoiceWakeConfig: (config: unknown): Promise<unknown> =>
@@ -644,6 +660,8 @@ const accomplishAPI = {
     ipcRenderer.invoke('gateway:runs:list', agentId),
   getGatewayRun: (runId: string): Promise<GatewayRunRecord | null> =>
     ipcRenderer.invoke('gateway:runs:get', runId),
+  listMessagingSchedules: (): Promise<MessagingSchedule[]> => ipcRenderer.invoke('messaging:schedules'),
+  cancelMessagingSchedule: (id: string): Promise<boolean> => ipcRenderer.invoke('messaging:cancel', id),
   listGatewayConnectorExtensions: (): Promise<GatewayConnectorExtensionState[]> =>
     ipcRenderer.invoke('gateway-connectors:list'),
   setGatewayConnectorExtensionConfig: (config: GatewayConnectorExtensionConfigInput): Promise<{
@@ -897,7 +915,7 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:history:get', payload),
   getBuildTokenBudget: (scopeId: string): Promise<BuildTokenBudgetStatus> =>
     ipcRenderer.invoke('build-mode:token-budget:get', scopeId),
-  setBuildTokenBudget: (scopeId: string, limit: number): Promise<BuildTokenBudgetStatus> =>
+  setBuildTokenBudget: (scopeId: string, limit: number | import('@accomplish/shared').BuildBudgetPolicy): Promise<BuildTokenBudgetStatus> =>
     ipcRenderer.invoke('build-mode:token-budget:set', scopeId, limit),
   createBuildTaskHistorySession: (payload: BuildTaskSessionCreateInput): Promise<BuildTaskSession> =>
     ipcRenderer.invoke('build-mode:history:create', payload),
@@ -973,6 +991,8 @@ const accomplishAPI = {
     ipcRenderer.invoke('user-skills:assistant:model:get'),
   setUserSkillAssistantModel: (model: { provider: string; model: string; baseUrl?: string } | null): Promise<unknown> =>
     ipcRenderer.invoke('user-skills:assistant:model:set', model),
+  manageSubscription: (id: string, action: 'connect' | 'disconnect' | 'refresh' | 'cancel'): Promise<void> =>
+    ipcRenderer.invoke('model-providers:subscription', id, action),
   listModelProviders: (): Promise<ProviderConfig[]> =>
     ipcRenderer.invoke('model-providers:list'),
   listToolsets: (): Promise<ToolsetListResult> =>
@@ -1139,6 +1159,11 @@ const accomplishAPI = {
     const listener = (_: unknown, request: unknown) => callback(request);
     ipcRenderer.on('permission:request', listener);
     return () => ipcRenderer.removeListener('permission:request', listener);
+  },
+  onAgentQuestionClosed: (callback: (requestId: string) => void) => {
+    const listener = (_event: unknown, requestId: string) => callback(requestId);
+    ipcRenderer.on('agent-question:closed', listener);
+    return () => ipcRenderer.removeListener('agent-question:closed', listener);
   },
   onTaskProgress: (callback: (progress: unknown) => void) => {
     const listener = (_: unknown, progress: unknown) => callback(progress);

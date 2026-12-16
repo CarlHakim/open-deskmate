@@ -1,12 +1,17 @@
 'use client';
 
-import { useState, type SyntheticEvent } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import type { Task, FolderConfig } from '@accomplish/shared';
 import { cn } from '@/lib/utils';
 import {
   Loader2,
-  CheckCircle2,
+  MessageSquare,
+  MessagesSquare,
+  Send,
+  Pin,
+  PinOff,
+  CircleAlert,
   XCircle,
   Clock,
   Square,
@@ -15,7 +20,7 @@ import {
   Trash2,
   FolderInput,
   FolderPlus,
-  Folder,
+  FolderOutput,
   Pencil,
   ExternalLink,
 } from 'lucide-react';
@@ -43,11 +48,85 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import CreateFolderDialog from './CreateFolderDialog';
+import { chatActivityTime } from '@/lib/chat-history';
+import { chatChannelName, useChatSidebar } from './chat-sidebar-context';
 
 interface ConversationListItemProps {
   task: Task;
   draggable?: boolean;
+  pinnedRow?: boolean;
+}
+
+const statusLabels: Record<Task['status'], string> = {
+  pending: 'Pending',
+  queued: 'Queued',
+  running: 'Running',
+  waiting_permission: 'Waiting for your input',
+  completed: 'Completed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+  interrupted: 'Interrupted',
+};
+
+const activityDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+function shortAge(timestamp: number, now: number) {
+  const minutes = Math.floor((now - timestamp) / 60_000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
+  const days = Math.floor(minutes / 1440);
+  if (days < 7) return `${days}d`;
+  if (days < 30) return `${Math.floor(days / 7)}w`;
+  if (days < 365) return `${Math.floor(days / 30)}mo`;
+  return `${Math.floor(days / 365)}y`;
+}
+
+function conversationIcon(status: Task['status'], channel?: string) {
+  switch (status) {
+    case 'running':
+      return <Loader2 className="h-4 w-4 animate-spin-ccw text-primary motion-reduce:animate-none" />;
+    case 'waiting_permission':
+      return <CircleAlert className="h-4 w-4 text-amber-600 dark:text-amber-400" />;
+    case 'failed':
+      return <XCircle className="h-4 w-4 text-destructive" />;
+    case 'cancelled':
+      return <Square className="h-3.5 w-3.5" />;
+    case 'interrupted':
+      return <PauseCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />;
+    case 'pending':
+    case 'queued':
+      return <Clock className="h-4 w-4 text-amber-600 dark:text-amber-400" />;
+    default:
+      if (channel === 'Telegram') return <Send className="h-4 w-4 text-sky-600 dark:text-sky-400" />;
+      if (channel) return <MessagesSquare className="h-4 w-4 text-sky-600 dark:text-sky-400" />;
+      return <MessageSquare className="h-4 w-4" />;
+  }
+}
+
+// Keep the menu in a fixed column so revealing it never truncates the title further.
+export function SidebarRowOptions({ label, detail }: { label: string; detail?: ReactNode }) {
+  return (
+    <div className="absolute right-2.5 top-1/2 flex h-7 -translate-y-1/2 items-center justify-end">
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          className={cn(
+            'peer absolute -right-1 flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-foreground/10 hover:text-foreground',
+            detail != null && 'opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 data-[state=open]:opacity-100'
+          )}
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+      </DropdownMenuTrigger>
+      <span className="pointer-events-none text-xs tabular-nums text-muted-foreground group-hover/row:opacity-0 group-focus-within/row:opacity-0 peer-data-[state=open]:opacity-0">
+        {detail}
+      </span>
+    </div>
+  );
 }
 
 export function getTaskDisplayTitle(task: Task): string {
@@ -63,9 +142,14 @@ export function getTaskHoverTitle(task: Task): string {
   return display;
 }
 
-export default function ConversationListItem({ task, draggable = true }: ConversationListItemProps) {
+function ConversationListItem({ task, draggable = true, pinnedRow = false }: ConversationListItemProps) {
   const navigate = useNavigate();
   const location = useLocation();
+  const { now, pinnedIds, togglePin } = useChatSidebar();
+  const isPinned = pinnedIds.has(task.id);
+  const channel = chatChannelName(task.id);
+  const timestamp = chatActivityTime(task);
+  const hasTime = Number.isFinite(timestamp) && timestamp > 0;
   const isActive = location.pathname === `/execution/${task.id}`;
   const deleteTask = useTaskStore((state) => state.deleteTask);
   const setTaskFolder = useTaskStore((state) => state.setTaskFolder);
@@ -78,10 +162,6 @@ export default function ConversationListItem({ task, draggable = true }: Convers
   const [newName, setNewName] = useState(getTaskDisplayTitle(task));
   const displayTitle = getTaskDisplayTitle(task);
   const hoverTitle = getTaskHoverTitle(task);
-
-  const stopEventPropagation = (event: SyntheticEvent) => {
-    event.stopPropagation();
-  };
 
   // Sort folders by order
   const sortedFolders = [...folders].sort((a, b) => a.order - b.order);
@@ -118,7 +198,7 @@ export default function ConversationListItem({ task, draggable = true }: Convers
     e.dataTransfer.effectAllowed = 'move';
   };
 
-  const handleMoveToFolder = (folderId: string) => {
+  const handleMoveToFolder = (folderId: string | null) => {
     setTaskFolder(task.id, folderId);
   };
 
@@ -154,83 +234,60 @@ export default function ConversationListItem({ task, draggable = true }: Convers
     });
   };
 
-  const getStatusIcon = () => {
-    switch (task.status) {
-      case 'running':
-        return <Loader2 className="h-3 w-3 animate-spin-ccw text-primary shrink-0" />;
-      case 'completed':
-        return <CheckCircle2 className="h-3 w-3 text-green-500 shrink-0" />;
-      case 'failed':
-        return <XCircle className="h-3 w-3 text-red-500 shrink-0" />;
-      case 'cancelled':
-        return <Square className="h-3 w-3 text-zinc-400 shrink-0" />;
-      case 'interrupted':
-        return <PauseCircle className="h-3 w-3 text-amber-500 shrink-0" />;
-      case 'queued':
-        return <Clock className="h-3 w-3 text-amber-500 shrink-0" />;
-      default:
-        return null;
-    }
-  };
-
   return (
     <>
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={handleClick}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            handleClick();
-          }
-        }}
-        draggable={draggable}
-        onDragStart={handleDragStart}
-        title={hoverTitle}
-        className={cn(
-          'task-item w-full text-left px-3 py-2.5 rounded-xl text-sm transition-all duration-200',
-          'text-foreground/80 hover:bg-accent/60 hover:text-foreground',
-          'flex items-center gap-2.5 group relative cursor-pointer',
-          'border border-transparent hover:border-border/50',
-          isActive && 'active bg-accent text-foreground border-primary/20 shadow-soft',
-          draggable && 'cursor-grab active:cursor-grabbing'
-        )}
-      >
-        <div
-          className={cn(
-            'flex items-center justify-center w-6 h-6 rounded-lg',
-            isActive ? 'bg-primary/10' : 'bg-muted/50'
-          )}
-        >
-          {getStatusIcon()}
-        </div>
-        <span className="block truncate flex-1 font-medium">{displayTitle}</span>
-
-        {/* Three-dot dropdown menu */}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild onClick={stopEventPropagation} onKeyDown={stopEventPropagation}>
+      <div className="group/row relative">
+        <Tooltip>
+          <TooltipTrigger asChild>
             <button
               type="button"
+              role="button"
+              aria-current={isActive ? 'page' : undefined}
+              onClick={handleClick}
+              draggable={draggable}
+              onDragStart={handleDragStart}
               className={cn(
-                'opacity-0 group-hover:opacity-100 transition-all duration-200',
-                'p-1.5 rounded-lg hover:bg-accent',
-                'text-muted-foreground hover:text-foreground',
-                'shrink-0'
+                'task-item flex h-[34px] w-full items-center gap-3 rounded-lg pl-2.5 pr-12 text-left text-sm font-medium transition-colors',
+                'text-foreground/90 group-hover/row:bg-accent/70 group-hover/row:text-foreground',
+                isActive && 'active bg-accent text-foreground',
+                draggable && 'cursor-grab active:cursor-grabbing'
               )}
-              aria-label="Task options"
             >
-              <MoreHorizontal className="h-3.5 w-3.5" />
+              <span
+                aria-hidden="true"
+                className={cn('relative flex h-[18px] w-[18px] shrink-0 items-center justify-center', isActive ? 'text-primary' : 'text-muted-foreground')}
+              >
+                {pinnedRow ? <Pin className="h-4 w-4 -rotate-12" /> : conversationIcon(task.status, channel)}
+                {pinnedRow && task.status !== 'completed' && (
+                  <span className="absolute -bottom-1 -right-1 rounded-full bg-card [&>svg]:h-3 [&>svg]:w-3">
+                    {conversationIcon(task.status)}
+                  </span>
+                )}
+              </span>
+              <span className="truncate">{displayTitle}</span>
             </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            className="w-48"
-            onClick={stopEventPropagation}
-            onKeyDown={stopEventPropagation}
-          >
-            {/* Rename option */}
-            <DropdownMenuItem onClick={() => setShowRenameDialog(true)}>
+          </TooltipTrigger>
+          <TooltipContent side="right" className="max-w-[300px] text-xs">
+            <div className="max-h-52 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{hoverTitle}</div>
+            <div className="mt-1 text-muted-foreground">
+              {[channel, statusLabels[task.status], hasTime && activityDate.format(timestamp)].filter(Boolean).join(' · ')}
+            </div>
+          </TooltipContent>
+        </Tooltip>
+        <DropdownMenu>
+          <SidebarRowOptions
+            label="Task options"
+            detail={!pinnedRow && hasTime ? <time dateTime={new Date(timestamp).toISOString()}>{shortAge(timestamp, now)}</time> : null}
+          />
+          <DropdownMenuContent align="end" className="w-48">
+            <DropdownMenuItem onSelect={() => togglePin(task.id)}>
+              {isPinned ? <PinOff className="h-4 w-4 mr-2" /> : <Pin className="h-4 w-4 mr-2" />}
+              {isPinned ? 'Unpin chat' : 'Pin chat'}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => {
+              setNewName(displayTitle);
+              setShowRenameDialog(true);
+            }}>
               <Pencil className="h-4 w-4 mr-2" />
               Rename
             </DropdownMenuItem>
@@ -253,6 +310,12 @@ export default function ConversationListItem({ task, draggable = true }: Convers
                   <FolderPlus className="h-4 w-4 mr-2 text-primary" />
                   <span className="text-primary font-medium">+ New project</span>
                 </DropdownMenuItem>
+                {task.folderId && (
+                  <DropdownMenuItem onSelect={() => handleMoveToFolder(null)}>
+                    <FolderOutput className="h-4 w-4 mr-2" />
+                    Move out of project
+                  </DropdownMenuItem>
+                )}
 
                 {sortedFolders.length > 0 && <DropdownMenuSeparator />}
 
@@ -354,3 +417,6 @@ export default function ConversationListItem({ task, draggable = true }: Convers
     </>
   );
 }
+
+// Streaming into one chat should not render every other conversation and its menus.
+export default memo(ConversationListItem);

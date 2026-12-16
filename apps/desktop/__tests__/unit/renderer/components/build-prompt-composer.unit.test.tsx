@@ -106,3 +106,19 @@ it('shows extra attachments in a removable overflow list', () => {
   expect(props.onRemoveFile).toHaveBeenCalledWith('C:/three.txt');
   expect(props.onRun).not.toHaveBeenCalled();
 });
+
+it('keeps the empty prompt on one line at narrow widths and grows only for drafted text', async () => {
+  render(<BuildPromptComposer {...makeProps()} />);
+  const input = screen.getByRole('textbox', { name: 'Build prompt' });
+  Object.defineProperties(input, {
+    clientWidth: { configurable: true, value: 160 },
+    scrollHeight: { configurable: true, value: 52 },
+  });
+  fireEvent(window, new Event('resize'));
+  await waitFor(() => expect(input.style.height).toBe('32px'));
+  expect(input).toHaveAttribute('placeholder', 'Build or change…');
+  fireEvent.change(input, { target: { value: 'Two\nlines' } });
+  await waitFor(() => expect(input.style.height).toBe('52px'));
+  fireEvent.change(input, { target: { value: '' } });
+  await waitFor(() => expect(input.style.height).toBe('32px'));
+});

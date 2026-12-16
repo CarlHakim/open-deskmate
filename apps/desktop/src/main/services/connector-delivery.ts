@@ -553,7 +553,7 @@ export function createConnectorDelivery(input: {
     status: 'pending',
   }));
   const status = filtered.silenced ? (filtered.internalFiltered ? 'filtered' : 'silenced') : 'pending';
-  const metadata = {
+  const metadata: Record<string,string> = {
     ...(input.metadata ?? {}),
     chunkCount: String(chunks.length),
   };
@@ -566,7 +566,7 @@ export function createConnectorDelivery(input: {
     targetKind: input.targetKind,
     direction: input.direction,
     status,
-    textPreview: filtered.text || normalizeText(input.text),
+    textPreview: filtered.silenced || metadata.incognito === 'true' || metadata.hidePreview === 'true' ? '' : filtered.text,
     originalLength: input.text.length,
     filteredLength: deliveryText.length,
     chunks: recordChunks,
@@ -612,6 +612,7 @@ export function markConnectorDeliverySilenced(
 ): void {
   const record = updateConnectorDeliveryRecord(deliveryId, {
     status: internalFiltered ? 'filtered' : 'silenced',
+    textPreview:'',
     silenced: true,
     internalFiltered,
     filterReason: reason,

@@ -1,4 +1,4 @@
-import { BrowserWindow, nativeImage } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getCanvasHostStatus } from './canvas-host';
@@ -21,7 +21,10 @@ function getWindowBounds(params?: { x?: number; y?: number; width?: number; heig
 
 function createCanvasWindow(): BrowserWindow {
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
-  const iconPath = path.join(process.env.APP_ROOT || path.join(__dirname, '../../..'), 'resources', 'icon.png');
+  const iconName = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const iconPath = app.isPackaged
+    ? path.join(process.resourcesPath, iconName)
+    : path.join(process.env.APP_ROOT || path.join(__dirname, '../../..'), 'resources', iconName);
 
   const window = new BrowserWindow({
     width: 900,

@@ -1,9 +1,9 @@
 import type { TaskConfig } from '@accomplish/shared';
-import { composeAgentSystemPromptAppend, resolveSelectedModelForAgent, type AgentContext } from '../services/agent-context';
+import { composeAgentSystemPromptAppend, resolveSelectedModelForTask, type AgentContext } from '../services/agent-context';
 import { buildMemoryFlushPrompt } from '../services/memory';
 import { preparePayloadForSend } from '../services/context/prepare-payload';
 import { getRuntimeSpeedMode } from '../services/task-intent';
-import { buildOpenCodeSessionResetMessage, guardCorruptSessionRecovery, inspectOpenCodeSessionIntegrity } from '../opencode/session-integrity';
+import { buildOpenCodeSessionResetMessage, guardCorruptSessionRecovery, inspectOpenCodeSessionIntegrity, prepareRunnerSession } from '../opencode/session-integrity';
 import { getMiniMaxHistoricalImageSessionResetReason } from '../services/context/image-history-policy';
 import {
   appendAgenticLoopProtocol,
@@ -15,10 +15,14 @@ import {
 } from './task-execution-preparation';
 
 type ExistingTaskSnapshot = {
+  id?: string;
+  workingDirectory?: string;
+  chatDelivery?: TaskConfig['chatDelivery'];
   result?: import('@accomplish/shared').TaskResult;
   buildMode?: boolean;
   buildBudgetScopeId?: string;
   buildBaselineId?: string;
+  buildRequestId?: string;
   agentId?: string;
   sessionId?: string;
   sessionFilePath?: string;
@@ -40,6 +44,7 @@ export async function prepareResumeTaskExecution(params: {
   hookInputPatch?: Record<string, unknown>;
   existingTask?: ExistingTaskSnapshot;
   allowMemoryFlush?: boolean;
+  gatewayConversation?: boolean;
   hookSystemPromptAppend?: string;
   resume?: {
     workingDirectory?: string;
@@ -51,6 +56,8 @@ export async function prepareResumeTaskExecution(params: {
     buildBudgetScopeId?: string;
     buildBaselineId?: string;
     buildDeliverables?: TaskConfig['buildDeliverables'];
+    chatDelivery?: TaskConfig['chatDelivery'];
+    resumeChatDelivery?: boolean;
     toolsetOverrideIds?: import('@accomplish/shared').ToolsetId[];
     deferredToolDiscoveryOverride?: boolean;
   };
@@ -68,7 +75,7 @@ export async function prepareResumeTaskExecution(params: {
   const patchedResumeConfig = applyTaskHookInputPatch(
     {
       prompt: params.validatedPrompt,
-      workingDirectory: (params.resume?.workingDirectory ?? '').trim() || undefined,
+      workingDirectory: (params.resume?.resumeChatDelivery ? params.existingTask?.workingDirectory : params.resume?.workingDirectory)?.trim() || undefined,
       attachedFiles: Array.isArray(params.resume?.attachedFiles) ? params.resume?.attachedFiles : undefined,
       privacyMode:
         params.resume?.privacyMode === 'normal' || params.resume?.privacyMode === 'incognito'
@@ -79,6 +86,8 @@ export async function prepareResumeTaskExecution(params: {
       buildBudgetScopeId: params.existingTask?.buildBudgetScopeId ?? params.resume?.buildBudgetScopeId,
       buildBaselineId: params.resume?.buildMode ? params.resume.buildBaselineId : (params.resume?.buildBaselineId ?? params.existingTask?.buildBaselineId),
       buildDeliverables: params.resume?.buildDeliverables,
+      chatDelivery: params.resume?.resumeChatDelivery ? params.existingTask?.chatDelivery : params.resume?.chatDelivery,
+      resumeChatDelivery: params.resume?.resumeChatDelivery,
       buildWorkspaceRelativePath: params.resume?.buildWorkspaceRelativePath,
       toolsetOverrideIds: params.resume?.toolsetOverrideIds,
       deferredToolDiscoveryOverride: params.resume?.deferredToolDiscoveryOverride,
@@ -115,6 +124,7 @@ export async function prepareResumeTaskExecution(params: {
     taskId: params.taskId,
     sessionFilePath: params.sessionFilePath,
     privacyMode: effectivePrivacyMode,
+    gatewayConversation: params.gatewayConversation,
     userMessage: params.validatedPrompt,
     baseSystemPromptAppend: baseSystemPromptAppendNoFlush,
     toolsetOverrideIds: patchedResumeConfig.toolsetOverrideIds,
@@ -145,6 +155,7 @@ export async function prepareResumeTaskExecution(params: {
     taskId: params.taskId,
     sessionFilePath: params.sessionFilePath,
     privacyMode: effectivePrivacyMode,
+    gatewayConversation: params.gatewayConversation,
     userMessage: params.effectivePrompt,
     retrievedText,
     baseSystemPromptAppend,
@@ -155,10 +166,11 @@ export async function prepareResumeTaskExecution(params: {
     compactionMode: shouldFlush ? 'unsafeOnly' : 'preemptive',
     buildMode: patchedResumeConfig.buildMode === true,
   });
-  const sessionIntegrity = effectivePrivacyMode === 'incognito' ? { healthy: true, issues: [] } : inspectOpenCodeSessionIntegrity(params.validatedSessionId);
+  const runnerModel = resolveSelectedModelForTask(params.taskId, params.agentContext.agentId);
+  const sessionIntegrity = effectivePrivacyMode === 'incognito' ? { healthy: true, issues: [] } : inspectOpenCodeSessionIntegrity(params.validatedSessionId, runnerModel?.provider, workingDirectory);
   const sessionResetReason = sessionIntegrity.healthy
     ? getMiniMaxHistoricalImageSessionResetReason({
-        selectedModel: resolveSelectedModelForAgent(params.agentContext.agentId),
+        selectedModel: runnerModel,
         prompt: params.effectivePrompt,
         currentAttachedFiles: resumeAttachedFiles,
         sessionId: params.validatedSessionId,
@@ -185,15 +197,16 @@ export async function prepareResumeTaskExecution(params: {
     buildWorkspaceRelativePath: patchedResumeConfig.buildWorkspaceRelativePath,
     buildBudgetScopeId: patchedResumeConfig.buildBudgetScopeId,
     buildBaselineId: patchedResumeConfig.buildBaselineId,
+    buildRequestId: params.existingTask?.buildRequestId,
     buildDeliverables: patchedResumeConfig.buildDeliverables,
+    chatDelivery: patchedResumeConfig.chatDelivery,
+    resumeChatDelivery: patchedResumeConfig.resumeChatDelivery,
     speedMode: getRuntimeSpeedMode(),
   };
 
   if (!sessionIntegrity.healthy) guardCorruptSessionRecovery(validatedConfig, params.validatedSessionId, sessionIntegrity.issues, params.existingTask,
     params.validatedPrompt, !params.options?.internal);
-  if (prepared.shouldResetSession || sessionResetReason) {
-    delete validatedConfig.sessionId;
-  }
+  prepareRunnerSession(validatedConfig, params.existingTask, Boolean(prepared.shouldResetSession || sessionResetReason || sessionIntegrity.replayHistory));
 
   return {
     prepared,

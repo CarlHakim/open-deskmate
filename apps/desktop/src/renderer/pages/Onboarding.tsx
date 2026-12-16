@@ -1,3 +1,4 @@
+import { SubscriptionAccounts } from '@/components/SubscriptionAccounts';
 import { useEffect, useMemo, useState } from 'react';
 import { getAccomplish } from '@/lib/accomplish';
 import { Button } from '@/components/ui/button';
@@ -303,7 +304,7 @@ export default function OnboardingPage({ onComplete }: OnboardingPageProps) {
                 </div>
                 <div className="rounded-xl border border-border/60 bg-muted/30 p-4">
                   <div className="text-sm font-medium text-foreground">Bring your own model</div>
-                  <p className="text-xs text-muted-foreground mt-1">API keys or Ollama.</p>
+                  <p className="text-xs text-muted-foreground mt-1">Subscriptions, API keys or Ollama.</p>
                 </div>
                 <div className="rounded-xl border border-border/60 bg-muted/30 p-4">
                   <div className="text-sm font-medium text-foreground">Automate tasks</div>
@@ -323,7 +324,7 @@ export default function OnboardingPage({ onComplete }: OnboardingPageProps) {
                 </div>
                 <div>
                   <h2 className="text-2xl font-semibold text-foreground">Connect a model</h2>
-                  <p className="text-sm text-muted-foreground">Choose cloud API keys or local Ollama.</p>
+                  <p className="text-sm text-muted-foreground">Choose a subscription, API key or local Ollama.</p>
                 </div>
               </div>
 
@@ -333,7 +334,7 @@ export default function OnboardingPage({ onComplete }: OnboardingPageProps) {
                   size="sm"
                   onClick={() => setActiveTab('cloud')}
                 >
-                  Cloud API
+                  Cloud
                 </Button>
                 <Button
                   variant={activeTab === 'local' ? 'default' : 'outline'}
@@ -346,6 +347,7 @@ export default function OnboardingPage({ onComplete }: OnboardingPageProps) {
 
               {activeTab === 'cloud' ? (
                 <div className="space-y-4">
+                  <SubscriptionAccounts providers={providerCatalog} onChange={providers => setProviderCatalog(providers)} />
                   {cloudProviders.length === 0 ? (
                     <p className="text-sm text-muted-foreground">
                       No cloud providers configured yet. Add one in Settings.
@@ -572,8 +574,8 @@ export default function OnboardingPage({ onComplete }: OnboardingPageProps) {
   };
 
   return (
-    <div className="h-screen w-full flex items-center justify-center bg-background p-10">
-      <div className="w-full max-w-4xl space-y-6">
+    <div className="h-screen overflow-y-auto w-full flex items-start justify-center bg-background p-10">
+      <div className="my-auto w-full max-w-4xl space-y-6">
         <div className="flex items-center justify-between">
           <div>
             <h1 className="text-3xl font-semibold text-foreground">Getting started</h1>

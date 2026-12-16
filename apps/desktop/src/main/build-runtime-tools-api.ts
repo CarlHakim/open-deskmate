@@ -8,7 +8,7 @@
 
 import http from 'http';
 import { resolveToolScope } from './runtime/task-tool-scope';
-import type { BuildQualityCheckKind, BuildUiInteractionAction } from '@accomplish/shared';
+import type { BuildQualityCheckKind } from '@accomplish/shared';
 import {
   captureBuildPreviewFullPageFromTool,
   captureBuildPreviewScreenshotFromTool,
@@ -30,11 +30,6 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(JSON.stringify(payload));
 }
 
-function normalizeText(value: unknown, maxLength: number): string {
-  if (typeof value !== 'string') return '';
-  return value.trim().slice(0, maxLength);
-}
-
 function normalizeToolName(pathname: string | undefined): string | null {
   const prefix = '/build-runtime/';
   if (!pathname?.startsWith(prefix)) return null;
@@ -46,70 +41,6 @@ function normalizeCheckKinds(value: unknown): BuildQualityCheckKind[] | undefine
   const allowed = new Set<BuildQualityCheckKind>(['typecheck', 'lint', 'test', 'build', 'runtime-health', 'preview']);
   const kinds = value.filter((item): item is BuildQualityCheckKind => allowed.has(item as BuildQualityCheckKind));
   return kinds.length > 0 ? Array.from(new Set(kinds)) : undefined;
-}
-
-function normalizeActions(value: unknown): BuildUiInteractionAction[] {
-  if (!Array.isArray(value)) return [];
-  const actions: BuildUiInteractionAction[] = [];
-  for (const item of value.slice(0, 20)) {
-    if (!item || typeof item !== 'object') continue;
-    const source = item as Record<string, unknown>;
-    const type = normalizeText(source.type, 32).toLowerCase();
-    const nth = typeof source.nth === 'number' && Number.isFinite(source.nth)
-      ? Math.max(0, Math.min(50, Math.floor(source.nth)))
-      : undefined;
-    if (type === 'click') {
-      actions.push({
-        type,
-        selector: normalizeText(source.selector, 500) || undefined,
-        text: normalizeText(source.text, 300) || undefined,
-        label: normalizeText(source.label, 300) || undefined,
-        role: normalizeText(source.role, 80) || undefined,
-        exact: source.exact === true ? true : source.exact === false ? false : undefined,
-        nth,
-      });
-      continue;
-    }
-    if (type === 'type') {
-      actions.push({
-        type,
-        selector: normalizeText(source.selector, 500) || undefined,
-        text: normalizeText(source.text, 300) || undefined,
-        label: normalizeText(source.label, 300) || undefined,
-        role: normalizeText(source.role, 80) || undefined,
-        exact: source.exact === true ? true : source.exact === false ? false : undefined,
-        nth,
-        value: normalizeText(source.value, 2000),
-      });
-      continue;
-    }
-    if (type === 'press_key') {
-      const key = normalizeText(source.key, 80);
-      if (!key) continue;
-      const allowedModifiers = new Set(['Control', 'Ctrl', 'Meta', 'Command', 'Cmd', 'Shift', 'Alt']);
-      const modifiers = Array.isArray(source.modifiers)
-        ? source.modifiers
-            .filter((modifier): modifier is NonNullable<Extract<BuildUiInteractionAction, { type: 'press_key' }>['modifiers']>[number] => (
-              typeof modifier === 'string' && allowedModifiers.has(modifier)
-            ))
-            .slice(0, 4)
-        : undefined;
-      actions.push({ type, key, modifiers });
-      continue;
-    }
-    if (type === 'expect_text') {
-      const text = normalizeText(source.text, 500);
-      if (text) actions.push({ type, text });
-      continue;
-    }
-    if (type === 'wait') {
-      const ms = typeof source.ms === 'number' && Number.isFinite(source.ms)
-        ? Math.max(50, Math.min(5000, Math.floor(source.ms)))
-        : undefined;
-      actions.push({ type, ms });
-    }
-  }
-  return actions;
 }
 
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -198,7 +129,7 @@ export function startBuildRuntimeToolsApiServer(): http.Server {
           sendJson(res, 200, await getBuildPageSnapshotFromTool(agentId, workspaceRelativePath));
           return;
         case 'run_ui_interaction_test':
-          sendJson(res, 200, await runBuildUiInteractionTestFromTool(agentId, workspaceRelativePath, normalizeActions(data.actions)));
+          sendJson(res, 200, await runBuildUiInteractionTestFromTool(agentId, workspaceRelativePath, data.actions));
           return;
         case 'run_quality_checks':
           sendJson(res, 200, await runBuildQualityChecksFromTool(agentId, workspaceRelativePath, normalizeCheckKinds(data.kinds), data.detailed === true));

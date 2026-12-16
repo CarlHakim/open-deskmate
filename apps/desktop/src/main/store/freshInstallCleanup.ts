@@ -154,7 +154,7 @@ async function clearPreviousInstallData(): Promise<void> {
 
   // Also delete any other config files that might exist
   const userDataPath = app.getPath('userData');
-  const filesToRemove = ['config.json', '.install-marker.json'];
+  const filesToRemove = ['config.json', '.install-marker.json', 'messaging-reply-context.json'];
 
   for (const file of filesToRemove) {
     const filePath = path.join(userDataPath, file);

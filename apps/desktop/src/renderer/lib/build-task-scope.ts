@@ -14,27 +14,59 @@ export function isWorkspaceOutput(path: string): boolean {
     && value.split('/').every(part => Boolean(part.trim()) && part !== '.' && part !== '..');
 }
 
+/** Only explicit, quoted requirements for one named file can become automatic checks. */
+function addNamedContentRules(file: BuildDeliverable, tail: string) {
+  const clause = tail.split(/[;\n]|[.!?]\s+(?=[A-Z])|\b(?:not|without|excluding|except|never)\b|\b(?:and|then)\s+(?:write|create|generate|save|update|edit|verify)\b/,1)[0].slice(0,2048);
+  const title = /^\s*[,]?\s*(?:(?:with (?:the |a )?title|titled)\s+)"([^"\r\n]{1,256})"/i.exec(clause);
+  if (title) file.documentTitle = title[1];
+  const sections = /(?:^\s*,?\s*|,\s*(?:and\s+)?|\b(?:and|with)\s+)(?:the\s+)?sections?\s+("[^"\n]{1,256}"(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)"[^"\n]{1,256}")*)/i.exec(clause);
+  if (sections) file.sections = [...new Set([...sections[1].matchAll(/"([^"]+)"/g)].map(match => match[1]))].slice(0,32);
+  const required = /^\s*,?\s*(?:containing|including)\s+(?:the (?:exact )?text\s+)?"([^"\r\n]{1,512})"/i.exec(clause);
+  if (required) file.contains = required[1];
+  const fact = /(?:^\s*,?\s*(?:with\s+)?|,\s*(?:and\s+)?|\band\s+)(?:the\s+)?fact\s+"([^":\r\n]{1,128})"\s+(?:from\s+([\w./-]+\.json)#(\/[\w~/-]+)|(?:equal to|set to|of)\s+"([^"\r\n]{1,512})")/i.exec(clause);
+  if (fact && (!fact[2] || (isWorkspaceOutput(fact[2]) && fact[2] !== file.path && !/~(?![01])/.test(fact[3])))) {
+    file.facts = [{label:fact[1], ...(fact[2] ? {source:{path:fact[2],pointer:fact[3]}} : {expected:fact[4]})}];
+  }
+}
+
 export function inferBuildDeliverables(prompt: string): BuildDeliverable[] {
   const files = new Map<string, BuildDeliverable>();
-  const verbs = /(?:^|[.!?;\n]\s*|\b(?:then|and)\s+)\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?(create|generate|write a new|update|edit|modify|verify|validate|check)\s+(?:(?:the|a|an|these|following|two|both|new)\s+)*(?:(?:output\s+)?files?\s*(?::\s*|(?:named|called)\s+)?)?/gi;
+  const verbs = /(?:^|[.!?;\n]\s*|\b(?:then|and)\s+)\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?(create|generate|write|save|export|produce|update|edit|modify|verify|validate|check)\s+(?:(?:the|a|an|these|following|two|both|one|new)\s+)*(?:(?:output\s+)?files?\s*(?::\s*|(?:named|called)\s+)?)?/gi;
   // Only accept filenames immediately following a request verb or a list separator.
   // A file mentioned as input ("using data.json") must not become a required output.
   const fileToken = /^(?:["'\x60]([^"'\x60\r\n]+)["'\x60]|([a-z0-9_@.-]+(?:[\\\/][a-z0-9_@.-]+)*))(?=$|[\s,;.?!])/i;
   for (const match of prompt.matchAll(verbs)) {
     const verb = match[1].toLowerCase();
-    const operation = ['create', 'generate', 'write a new'].includes(verb) ? 'create'
+    const operation = ['create', 'generate', 'write', 'save', 'export', 'produce'].includes(verb) ? 'create'
       : ['update', 'edit', 'modify'].includes(verb) ? 'update' : 'verify';
     let tail = prompt.slice(match.index! + match[0].length);
+    // Restrict destination phrases to the object of this imperative. A following
+    // “using/from <file>” phrase describes an input, even if it is the only filename.
+    const destination = /^(?:(?!(?:using|from|based|about|that|which|and|then|in|as|at|to|into|named|called)\b)[\w-]+[ \t]+){0,12}(?:as|at|to|into|in|named|called)[ \t]+(?:(?:the |a )?(?:file|path)[ \t]+)?/i.exec(tail);
+    if (destination) tail = tail.slice(destination[0].length);
     for (let count = 0; count < 32; count += 1) {
       const token = fileToken.exec(tail);
       if (!token) break;
-      const path = (token[1] || token[2]).replace(/\.$/, '').replace(/\\/g, '/');
+      let path = (token[1] || token[2]).replace(/\.$/, '').replace(/\\/g, '/');
       if (!isWorkspaceOutput(path) || !/(?:\.[a-z][a-z0-9]{0,12}|(?:^|\/)(?:README|LICENSE|Makefile|Dockerfile|Procfile))$/i.test(path)) break;
+      tail = tail.slice(token[0].length);
+      if (!path.includes('/')) {
+        const directory = /^\s+(?:in|under|inside)\s+(?:the\s+)?(?:folder\s+|directory\s+)(?:"([^"\r\n]+)"|([\w./-]+))/i.exec(tail)
+          ?? /^\s+(?:in|under|inside)\s+(?:the\s+)?(?:"([^"\r\n]+)"|([\w./-]+))\s+(?:folder|directory)\b/i.exec(tail);
+        if (directory) {
+          const parent = (directory[1] ?? directory[2]).replace(/\/+$/,'');
+          if (!isWorkspaceOutput(parent)) break;
+          path = parent + '/' + path;
+          tail = tail.slice(directory[0].length);
+        }
+      }
       const format = /\.json$/i.test(path) ? 'json' : /\.csv$/i.test(path) ? 'csv' : undefined;
       if (!files.has(path) || files.get(path)?.operation === 'verify') {
-        files.set(path, { path, operation, ...(format ? { format } : {}) });
+        const unique = operation === 'create' && /\b(?:exactly one|one|single)\b/i.test(match[0] + (destination?.[0] ?? ''));
+        const file: BuildDeliverable = { path, operation, ...(unique && {unique:true}), ...(format ? { format } : {}) };
+        if (!count) addNamedContentRules(file, tail);
+        files.set(path, file);
       }
-      tail = tail.slice(token[0].length);
       const separator = /^\s*(?:,\s*(?:and\s+)?|and\s+)/i.exec(tail);
       if (!separator) break;
       tail = tail.slice(separator[0].length);
@@ -50,6 +82,8 @@ export function needsBuildScopeReview(prompt: string): boolean {
   if (/\b(?:without (?:making|applying) (?:any )?changes|do not (?:modify|edit|change)|dont (?:modify|edit|change)|(?:suggestions?|recommendations?) only)\b/.test(words)) return false;
   if (/^(?:what|how|why|which|list|suggest|recommend|describe|explain|tell me|review|scan|assess|audit)\b/.test(words)
       && !/\b(?:and|then)\s+(?:make|do|apply|implement|fix|improve|optimi[sz]e)\b/.test(words)) return false;
+  if (/^(?:(?:can|could|would) you )?(?:please )?(?:write|save|export|create|generate|produce)\b.*\b(?:file|report|spreadsheet|workbook|artifact|document)\b.*\b(?:at|to|under|as|into|named|called)\b/.test(words)
+      && !inferBuildDeliverables(prompt).length) return true;
   return /\b(?:make|do|apply|implement|find)\s+(?:(?:the|some|any|a few|several|general|useful|necessary|recommended|possible|needed|further|performance|ui|ux)\s+)*improvements?\b/.test(words)
     || /\b(?:improve|polish|optimi[sz]e|enhance|clean up|refactor|moderni[sz]e)\s+(?:(?:the|this|my|our|entire|whole|current|existing)\s+)*(?:application|app|project|repo(?:sitory)?|codebase|workspace|website|site|it|things)\b(?:[.!?]|$|\s+(?:overall|generally|as you see fit|wherever|where possible|in general)\b)/.test(words)
     || /\b(?:make|leave)\s+(?:(?:the|this|my|our)\s+)?(?:app(?:lication)?|project|codebase|website|site|it|things|this|everything)\s+(?:better|faster|more reliable|more usable)\b/.test(words)
@@ -98,10 +132,10 @@ export function namedBuildInputs(prompt: string): string[] {
 }
 
 export async function resolveBuildInputs(options: {
-  prompt: string; workspaceAttachments: string[]; hasAttachments: boolean; approved?: string[]; confirmed?: string[];
+  prompt: string; workspaceAttachments: string[]; hasAttachments: boolean; approved?: string[]; confirmed?: string[]; factSources?: string[];
 }, unavailable: (paths: string[]) => Promise<string[]>) {
   const parsed = parseBuildInputs(options.prompt);
-  const sources = [...new Set(options.confirmed ?? [...(options.approved ?? parsed.paths), ...options.workspaceAttachments])];
+  const sources = [...new Set([...(options.confirmed ?? [...(options.approved ?? parsed.paths), ...options.workspaceAttachments]), ...(options.factSources ?? [])])];
   let issue = '';
   if (sources.length > 20 || sources.some(file => !isWorkspaceOutput(file))) {
     issue = 'Choose up to 20 exact paths inside the selected Build workspace.';

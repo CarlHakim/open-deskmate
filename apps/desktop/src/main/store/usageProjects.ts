@@ -866,6 +866,22 @@ export function createUsageProjectKanbanColumn(input: UsageProjectKanbanColumnIn
   return column;
 }
 
+function deletionDestination(columns: UsageProjectKanbanColumn[], target: UsageProjectKanbanColumn) {
+  const others = columns.filter(column => column.usageProjectId === target.usageProjectId && column.id !== target.id);
+  return others.find(column => !column.archivedState && !column.doneState) ?? others.find(column => !column.archivedState) ?? others[0];
+}
+
+export function columnEvidenceItems(columnId: string, deleting: boolean): UsageProjectWorkItem[] {
+  const columns = getKanbanColumnList();
+  const current = columns.find(c => c.id === columnId);
+  if (!current) return [];
+  if (deleting) {
+    const fallback = deletionDestination(columns, current);
+    if (!fallback?.doneState) return [];
+  } else if (current.doneState) return [];
+  return getWorkItemList().filter(item => item.statusId === columnId);
+}
+
 export function updateUsageProjectKanbanColumn(columnId: string, update: UsageProjectKanbanColumnUpdate): UsageProjectKanbanColumn {
   const id = normalizeText(columnId);
   const columns = getKanbanColumnList();
@@ -899,10 +915,8 @@ export function deleteUsageProjectKanbanColumn(columnId: string): { ok: true } {
   const columns = getKanbanColumnList();
   const target = columns.find((column) => column.id === id);
   if (!target) return { ok: true };
-  const projectColumns = columns.filter((column) => column.usageProjectId === target.usageProjectId && column.id !== id);
-  if (projectColumns.length === 0) throw new Error('Cannot delete the last Kanban column.');
-  const fallback = projectColumns.find(column => !column.archivedState && !column.doneState)
-    ?? projectColumns.find(column => !column.archivedState) ?? projectColumns[0];
+  const fallback = deletionDestination(columns, target);
+  if (!fallback) throw new Error('Cannot delete the last Kanban column.');
   const items = getWorkItemList();
   const movedItems = items.map(item => {
     if (item.statusId !== id) return item;
@@ -914,6 +928,8 @@ export function deleteUsageProjectKanbanColumn(columnId: string): { ok: true } {
   setKanbanColumns(columns.filter((column) => column.id !== id));
   return { ok: true };
 }
+
+export function findUsageProjectWorkItem(id: string) { return getWorkItemList().find(item => item.id === id); }
 
 export function listUsageProjectWorkItems(projectId: string, opts: { includeArchived?: boolean } = {}): UsageProjectWorkItem[] {
   const project = getUsageProject(projectId);

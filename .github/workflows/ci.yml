@@ -68,7 +68,7 @@ jobs:
 
   integration-tests:
     name: Integration Tests
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     env:
       SKIP_ELECTRON_REBUILD: '1'
       SKIP_SKILLS_INSTALL: '1'
@@ -91,6 +91,7 @@ jobs:
 
       - name: Install MCP servers used by integration tests
         run: |
+          npm ci --prefix apps/desktop/skills/ask-user-question --omit=dev
           npm ci --prefix apps/desktop/skills/memory-tools --omit=dev
           npm ci --prefix apps/desktop/skills/tool-discovery --omit=dev
           npm ci --prefix apps/desktop/skills/build-runtime-tools --omit=dev

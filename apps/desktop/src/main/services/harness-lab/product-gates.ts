@@ -1,3 +1,4 @@
+import { runNativeTaskGate } from './native-task-gates';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -10,11 +11,12 @@ import { workspaceBundleDigest, type WorkspaceHarnessBundle } from './workspace-
 import { inspectInstalledTools } from './tool-preflight';
 
 /** Offline product checks use the shipped implementations and fresh synthetic data. */
-export async function runHarnessProductGates(bundle: WorkspaceHarnessBundle) {
+export async function runHarnessProductGates(bundle: WorkspaceHarnessBundle, signal?: AbortSignal) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'opendeskmate-product-gates-')));
   const id = 'lab-' + randomUUID();
   const results: Array<{ name: string; passed: boolean; detail: string }> = [];
   async function check(name: string, operation: () => boolean | Promise<boolean | string>) {
+    signal?.throwIfAborted();
     try {
       const outcome = await operation();
       const passed = Boolean(outcome);
@@ -69,6 +71,9 @@ export async function runHarnessProductGates(bundle: WorkspaceHarnessBundle) {
       await fs.writeFile(path.join(root, 'result.json'), JSON.stringify({ status: 'passed' }));
       return (await verifyBuildDeliverables(contract, turn)).status === 'success';
     });
+    await check('Windows Build task, tool output and dispatch limit', () => runNativeTaskGate(root, true, bundle, signal));
+    await check('Windows Chat task with regular conversation settings', () => runNativeTaskGate(root, false, bundle, signal));
+    signal?.throwIfAborted();
     return results;
   } finally {
     forgetPrivateSession(id);

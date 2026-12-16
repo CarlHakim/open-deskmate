@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { GATEWAY_CONNECTOR_EXTENSION_BINDING_PREFIX } from '@accomplish/shared';
 import { getDefaultAgentId, listAgents, normalizeAgentIdForStore } from '../store/agents';
 import { listGatewayBindings, type GatewayPeerKind } from '../store/gatewayBindings';
 
@@ -22,6 +24,11 @@ export interface ResolveGatewayRouteInput {
   guildId?: string | null;
   teamId?: string | null;
   agentIdOverride?: string | null;
+  /** Fallback chosen in the connector settings, after matching specific routing rules. */
+  connectorAgentId?: string;
+  connectorInstanceId?: string;
+  credentialScope?: string;
+  threadId?: string;
   dmScope?: 'main' | 'per-peer' | 'per-channel-peer';
 }
 
@@ -76,6 +83,10 @@ export function buildGatewayMainSessionKey(agentId: string): string {
 export function buildGatewaySessionKey(params: {
   agentId: string;
   channel: string;
+  accountId?: string;
+  connectorInstanceId?: string;
+  credentialScope?: string;
+  threadId?: string;
   peer?: GatewayRoutePeer | null;
   dmScope?: 'main' | 'per-peer' | 'per-channel-peer';
 }): string {
@@ -87,6 +98,23 @@ export function buildGatewaySessionKey(params: {
     return buildGatewayMainSessionKey(normalizedAgent);
   }
 
+  // Legacy session keys are case-folded by the store. Hash exact opaque provider IDs
+  // together, including the instance, to avoid collisions and delimiter ambiguity.
+  if (params.connectorInstanceId) {
+    const key = createHash('sha256')
+      .update(
+        JSON.stringify([
+          params.connectorInstanceId,
+          params.accountId,
+          peer.kind,
+          peer.id,
+          params.threadId || '',
+          ...(params.credentialScope ? [params.credentialScope] : []),
+        ]),
+      )
+      .digest('hex');
+    return 'agent:' + normalizedAgent + ':' + normalizedChannel + ':' + peer.kind + ':' + key;
+  }
   const peerKind = peer.kind;
   const peerId = normalizeText(peer.id).toLowerCase() || 'unknown';
   if (peerKind === 'dm') {
@@ -112,38 +140,12 @@ export function resolveAgentIdFromSessionKey(sessionKey: string | undefined | nu
 export function resolveGatewayRoute(input: ResolveGatewayRouteInput): ResolvedGatewayRoute {
   const channel = normalizeGatewayChannel(input.channel);
   const accountId = normalizeGatewayAccountId(input.accountId);
-  const peer = input.peer
-    ? { kind: input.peer.kind, id: normalizeText(input.peer.id) }
-    : null;
+  const peer = input.peer ? { kind: input.peer.kind, id: normalizeText(input.peer.id) } : null;
   const guildId = normalizeText(input.guildId);
   const teamId = normalizeText(input.teamId);
   const dmScope = input.dmScope ?? 'per-peer';
 
   const explicitAgentId = normalizeText(input.agentIdOverride);
-  if (explicitAgentId) {
-    const agentId = pickExistingAgentId(explicitAgentId);
-    const sessionKey = buildGatewaySessionKey({
-      agentId,
-      channel,
-      peer,
-      dmScope,
-    });
-    return {
-      agentId,
-      channel,
-      accountId,
-      sessionKey,
-      mainSessionKey: buildGatewayMainSessionKey(agentId),
-      matchedBy: 'explicit',
-    };
-  }
-
-  const bindings = listGatewayBindings().filter((binding) => {
-    const bindingChannel = normalizeGatewayChannel(binding.match?.channel);
-    if (bindingChannel !== channel) return false;
-    return matchAccount(binding.match?.accountId, accountId);
-  });
-
   const choose = (agentId: string, matchedBy: GatewayRouteMatchKind): ResolvedGatewayRoute => {
     const resolvedAgentId = pickExistingAgentId(agentId);
     return {
@@ -153,6 +155,10 @@ export function resolveGatewayRoute(input: ResolveGatewayRouteInput): ResolvedGa
       sessionKey: buildGatewaySessionKey({
         agentId: resolvedAgentId,
         channel,
+        accountId,
+        connectorInstanceId: input.connectorInstanceId,
+        credentialScope: input.credentialScope,
+        threadId: input.threadId,
         peer,
         dmScope,
       }),
@@ -161,39 +167,37 @@ export function resolveGatewayRoute(input: ResolveGatewayRouteInput): ResolvedGa
     };
   };
 
-  if (peer) {
-    const peerMatch = bindings.find((binding) => {
-      const matchedPeer = binding.match?.peer;
-      if (!matchedPeer) return false;
-      return matchedPeer.kind === peer.kind && normalizeText(matchedPeer.id) === peer.id;
-    });
-    if (peerMatch) return choose(peerMatch.agentId, 'binding.peer');
-  }
+  if (explicitAgentId) return choose(explicitAgentId, 'explicit');
 
-  if (guildId) {
-    const guildMatch = bindings.find((binding) => normalizeText(binding.match?.guildId) === guildId);
-    if (guildMatch) return choose(guildMatch.agentId, 'binding.guild');
-  }
+  // A connector's automatically maintained ext:* binding is a fallback for
+  // generic gateway callers. Native ingestion already has the instance config.
+  const bindings = listGatewayBindings()
+    .filter((binding) => {
+      const match = binding.match;
+      if (
+        input.connectorInstanceId &&
+        binding.id.startsWith(GATEWAY_CONNECTOR_EXTENSION_BINDING_PREFIX + ':')
+      )
+        return false;
+      return (
+        normalizeGatewayChannel(match.channel) === channel &&
+        matchAccount(match.accountId, accountId) &&
+        (!match.peer || (match.peer.kind === peer?.kind && normalizeText(match.peer.id) === peer.id)) &&
+        (!match.guildId || normalizeText(match.guildId) === guildId) &&
+        (!match.teamId || normalizeText(match.teamId) === teamId)
+      );
+    })
+    .sort((a, b) => Number(a.match.accountId === '*') - Number(b.match.accountId === '*'));
 
-  if (teamId) {
-    const teamMatch = bindings.find((binding) => normalizeText(binding.match?.teamId) === teamId);
-    if (teamMatch) return choose(teamMatch.agentId, 'binding.team');
-  }
-
-  const accountMatch = bindings.find((binding) => {
-    const accountMatchValue = normalizeText(binding.match?.accountId);
-    return accountMatchValue !== '*' && !binding.match?.peer && !binding.match?.guildId && !binding.match?.teamId;
-  });
-  if (accountMatch) return choose(accountMatch.agentId, 'binding.account');
-
-  const channelMatch = bindings.find((binding) => {
-    return normalizeText(binding.match?.accountId) === '*' &&
-      !binding.match?.peer &&
-      !binding.match?.guildId &&
-      !binding.match?.teamId;
-  });
-  if (channelMatch) return choose(channelMatch.agentId, 'binding.channel');
-
+  const peerRule = bindings.find((b) => b.match.peer);
+  if (peerRule) return choose(peerRule.agentId, 'binding.peer');
+  const guildRule = bindings.find((b) => b.match.guildId);
+  if (guildRule) return choose(guildRule.agentId, 'binding.guild');
+  const teamRule = bindings.find((b) => b.match.teamId);
+  if (teamRule) return choose(teamRule.agentId, 'binding.team');
+  const accountRule = bindings.find((b) => b.match.accountId !== '*');
+  if (accountRule) return choose(accountRule.agentId, 'binding.account');
+  if (input.connectorAgentId) return choose(input.connectorAgentId, 'explicit');
+  if (bindings.length) return choose(bindings[0].agentId, 'binding.channel');
   return choose(getDefaultAgentId(), 'default');
 }
-

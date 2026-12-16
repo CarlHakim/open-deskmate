@@ -10,6 +10,7 @@ it.each(['standard', 'examples'] as const)('calls shipped MCP tools with the %s 
   try {
     const report = await inspectToolExposure(mode);
     console.info('Installed runtime-log MCP exposure', mode, JSON.stringify(report.exposures));
+    expect(report.connectorsPassed).toBe(true);
     expect(report.staticPassed).toBeGreaterThan(0);
     expect(report.exposures).toMatchObject([
       { mode: 'full', firstChoice: true, invocationPassed: true, restarts: 0 },

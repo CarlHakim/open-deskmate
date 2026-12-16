@@ -67,6 +67,18 @@ it('keeps compact activity details off the transcript until opened', () => {
   expect(openMessage).toHaveBeenCalledWith(tool.id);
 });
 
+it('sweeps the compact Build phase while working and ready, and keeps attention states still', () => {
+  const view = render(<TaskJourney taskId="compact-phase" compact status="running" messages={[user, tool]}
+    liveActivity={{ label: 'Checking work', details: null }} />);
+  expect(screen.getByRole('button', { name: 'Task activity, Checking work' })).toHaveClass('build-operator-phase');
+  view.rerender(<TaskJourney taskId="compact-phase" compact status="completed" messages={[user, answer]} />);
+  expect(screen.getByRole('button', { name: 'Task activity, Ready' })).toHaveClass('build-operator-phase');
+  view.rerender(<TaskJourney taskId="compact-phase" compact status="waiting_permission" messages={[user, tool]} />);
+  expect(screen.getByRole('button', { name: 'Task activity, Waiting for permission' })).not.toHaveClass('build-operator-phase');
+  view.rerender(<TaskJourney taskId="chat" status="running" messages={[user, tool]} />);
+  expect(view.container.querySelector('.build-operator-phase')).toBeNull();
+});
+
 it('celebrates a live success once, without replaying when history is reopened', () => {
   vi.useFakeTimers();
   const view = render(<><TaskJourney taskId="live" status="running" messages={[user]} /><AnswerHighlight messageId="answer">Result</AnswerHighlight></>);

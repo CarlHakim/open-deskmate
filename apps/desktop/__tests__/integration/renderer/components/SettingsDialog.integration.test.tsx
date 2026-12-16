@@ -57,6 +57,7 @@ const mockAccomplish = createMockAccomplish({
   removeApiKey: mockRemoveApiKey,
   validateApiKeyForProvider: mockValidateApiKeyForProvider,
   listModelProviders: mockListModelProviders,
+  setAgentSpeedMode: vi.fn().mockResolvedValue(undefined),
   listCustomModelProviders: mockListCustomModelProviders,
   upsertCustomModelProvider: mockUpsertCustomModelProvider,
   deleteCustomModelProvider: mockDeleteCustomModelProvider,
@@ -133,6 +134,297 @@ describe('SettingsDialog Integration', () => {
     mockListCustomModelProviders.mockResolvedValue([]);
     mockUpsertCustomModelProvider.mockImplementation(async (provider: ProviderConfig) => provider);
     mockDeleteCustomModelProvider.mockResolvedValue({ ok: true });
+  });
+
+  describe('API usage estimate', () => {
+    const savePricing = vi.fn(async settings => settings);
+    const saveBudget = vi.fn(async settings => settings);
+    const getSummary = vi.fn();
+    const suggestion = { provider: 'openai', model: 'gpt-test:fast', inputHitCostPer1m: 0.1, inputMissCostPer1m: 1, outputCostPer1m: 3 };
+    const fetchPricing = vi.fn(async () => ({ providers: [suggestion] }));
+    const limits = [
+      { id: 'm', period: 'month', agentId: 'main', amount: 50, enabled: true, mode: 'warn' },
+      { id: 'b', period: 'month', agentId: 'builder', amount: 25, enabled: true, mode: 'warn' },
+      { id: 'd', period: 'day', agentId: null, amount: 100, enabled: true, mode: 'warn' },
+    ];
+    beforeEach(() => {
+      getSummary.mockResolvedValue({ cost: 18.4, currency: 'USD', unpricedProviders: [] });
+      Object.assign(mockAccomplish, {
+        listAgents: vi.fn(async () => ({ agents: [{id: 'main', name: 'Main'}, {id:'builder',name:'Builder'}], activeAgentId: 'main' })),
+        getUsagePricing: vi.fn(async () => ({currency: 'USD', updatedAt: '2026-01-01', providers: [
+          {provider:'openai',inputCostPer1m:2, inputHitCostPer1m:0,outputCostPer1m:4,effectiveFrom:'2025-01-01'},
+        ]})),
+        getUsageSummary: getSummary,
+        getUsageBudgets: vi.fn(async () => ({ limits })),
+        getUsageBudgetStatus: vi.fn(async () => []),
+        listUsageModelsUsed: vi.fn(async () => ({openai:['gpt-test:fast']})),
+        autoFillUsagePricingWithAI: fetchPricing, setUsagePricing: savePricing, setUsageBudgets: saveBudget,
+      });
+    });
+    function openUsage() {
+      render(<SettingsDialog {...defaultProps} initialSectionQuery="API usage estimate" />);
+    }
+    it('keeps unsaved limits separate and saves only the chosen agent', async () => {
+      openUsage();
+      expect(await screen.findByRole('progressbar', {name:'Monthly budget used'})).toHaveAttribute('aria-valuenow','37');
+      const amount = screen.getByLabelText('Monthly limit');
+      fireEvent.change(amount,{target:{value:'70'}});
+      const agent = screen.getByLabelText('Budget agent');
+      fireEvent.change(agent,{target:{value:'builder'}});
+      expect(amount).toHaveValue(25);
+      fireEvent.change(amount,{target:{value:'30'}});
+      fireEvent.change(screen.getByLabelText('At limit'), {target:{value:'block'}});
+      fireEvent.click(screen.getByText('Save budget'));
+      await waitFor(() => expect(saveBudget).toHaveBeenCalledWith(expect.objectContaining({
+        limits: [limits[0],limits[2],expect.objectContaining({id:'b',agentId:'builder',amount:30,mode:'block'})],
+      })));
+      await waitFor(() => expect(agent).toBeEnabled());
+      fireEvent.change(agent,{target:{value:'main'}});
+      expect(amount).toHaveValue(70);
+    });
+    it('retains historic rates when editing a new price period and handles unknown costs', async () => {
+      getSummary.mockResolvedValue({ cost:null, unpricedProviders:['minimax'] });
+      openUsage();
+      expect(await screen.findByText('No estimate')).toBeInTheDocument();
+      expect(screen.getByText(/Partial estimate/)).toBeInTheDocument();
+      expect(screen.getByLabelText('OpenAI Uncached input')).toHaveValue(2);
+      fireEvent.blur(screen.getByLabelText('OpenAI Effective from'), {target:{value:'2026-01-01'}});
+      fireEvent.change(screen.getByLabelText('OpenAI Cached input'),{target:{value:'0.25'}});
+      fireEvent.click(screen.getByText('Save pricing'));
+      await waitFor(() => expect(savePricing).toHaveBeenCalledWith(expect.objectContaining({ providers:[
+        expect.objectContaining({effectiveFrom:'2025-01-01',inputHitCostPer1m:0}),
+        expect.objectContaining({effectiveFrom:'2026-01-01',inputHitCostPer1m:0.25,inputMissCostPer1m:2}),
+      ]})));
+    });
+    it('reviews AI rates before applying them and requires a separate save', async () => {
+      openUsage();
+      fireEvent.click(await screen.findByText('Auto-fill with AI'));
+      fireEvent.click(await screen.findByText('Fetch pricing'));
+      const apply = await screen.findByText('Apply suggestions');
+      expect(fetchPricing).toHaveBeenCalledWith(expect.objectContaining({targets:expect.arrayContaining([{provider:'openai',model:'gpt-test:fast'}])}));
+      expect(screen.getByLabelText('OpenAI gpt-test:fast Output')).toHaveValue(null);
+      fireEvent.click(apply);
+      expect(screen.getByLabelText('OpenAI gpt-test:fast Output')).toHaveValue(3);
+      expect(savePricing).not.toHaveBeenCalled();
+    });
+  });
+
+  it('opens App Connector Extensions from settings and loads only the selected account for editing', async () => {
+    const listAppConnectorExtensions = vi.fn(async () => [
+      {
+        definition: { id: 'github', name: 'GitHub', authMethod: 'pat', docsUrl: 'https://example.test' },
+        config: { id: 'github', instanceId: 'default', enabled: true, autoBindTools: true },
+        runtimeKey: 'github',
+        secretSet: true,
+        actions: [{ action: 'create_issue', risk: 'write', description: 'Create a repository issue' }],
+      },
+    ]);
+    Object.assign(mockAccomplish, {
+      listAppConnectorExtensions,
+      listAppConnectorRuntimeStatuses: vi.fn(async () => [
+        { runtimeKey: 'github', connectorId: 'github', configured: true, running: true, health: 'verified' },
+      ]),
+      getAutomationInfo: vi.fn(async () => ({})),
+    });
+    render(<SettingsDialog {...defaultProps} initialSectionQuery="App Connector Extensions" />);
+    expect(await screen.findByText('Personal access token')).toBeInTheDocument();
+    expect(screen.getAllByText('Verified').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: /Actions \(1\)/ }));
+    expect(screen.getByText('Create a repository issue')).toBeInTheDocument();
+    expect(listAppConnectorExtensions).toHaveBeenCalledTimes(1);
+  });
+
+  describe('permission policy', () => {
+    const save = vi.fn(async settings => settings);
+    const clear = vi.fn();
+    const audit = Array.from({ length: 13 }, (_, index) => ({
+      id: String(index), origin: 'task-runtime', requestType: 'tool', toolName: 'example_' + index,
+      createdAt: '2026-01-02T00:00:00Z',
+      decision: { action: index === 12 ? 'deny' : 'allow', source: 'policy', reason: 'rule' },
+    }));
+    beforeEach(() => {
+      Object.assign(mockAccomplish, {
+        getPermissionPolicySettings: async () => ({
+          file: { allowWorkspaceWritesWithoutPrompt: true, allowTaskScopedAllowAll: false, defaultDecision: 'prompt' },
+          runtime: { defaultToolDecision: 'prompt', defaultQuestionDecision: 'deny', blockedToolNames: ['bash'] },
+          audit: { maxEntries: 200 },
+        }),
+        getPermissionPolicyAudit: async () => ({ entries: audit }),
+        setPermissionPolicySettings: save,
+        clearPermissionPolicyAudit: clear,
+        getOpenCodePermissionPreview: async () => ({ targetAgentName: 'Atlas', targetAgentId: 'atlas', effectiveRuleSources: [] }),
+      });
+      render(<SettingsDialog {...defaultProps} initialSectionQuery="Permission Policy" />);
+    });
+
+    it('saves across tabs, resolves rule conflicts and reverts to the new saved policy', async () => {
+      const tabs = within(await screen.findByRole('group', { name: 'Permission policy sections' }));
+      const tools = within(screen.getByRole('group', { name: 'Tool calls' }));
+      await waitFor(() => expect(tools.getByText('Deny')).toBeEnabled());
+      fireEvent.click(tools.getByText('Deny'));
+      fireEvent.click(screen.getByRole('switch', { name: 'Allow workspace edits' }));
+      fireEvent.click(tabs.getByText('Tool rules'));
+      fireEvent.change(screen.getByLabelText('Allowed tool names'), { target: { value: 'bash, custom_tool' } });
+      fireEvent.click(screen.getByText('Keep deny'));
+      fireEvent.click(tabs.getByText('Agent preview'));
+      expect(screen.getByText(/This preview uses the saved policy/)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
+      await screen.findByText('Permission policy saved.');
+      expect(save).toHaveBeenCalledWith({
+        file: { allowWorkspaceWritesWithoutPrompt: false, allowTaskScopedAllowAll: false, defaultDecision: 'prompt' },
+        runtime: { defaultToolDecision: 'deny', defaultQuestionDecision: 'deny', allowedToolNames: ['custom_tool'], blockedToolNames: ['bash'] },
+        audit: { maxEntries: 200 },
+      });
+      fireEvent.click(tabs.getByText('Defaults'));
+      fireEvent.click(tools.getByText('Allow'));
+      fireEvent.click(screen.getByText('Revert changes'));
+      expect(tools.getByText('Deny')).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('shows older entries, filters and clears the decision log', async () => {
+      const tabs = within(await screen.findByRole('group', { name: 'Permission policy sections' }));
+      fireEvent.click(tabs.getByText('Decision log'));
+      fireEvent.click(await screen.findByText(/Show more decisions/));
+      expect(screen.getByText(/tool: example_12/)).toBeVisible();
+      fireEvent.change(screen.getByLabelText('Filter by decision'), { target: { value: 'deny' } });
+      expect(screen.queryByText(/tool: example_0/)).toBeNull();
+      fireEvent.click(screen.getByText('Clear audit'));
+      await screen.findByText('No decisions recorded in this session yet.');
+      expect(clear).toHaveBeenCalledOnce();
+      expect(save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('messaging connectors', () => {
+    const save = vi.fn().mockResolvedValue({ bindingId: 'test' });
+    const testRuntime = vi.fn().mockResolvedValue({ ok: true, detail: 'Ready' });
+    const saveSecret = vi.fn().mockResolvedValue({ secretSet: true });
+    beforeEach(() => {
+      Object.assign(mockAccomplish, {
+        listGatewayConnectorExtensions: async () => ['Office', 'Personal', 'Signal'].map((name, i) => ({
+          definition: { id: i === 2 ? 'signal' : 'slack', name: i === 2 ? 'Signal' : 'Slack' },
+          runtimeKey: i === 2 ? 'signal' : 'slack::' + name,
+          config: { instanceId: i === 2 ? 'default' : name, name, enabled: i < 2, accountId: i < 2 ? name : '' },
+          secretSet: false,
+        })),
+        listGatewayConnectorRuntimeStatuses: async () => [
+          { connectorId: 'slack', instanceId: 'Office', configured: true, running: true },
+          { connectorId: 'slack', instanceId: 'Personal', configured: true, running: false, lastError: 'Token expired' },
+        ],
+        listGatewayConnectorDiscovery: async () => [],
+        testGatewayConnectorRuntime: testRuntime,
+        setGatewayConnectorExtensionConfig: save,
+        setGatewayConnectorExtensionSecret: saveSecret,
+        listGatewayBindings: async () => [],
+      });
+      render(<SettingsDialog {...defaultProps} initialSectionQuery="Messaging Connector Extensions" />);
+    });
+
+    it('filters by instance health and isolates account and credential fields', async () => {
+      const list = within(await screen.findByLabelText('Messaging connectors'));
+      const secret = () => screen.getByPlaceholderText('Connector token / shared secret');
+      fireEvent.change(secret(), { target: { value: 'draft' } });
+      fireEvent.blur(secret());
+      fireEvent.change(list.getByLabelText('Filter connectors'), { target: { value: 'Needs attention' } });
+      expect(list.queryByText('Office')).toBeNull();
+      fireEvent.click(list.getByText('Personal'));
+      expect(secret()).toHaveValue('');
+      expect(screen.getByRole('textbox', { name: 'Account scope' })).toHaveValue('Personal');
+      fireEvent.change(secret(), { target: { value: 'personal-secret' } });
+      fireEvent.click(screen.getByText('Save secret'));
+      await waitFor(() => expect(saveSecret).toHaveBeenCalledWith('slack', 'personal-secret', 'Personal'));
+      fireEvent.click(list.getByText('View all connectors'));
+      fireEvent.change(list.getByLabelText('Search connectors'), { target: { value: 'signal' } });
+      expect(list.getByRole('button', { name: /Signal.*Bridge/ })).toBeInTheDocument();
+      expect(list.queryByText('Personal')).toBeNull();
+    });
+
+    it('preserves edits through tests and tabs, cancels and saves to the correct instance', async () => {
+      const scope = await screen.findByRole('textbox', { name: 'Account scope' });
+      const tabs = within(screen.getByRole('group', { name: 'Connector settings' }));
+      fireEvent.change(scope, { target: { value: 'new-scope' } });
+      fireEvent.click(tabs.getByText('Access'));
+      fireEvent.click(screen.getByText('Test'));
+      await screen.findByText('Slack runtime test passed.');
+      expect(testRuntime).toHaveBeenCalledWith('slack', 'Office');
+      fireEvent.click(tabs.getByText('Activity'));
+      expect(screen.getByText(/Test result: Ready/)).toBeVisible();
+      fireEvent.click(tabs.getByText('Setup'));
+      expect(scope).toHaveValue('new-scope');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(scope).toHaveValue('Office');
+      fireEvent.change(scope, { target: { value: 'saved' } });
+      fireEvent.click(tabs.getByText('Advanced'));
+      fireEvent.click(screen.getByText('Save changes'));
+      await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+        id: 'slack', instanceId: 'Office', accountId: 'saved',
+      })));
+    });
+  });
+
+  describe('agent workspace', () => {
+    const agents = [
+      { id: 'main', name: 'Peter Mini', roleName: 'Developer' },
+      { id: 'atlas', name: 'Atlas', roleName: 'Researcher', workspaceRoot: 'C:\\research', systemPromptAppend: 'Find sources' },
+    ];
+    const upsertAgent = vi.fn().mockResolvedValue(agents[1]);
+    const setActiveAgent = vi.fn();
+    const setAgentAlwaysOn = vi.fn();
+    beforeEach(() => {
+      Object.assign(mockAccomplish, {
+        listAgents: vi.fn().mockResolvedValue({ agents, activeAgentId: 'main', defaultAgentId: 'main' }),
+        upsertAgent, setActiveAgent, setAgentAlwaysOn,
+      });
+      render(<SettingsDialog {...defaultProps} initialSectionQuery="Agents" />);
+    });
+
+    it('browses profiles without activating them and retains draft fields across tabs', async () => {
+      const search = await screen.findByPlaceholderText('Search agents');
+      await screen.findByText('Researcher');
+      fireEvent.change(search, { target: { value: 'research' } });
+      fireEvent.click(screen.getByText('Researcher'));
+      expect(screen.getByText('Find sources')).toBeInTheDocument();
+      expect(setActiveAgent).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('Edit agent'));
+      fireEvent.change(screen.getByDisplayValue('Find sources'), { target: { value: 'Cite sources' } });
+      for (const tab of ['Tools & access', 'Learning', 'Appearance', 'Automation', 'Overview']) {
+        fireEvent.click(within(screen.getByRole('group', { name: 'Agent settings' })).getByText(tab));
+        if (tab === 'Tools & access') fireEvent.click(screen.getByText('Coding'));
+      }
+      expect(screen.getByDisplayValue('Cite sources')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Save agent'));
+      await waitFor(() => expect(upsertAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'atlas', systemPromptAppend: 'Cite sources', toolsetIds: ['desktop_full', 'custom', 'coding'] }),
+      ));
+    });
+
+    it('targets quick actions at the inspected agent and guards the default profile', async () => {
+      await screen.findByText('Researcher');
+      fireEvent.keyDown(screen.getByLabelText('More agent actions'), { key: 'Enter' });
+      expect(await screen.findByRole('menuitem', { name: 'Delete' })).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+      fireEvent.click(screen.getByText('Researcher'));
+      fireEvent.click(screen.getByRole('switch', { name: 'Always-on' }));
+      await waitFor(() => expect(setAgentAlwaysOn).toHaveBeenCalledWith('atlas', true));
+      expect(setActiveAgent).not.toHaveBeenCalled();
+    });
+
+    it('opens the builder with the selected profile and keeps the full editor available', async () => {
+      fireEvent.click(await screen.findByText('Researcher'));
+      fireEvent.click(screen.getByText('Clone selected agent'));
+      expect(screen.getByDisplayValue('Atlas copy')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Back to agents'));
+      fireEvent.click(screen.getByText('Resume builder'));
+      expect(screen.getByDisplayValue('Atlas copy')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Back to agents'));
+      fireEvent.click(screen.getByText('New agent'));
+      expect(screen.queryByDisplayValue('Atlas copy')).toBeNull();
+      fireEvent.click(screen.getByText('Full editor'));
+      expect(screen.getByText('Create a new agent')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Cancel'));
+      expect(screen.getByText('Edit agent')).toBeInTheDocument();
+    });
   });
 
   describe('dialog rendering', () => {
@@ -213,7 +505,7 @@ describe('SettingsDialog Integration', () => {
 
       // Assert
       await waitFor(() => {
-        expect(screen.getByText('Bring Your Own Model/API Key')).toBeInTheDocument();
+        expect(screen.getByText('Provider connections')).toBeInTheDocument();
       });
     });
 
@@ -233,6 +525,7 @@ describe('SettingsDialog Integration', () => {
     it('should render API key input field', async () => {
       // Arrange & Act
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Assert
       await waitFor(() => {
@@ -245,12 +538,27 @@ describe('SettingsDialog Integration', () => {
     it('should render Save API Key button', async () => {
       // Arrange & Act
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Assert
       await waitFor(() => {
         expect(screen.getByRole('button', { name: /save api key/i })).toBeInTheDocument();
       });
     });
+  });
+
+  it('switches speed and keeps unsaved keys out of other provider forms', async () => {
+    renderSettings(<SettingsDialog {...defaultProps} />);
+    const speed = await screen.findByRole('group', { name: 'Speed mode' });
+    fireEvent.click(within(speed).getByRole('button', { name: /deep/i }));
+    await waitFor(() => expect(mockAccomplish.setAgentSpeedMode).toHaveBeenCalledWith('deep'));
+    expect(screen.queryByTestId('settings-api-key-input')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Anthropic' }));
+    fireEvent.change(screen.getByTestId('settings-api-key-input'), { target: { value: 'sk-ant-draft' } });
+    fireEvent.blur(screen.getByTestId('settings-api-key-input'));
+    fireEvent.click(screen.getByRole('button', { name: 'Google AI' }));
+    expect(screen.getByTestId('settings-api-key-input')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Anthropic' })).toHaveAttribute('aria-expanded', 'false');
   });
 
   describe('provider selection', () => {
@@ -290,10 +598,10 @@ describe('SettingsDialog Integration', () => {
       // Arrange
       renderSettings(<SettingsDialog {...defaultProps} />);
 
-      // Assert - Anthropic is selected by default and should have highlight class
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
       await waitFor(() => {
         const anthropicButton = screen.getByRole('button', { name: 'Anthropic', exact: true }).closest('button');
-        expect(anthropicButton?.className).toContain('border-primary');
+        expect(anthropicButton).toHaveAttribute('aria-expanded', 'true');
       });
     });
   });
@@ -302,6 +610,7 @@ describe('SettingsDialog Integration', () => {
     it('should show error when saving empty API key', async () => {
       // Arrange
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Act
       await waitFor(() => {
@@ -318,6 +627,7 @@ describe('SettingsDialog Integration', () => {
     it('should show error when API key format is invalid', async () => {
       // Arrange
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Act
       await waitFor(() => {
@@ -337,6 +647,7 @@ describe('SettingsDialog Integration', () => {
       mockValidateApiKeyForProvider.mockResolvedValue({ valid: true });
       mockAddApiKey.mockResolvedValue({ id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' });
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Act
       await waitFor(() => {
@@ -356,6 +667,7 @@ describe('SettingsDialog Integration', () => {
       // Arrange
       mockValidateApiKeyForProvider.mockResolvedValue({ valid: false, error: 'Invalid API key' });
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Act
       await waitFor(() => {
@@ -375,6 +687,7 @@ describe('SettingsDialog Integration', () => {
       mockValidateApiKeyForProvider.mockResolvedValue({ valid: true });
       mockAddApiKey.mockResolvedValue({ id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' });
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Act
       await waitFor(() => {
@@ -395,6 +708,7 @@ describe('SettingsDialog Integration', () => {
       mockValidateApiKeyForProvider.mockResolvedValue({ valid: true });
       mockAddApiKey.mockResolvedValue({ id: 'key-1', provider: 'anthropic', keyPrefix: 'sk-ant-...' });
       renderSettings(<SettingsDialog {...defaultProps} onApiKeySaved={onApiKeySaved} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Act
       await waitFor(() => {
@@ -415,6 +729,7 @@ describe('SettingsDialog Integration', () => {
         () => new Promise((resolve) => setTimeout(() => resolve({ valid: true }), 100))
       );
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Act
       await waitFor(() => {
@@ -437,11 +752,16 @@ describe('SettingsDialog Integration', () => {
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Assert
       await waitFor(() => {
         expect(screen.getByText('Saved Keys')).toBeInTheDocument();
         expect(screen.getByText('sk-ant-abc...')).toBeInTheDocument();
+        expect(screen.getByText('2 connected')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'OpenAI' }));
+      await waitFor(() => {
         expect(screen.getByText('sk-xyz...')).toBeInTheDocument();
       });
     });
@@ -453,6 +773,7 @@ describe('SettingsDialog Integration', () => {
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Assert
       await waitFor(() => {
@@ -467,6 +788,7 @@ describe('SettingsDialog Integration', () => {
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Act - Click delete button to show confirmation
       await waitFor(() => {
@@ -493,6 +815,7 @@ describe('SettingsDialog Integration', () => {
       ];
       mockGetApiKeys.mockResolvedValue(savedKeys);
       renderSettings(<SettingsDialog {...defaultProps} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Anthropic' }));
 
       // Act - Click delete button to show confirmation
       await waitFor(() => {
@@ -530,6 +853,7 @@ describe('SettingsDialog Integration', () => {
 
   describe('custom provider management', () => {
     const getCustomProvidersSection = async (): Promise<HTMLElement> => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Add provider' }));
       const heading = await screen.findByRole('heading', { name: 'Custom providers' });
       const section = heading.closest('div')?.parentElement;
       expect(section).not.toBeNull();
@@ -541,7 +865,7 @@ describe('SettingsDialog Integration', () => {
       renderSettings(<SettingsDialog {...defaultProps} />);
 
       // Assert
-      expect(await screen.findByRole('heading', { name: 'Custom providers' })).toBeInTheDocument();
+      expect(await getCustomProvidersSection()).toBeInTheDocument();
     });
 
     it('should not show model validation warning when models field is empty', async () => {
@@ -577,7 +901,7 @@ describe('SettingsDialog Integration', () => {
           },
         }
       );
-      fireEvent.click(sectionScope.getByRole('button', { name: 'Add provider' }));
+      fireEvent.click(sectionScope.getByRole('button', { name: 'Save provider' }));
 
       // Assert
       await waitFor(() => {
@@ -628,7 +952,7 @@ describe('SettingsDialog Integration', () => {
           target: { value: 'chat-model|Chat Model|abc|4096|true' },
         }
       );
-      fireEvent.click(sectionScope.getByRole('button', { name: 'Add provider' }));
+      fireEvent.click(sectionScope.getByRole('button', { name: 'Save provider' }));
 
       // Assert
       await waitFor(() => {

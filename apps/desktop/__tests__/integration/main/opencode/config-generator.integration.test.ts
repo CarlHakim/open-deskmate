@@ -120,6 +120,44 @@ describe('OpenCode Config Generator Integration', () => {
   });
 
   describe('generateOpenCodeConfig()', () => {
+    it.runIf(process.platform === 'win32')('routes packaged tools to compiled servers and only loads Ollama when selected', async () => {
+      mockApp.isPackaged = true;
+      const original = process.resourcesPath;
+      const resources = path.join(tempAppDir, 'resources');
+      const node = path.join(resources, 'nodejs', process.arch, 'node.exe');
+      fs.mkdirSync(path.dirname(node), { recursive: true });
+      fs.writeFileSync(node, '');
+      process.resourcesPath = resources;
+      try {
+        const { setTaskModelOverride, clearTaskModelOverride } = await import('@main/store/taskModelOverrides');
+        const { generateOpenCodeConfig } = await import('@main/opencode/config-generator');
+        const taskId = 'packaged-test';
+        setTaskModelOverride(taskId, { provider: 'chatgpt-plan', model: 'chatgpt-plan/gpt-5.4' });
+        const file = await generateOpenCodeConfig({ taskId, buildMode: true, bindTaskTools: true, allowUserQuestions: true });
+        const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+        expect(config.disabled_providers).toContain('ollama');
+        for (const name of ['node-tools', 'file-permission', 'memory-tools', 'canvas', 'build-runtime-tools', 'ask-user-question']) {
+          expect(config.mcp[name].command).toEqual([
+            name === 'memory-tools' ? node : process.execPath, path.join(resources, 'skills', name, 'server.mjs'),
+          ]);
+        }
+        setTaskModelOverride(taskId, { provider: 'ollama', model: 'ollama/test' });
+        const local = JSON.parse(fs.readFileSync(await generateOpenCodeConfig({ taskId }), 'utf8'));
+        expect(local.disabled_providers).toBeUndefined();
+        clearTaskModelOverride(taskId);
+      } finally { process.resourcesPath = original; }
+    });
+
+    it.each([false, true])('offers the authenticated question tool to interactive desktop tasks (Build=%s)', async buildMode => {
+      const { generateOpenCodeConfig } = await import('@main/opencode/config-generator');
+      const configured = await generateOpenCodeConfig({ taskId: 'interactive', bindTaskTools: true, allowUserQuestions: true, buildMode });
+      const config = JSON.parse(fs.readFileSync(configured, 'utf8'));
+      expect(config.mcp['ask-user-question'].environment.OPENDESKMATE_TOOL_SCOPE).toBe('{env:OPENDESKMATE_TOOL_SCOPE}');
+      expect(Object.values(config.agent)[0]).toMatchObject({ prompt: expect.stringContaining('ask-user-question_ask') });
+      const background = await generateOpenCodeConfig({ taskId: 'background', bindTaskTools: true, buildMode });
+      expect(JSON.parse(fs.readFileSync(background, 'utf8')).mcp['ask-user-question']).toBeUndefined();
+    });
+
     it('should create config directory if it does not exist', async () => {
       // Arrange - config dir does not exist initially
 
@@ -241,11 +279,30 @@ describe('OpenCode Config Generator Integration', () => {
       expect(prompt).not.toContain('<skill name="dev-browser">');
       expect(prompt.trimEnd().endsWith('Current workspace instructions')).toBe(true);
       expect(config.tool_output.max_bytes).toBe(8192);
-      expect(fs.readFileSync(new URL(config.plugin[0]), 'utf8')).toContain('session.status');
+      const guard = new URL(config.plugin[0] + '/index.ts');
+      expect(guard.pathname.endsWith('/odm-build-v2/index.ts')).toBe(true);
+      // These run under the bundled CLI; its relative imports resolve from the generated config directory.
+      for (const name of ['tool-outcome.ts', 'edit-boundary.ts', 'request-guards.ts', 'build-action-recovery.ts', 'build-repeat-guard.ts', 'approved-source-files.ts', 'evidence-placement.ts', 'build-budget-transport.ts']) {
+        expect(fs.readFileSync(new URL(name, guard), 'utf8')).toBe(fs.readFileSync(new URL('../../../../src/main/opencode/' + name, import.meta.url), 'utf8'));
+      }
       const regular = JSON.parse(fs.readFileSync(chat, 'utf8'));
       expect(regular.tool_output).toBeUndefined();
-      expect(regular.plugin.some((file: string) => file.endsWith('/build-budget-transport.ts'))).toBe(false);
-      expect(config.plugin.some((file: string) => file.endsWith('/build-budget-transport.ts'))).toBe(true);
+      expect(regular.plugin.some((file: string) => file.endsWith('/odm-build-v2'))).toBe(false);
+      expect(config.plugin.some((file: string) => file.endsWith('/odm-build-v2'))).toBe(true);
+    });
+
+    it('binds messaging to a task without exposing other node tools in a messaging-only session', async () => {
+      const { generateOpenCodeConfig } = await import('@main/opencode/config-generator');
+      const file = await generateOpenCodeConfig({
+        bindTaskTools: true, deferredToolDiscoveryOverride: true, taskId: 'test-messaging',
+        toolsetOverrideIds: ['messaging_safe'],
+      });
+      const { mcp } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      expect(mcp['node-tools'].environment).toMatchObject({
+        OPENDESKMATE_MESSAGING_ONLY: '1', OPENDESKMATE_TOOL_SCOPE: '{env:OPENDESKMATE_TOOL_SCOPE}',
+      });
+      expect(mcp['memory-tools']).toBeUndefined();
+      expect(mcp['file-permission']).toBeUndefined();
     });
 
     it.each([false, true])('includes the current discovery manual once and preserves the prepared context (build=%s)', async (buildMode) => {
@@ -411,7 +468,7 @@ describe('OpenCode Config Generator Integration', () => {
       for (const required of [
         'NODE_BIN_PATH', 'registry.json', 'file-permission_request_file_permission',
         'DO NOT perform the outside-workspace file operation', 'AI access', 'allowlists',
-        'AskUserQuestion', 'attached-file-safety',
+        'get explicit user approval', 'attached-file-safety',
       ]) expect(base).toContain(required);
       for (const required of ['wsEndpoint', 'skills/dev-browser', 'ACCOMPLISH_TASK_ID', 'getAISnapshot', 'login-pages']) {
         expect(withBrowser).toContain(required);
@@ -437,7 +494,7 @@ describe('OpenCode Config Generator Integration', () => {
       const prompt = config.agent['accomplish'].prompt;
 
       expect(prompt).toContain('user-confirmations');
-      expect(prompt).toContain('AskUserQuestion');
+      expect(prompt).toContain('get explicit user approval');
     });
   });
 

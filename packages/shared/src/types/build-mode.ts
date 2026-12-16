@@ -4,7 +4,27 @@ export type BuildStudioMode = 'chat' | 'build';
 
 export const DEFAULT_BUILD_TOKEN_LIMIT = 500_000;
 
+export interface BuildBudgetPolicy {
+  mode: 'fixed' | 'auto' | 'warn' | 'unlimited';
+  limit: number;
+  increment?: number;
+  maximum?: number;
+  notify?: boolean;
+  warnings?: boolean;
+}
+
+export function validBuildBudget(policy: BuildBudgetPolicy): boolean {
+  const positive = (n?: number) => Number.isSafeInteger(n) && Number(n) > 0;
+  return !!policy && ['fixed','auto','warn','unlimited'].includes(policy.mode)
+    && positive(policy.limit)
+    && (policy.notify === undefined || typeof policy.notify === 'boolean')
+    && (policy.warnings === undefined || typeof policy.warnings === 'boolean')
+    && (policy.mode !== 'auto' || (positive(policy.increment) && positive(policy.maximum) && Number(policy.maximum) >= policy.limit));
+}
+
 export interface BuildTokenBudgetStatus {
+  policy?: BuildBudgetPolicy;
+  increases?: { at: string; from: number; to: number }[];
   limit: number;
   used: number;
   /** Confirmed cached input included in used tokens, when reported by the provider. */
@@ -675,7 +695,9 @@ export interface BuildRuntimeToolError {
 
 export interface BuildRuntimeToolStatus {
   ok: true;
-  snapshot: BuildSessionSnapshot;
+  snapshot: Pick<BuildSessionSnapshot, 'agentId' | 'workspaceRoot' | 'workspaceRelativePath' | 'runtime'> & {
+    detection: Pick<BuildProjectDetection, 'runtimeAdapterId' | 'projectType' | 'previewStrategy' | 'packageManager'>;
+  };
   previewUrl?: string;
   recommendedNextAction: string;
 }
@@ -738,9 +760,11 @@ export interface BuildUiInteractionMatchedElement {
 export interface BuildUiInteractionTestResult {
   ok: true;
   previewUrl: string;
+  interactionEffects: BuildUiInteractionEffect;
   steps: Array<{
     action: BuildUiInteractionAction['type'];
     ok: boolean;
+    effect: BuildUiInteractionEffect;
     detail: string;
     matchedElement?: BuildUiInteractionMatchedElement;
     candidates?: BuildUiInteractionMatchedElement[];
@@ -748,6 +772,13 @@ export interface BuildUiInteractionTestResult {
   beforeScreenshotPath?: string;
   afterScreenshotPath?: string;
   consoleErrors: string[];
+}
+
+export type BuildUiInteractionEffect = 'none' | 'dispatched' | 'unknown';
+
+export interface BuildUiInteractionTestError extends BuildRuntimeToolError {
+  interactionEffects: BuildUiInteractionEffect;
+  steps: BuildUiInteractionTestResult['steps'];
 }
 
 export type BuildTerminalEntryKind = 'output' | 'system' | 'example';

@@ -12,6 +12,8 @@ export interface AgentAppearance {
   avatarFrame?: string;
   accentColor?: string;
   answerStyle?: string;
+  chatRichAnswers?: string;
+  buildRichAnswers?: string;
   chatBackgroundId?: string;
   showAvatarOnAnswers?: boolean;
   presenceAnimation?: string;

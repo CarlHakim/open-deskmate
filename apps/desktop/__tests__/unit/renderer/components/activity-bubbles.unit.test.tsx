@@ -5,7 +5,7 @@ import type { TaskMessage } from '@accomplish/shared';
 import { BuildActivityBubbleMenu, ChatActivityBubbleSetting } from '@/components/chat/ActivityBubbleControls';
 import { useActivityBubbleView } from '@/hooks/useActivityBubbleView';
 import { projectActivityBubbles } from '@/lib/activity-bubbles';
-import { useActivityBubbleVisibility } from '@/stores/activityBubbleStore';
+import { setActivityBubbleVisibility, useActivityBubbleVisibility } from '@/stores/activityBubbleStore';
 
 function message(id: string, type: TaskMessage['type'], content = id): TaskMessage {
   return { id, type, content, timestamp: '2026-01-01T00:00:00.000Z' };
@@ -47,6 +47,31 @@ it.each([true, false])('Never show keeps only prompts and answers, even for expa
   expect(view.messages.map(row => row.id)).toEqual(['prompt-1', 'answer-1', 'prompt-2', 'answer-2']);
   expect([...view.hiddenReasoning]).toEqual(['answer-1']);
   expect(view.disclosures.size).toBe(0);
+});
+
+it('keeps Build edit summaries visible and out of the activity disclosure in every mode', () => {
+  const summary = message('edited-files', 'system');
+  const messages = [transcript[0], transcript[1], transcript[2], summary];
+  const agentId = 'agent-with-edits';
+  const { result, rerender } = renderHook(({ working }) => useActivityBubbleView({
+    mode: 'build', agentId, messages, working, isAlwaysVisible: row => row.id === summary.id,
+  }), { initialProps: { working: true } });
+  expect(result.current.messages).toEqual(messages);
+
+  act(() => setActivityBubbleVisibility('build', agentId, 'while-working'));
+  expect(result.current.messages).toEqual(messages);
+  rerender({ working: false });
+  expect(result.current.messages).toEqual(messages);
+  expect(result.current.disclosures.get('tool-1')).toEqual({ turnId: 'prompt-1', count: 2, expanded: false });
+  expect(result.current.hiddenMessages.has('tool-1')).toBe(true);
+  expect(result.current.hiddenMessages.has(summary.id)).toBe(false);
+  expect(result.current.findMessageIndex(summary.id)).toBe(3);
+
+  act(() => setActivityBubbleVisibility('build', agentId, 'never'));
+  expect(result.current.messages).toEqual([transcript[0], transcript[2], summary]);
+  expect(result.current.disclosures.size).toBe(0);
+  rerender({ working: true });
+  expect(result.current.messages).toEqual([transcript[0], transcript[2], summary]);
 });
 
 it('sets visibility independently for agents and for Chat and Build', () => {

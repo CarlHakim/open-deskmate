@@ -6,11 +6,13 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { render } from '../render-with-theme';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import type { Task, TaskStatus, TaskMessage, PermissionRequest } from '@accomplish/shared';
 import { createMockAccomplish } from '../../../test-utils/mock-accomplish';
+import { setActivityBubbleVisibility } from '@/stores/activityBubbleStore';
+import { useAgentQuestionStore } from '@/stores/agentQuestionStore';
 
 // Create mock functions
 const mockLoadTaskById = vi.fn();
@@ -70,6 +72,8 @@ const mockAccomplish = createMockAccomplish({
   getSelectedModel: vi.fn().mockResolvedValue({ provider: 'anthropic', id: 'claude-3-opus' }),
   getOllamaConfig: vi.fn().mockResolvedValue(null),
   getDebugMode: vi.fn().mockResolvedValue(false),
+  openPath: vi.fn(async (path: string) => ({ ok: true, path })),
+  respondToPermission: vi.fn(async () => {}),
 });
 
 // Mock the accomplish module
@@ -200,6 +204,36 @@ describe('Execution Page Integration', () => {
   });
 
   describe('rendering with active task', () => {
+    it('shows a scoped question in Chat with activity hidden and sends the selected answer to the waiting task', async () => {
+      const task = createMockTask('task-123', 'Prepare a report', 'waiting_permission', [
+        createMockMessage('prompt', 'user', 'Prepare a report'),
+      ]);
+      const agentId = 'choice-test-agent';
+      setActivityBubbleVisibility('chat', agentId, 'never');
+      mockStoreState.currentTask = { ...task, agentId };
+      const request: PermissionRequest = { id: 'agent-question:chat-test', taskId: task.id, type: 'question',
+        question: 'Choose a report format', options: [{ label: 'Summary' }, { label: 'Detailed' }], createdAt: new Date().toISOString() };
+      useAgentQuestionStore.getState().show({ ...request, id: 'agent-question:other-test', taskId: 'other-chat', question: 'Unrelated question' });
+      useAgentQuestionStore.getState().show(request);
+      try {
+        renderWithRouter();
+        expect(screen.getByText('Waiting for your answer')).toBeVisible();
+        expect(screen.queryByText('Unrelated question')).toBeNull();
+        expect(screen.queryByTestId('global-permission-modal')).toBeNull();
+        expect(screen.getByTestId('execution-follow-up-input')).toBeDisabled();
+        fireEvent.click(screen.getByRole('radio', { name: 'Detailed' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }));
+        await waitFor(() => expect(mockAccomplish.respondToPermission).toHaveBeenLastCalledWith({
+          requestId: request.id, taskId: task.id, decision: 'allow', selectedOptions: ['Detailed'],
+        }));
+        await waitFor(() => expect(screen.queryByRole('region', { name: 'Agent question' })).toBeNull());
+        expect(mockSendFollowUp).not.toHaveBeenCalled();
+      } finally {
+        useAgentQuestionStore.getState().close(request.id);
+        useAgentQuestionStore.getState().close('agent-question:other-test');
+      }
+    });
+
     it('can collapse and reopen activity without hiding the prompt or answer', async () => {
       mockStoreState.currentTask = {
         ...createMockTask('task-123', 'Review the dashboard', 'completed', [
@@ -235,11 +269,16 @@ describe('Execution Page Integration', () => {
       expect(screen.getByText('Dashboard is ready.')).toBeInTheDocument();
     });
 
-    it('can hide live activity and the thinking bubble while a task is running', async () => {
+    it('can hide the detailed thinking bubble while preserving compact live status and task steps', async () => {
       mockStoreState.currentTask = {
         ...createMockTask('task-123', 'Check the preview', 'running', [
           createMockMessage('prompt', 'user', 'Check the preview'),
           createMockMessage('system', 'system', 'Checking the runtime'),
+          {
+            ...createMockMessage('steps', 'tool'),
+            toolName: 'todowrite', toolExecution: { status: 'completed' },
+            toolInput: { todos: [{ content: 'Inspect the preview', status: 'in_progress' }] },
+          },
         ]),
         agentId: 'live-activity-test-agent',
       };
@@ -251,6 +290,42 @@ describe('Execution Page Integration', () => {
       await waitFor(() => expect(screen.queryByTestId('execution-thinking-indicator')).toBeNull());
       expect(screen.queryByText('Checking the runtime')).toBeNull();
       expect(screen.getByText('Check the preview', { selector: 'p' })).toBeInTheDocument();
+      const progress = within(screen.getByRole('group', { name: 'Chat progress' }));
+      const update = mockOnTaskUpdate.mock.calls.at(-1)?.[0];
+      act(() => update({ taskId: 'other-chat', type: 'message', message: { ...createMockMessage('other', 'tool'), toolName: 'Write' } }));
+      expect(progress.getByRole('status')).toHaveTextContent('Thinking');
+      act(() => update({ taskId: 'task-123', type: 'message', message: { ...createMockMessage('search', 'tool'), toolName: 'WebSearch' } }));
+      expect(progress.getByRole('status')).toHaveTextContent('Searching web');
+      const steps = progress.getByRole('button', { name: 'Task steps, 0 of 1 done · Inspect the preview' });
+      fireEvent.click(steps);
+      expect(within(screen.getByRole('dialog', { name: 'Task steps' })).getByText('Inspect the preview')).toBeVisible();
+    });
+
+    it('opens tool-only files and keeps the reason and retry action visible with activity hidden', async () => {
+      const task = createMockTask('task-123', 'Write a report', 'interrupted', [
+        createMockMessage('prompt', 'user', 'Write a report'),
+        {
+          ...createMockMessage('write', 'tool', 'File saved'),
+          toolName: 'write', toolInput: { filePath: 'C:/chat-output/report.txt' }, toolExecution: { status: 'completed' },
+        },
+      ]);
+      const agentId = 'outputs-test-agent';
+      setActivityBubbleVisibility('chat', agentId, 'never');
+      mockStoreState.currentTask = {
+        ...task, agentId, sessionId: 'ses_output', chatDelivery: { id: 'output' },
+        result: {
+          status: 'interrupted', error: 'The required summary is missing.',
+          buildDeliverableChecks: [{ path: 'report.txt', passed: false, detail: 'Expected one summary heading.' }],
+        },
+      };
+      renderWithRouter();
+      expect(screen.queryByText('File saved')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Chat outputs, 1' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open report.txt' }));
+      expect(mockAccomplish.openPath).toHaveBeenCalledWith('C:\\chat-output\\report.txt');
+      expect(screen.getByRole('alert')).toHaveTextContent('The required summary is missing.');
+      fireEvent.click(screen.getByRole('button', { name: 'Retry verified outputs' }));
+      expect(mockSendFollowUp).toHaveBeenCalledWith('Continue with the verified outputs for this request.', undefined, undefined, { resumeChatDelivery: true });
     });
 
     it('should call loadTaskById on mount', () => {
@@ -612,6 +687,22 @@ describe('Execution Page Integration', () => {
   });
 
   describe('error state', () => {
+    it('offers the failed prompt for review without replacing an existing draft', () => {
+      mockStoreState.currentTask = {
+        ...createMockTask('task-123', 'Prepare a report', 'failed'),
+        result: { status: 'error', error: 'The provider could not start the request.' },
+      };
+      renderWithRouter();
+      const input = screen.getByRole('textbox');
+      const review = screen.getByRole('button', { name: 'Review prompt' });
+      fireEvent.click(review);
+      expect(input).toHaveValue('Prepare a report');
+      expect(input).toHaveFocus();
+      fireEvent.change(input, { target: { value: 'A new draft' } });
+      fireEvent.click(review);
+      expect(input).toHaveValue('A new draft');
+    });
+
     it('should display error message when error exists', () => {
       // Arrange
       mockStoreState.error = 'Task not found';

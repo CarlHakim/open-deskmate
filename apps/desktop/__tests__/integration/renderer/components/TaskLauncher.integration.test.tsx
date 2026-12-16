@@ -557,6 +557,34 @@ describe('TaskLauncher', () => {
       expect(screen.queryByText('Review calendar')).not.toBeInTheDocument();
     });
 
+    it('finds a renamed chat by its title and original prompt without leaking other histories', () => {
+      mockStoreState.isLauncherOpen = true;
+      mockStoreState.tasks = [
+        { ...createMockTask('chat', 'Prepare a report'), summary: 'Weekly digest' },
+        { ...createMockTask('private', 'Private digest'), privacyMode: 'incognito' },
+        { ...createMockTask('other', 'Another digest'), agentId: 'other-agent' },
+        { ...createMockTask('build', 'Build digest'), buildMode: true },
+        { ...createMockTask('hidden', 'Hidden digest'), hiddenFromHistory: true },
+      ];
+      render(<MemoryRouter><TaskLauncher /></MemoryRouter>);
+      const input = screen.getByPlaceholderText('Search tasks or type / for commands...');
+      fireEvent.change(input, { target: { value: 'digest' } });
+      expect(screen.getByText('Weekly digest')).toBeInTheDocument();
+      expect(screen.queryByText(/^(Private|Another|Build|Hidden) digest/)).not.toBeInTheDocument();
+      fireEvent.change(input, { target: { value: 'report' } });
+      expect(screen.getByText('Weekly digest')).toBeInTheDocument();
+    });
+
+    it('includes old chats resumed this week in the recent search results', () => {
+      mockStoreState.isLauncherOpen = true;
+      mockStoreState.tasks = [
+        { ...createMockTask('chat', 'Resumed', 'completed', '2020-01-01T10:00:00Z'), completedAt: new Date().toISOString() },
+      ];
+      render(<MemoryRouter><TaskLauncher /></MemoryRouter>);
+      expect(screen.getByText('Resumed')).toBeInTheDocument();
+      expect(screen.getByText('Today')).toBeInTheDocument();
+    });
+
     it('should be case-insensitive when filtering', () => {
       // Arrange
       mockStoreState.isLauncherOpen = true;

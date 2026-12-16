@@ -620,6 +620,36 @@ describe('IPC Handlers Integration', () => {
   });
 
   describe('Task Handlers', () => {
+    it('can acknowledge only the current interrupted Build and its exact command review', async () => {
+      const { steeringDirectory } = await import('@main/services/build-mode/steering');
+      const recovery = await import('@main/opencode/build-action-recovery');
+      const acknowledge = vi.spyOn(recovery, 'acknowledgeBuildActionReview').mockImplementation(() => {});
+      const authorizeCheck = vi.spyOn(recovery, 'authorizeBuildCheckRecheck').mockImplementation(() => {});
+      const reviewId = 'a'.repeat(64);
+      const task = { id: 'shell-review-task', agentId: 'main', prompt: 'Fix tests', buildMode: true,
+        buildBudgetScopeId: 'original-allowance', sessionId: 'ses_review', status: 'interrupted',
+        result: { status: 'interrupted', buildRecoveryReview: { id: reviewId, kind: 'action-effects' } }, messages: [], createdAt: new Date().toISOString() };
+      mockTasks.push(task);
+      const payload = { agentId: task.agentId, taskId: task.id, reviewId };
+      try {
+        await expect(invokeHandler('build-mode:confirm-recovery', { ...payload, agentId: 'other' })).rejects.toThrow('no longer pending');
+        await expect(invokeHandler('build-mode:confirm-recovery', { ...payload, reviewId: 'b'.repeat(64) })).rejects.toThrow('no longer pending');
+        task.status = 'running';
+        await expect(invokeHandler('build-mode:confirm-recovery', payload)).rejects.toThrow('no longer pending');
+        expect(acknowledge).not.toHaveBeenCalled();
+        task.status = 'interrupted';
+        await invokeHandler('build-mode:confirm-recovery', payload);
+        expect(acknowledge).toHaveBeenCalledExactlyOnceWith(steeringDirectory(task.id, task), task.sessionId, reviewId);
+        expect(authorizeCheck).not.toHaveBeenCalled();
+        task.result.buildRecoveryReview.kind = 'failed-check';
+        await invokeHandler('build-mode:confirm-recovery', payload);
+        expect(authorizeCheck).toHaveBeenCalledExactlyOnceWith(steeringDirectory(task.id, task), task.sessionId, reviewId);
+        expect(acknowledge).toHaveBeenCalledTimes(1);
+      } finally {
+        acknowledge.mockRestore();
+        authorizeCheck.mockRestore();
+      }
+    });
     beforeEach(() => {
       registerIPCHandlers();
     });
@@ -1260,6 +1290,24 @@ describe('IPC Handlers Integration', () => {
         }),
         expect.any(Object)
       );
+    });
+
+    it('keeps the Build conversation and allowance while isolating a new request from a recovery continuation', async () => {
+      const { updateBuildTaskScope } = await import('@main/store/taskHistory');
+      const saved = { id: 'task_build', sessionId: 'session_build', buildMode: true, prompt: 'Verify the preview',
+        status: 'interrupted', buildBudgetScopeId: 'allowance', buildRequestId: 'older-request',
+        messages: [], createdAt: new Date().toISOString() };
+      mockTasks.push(saved);
+      mockTaskManager.startTask.mockImplementation(async () => ({ ...saved, status: 'running' }));
+      const resume = (newBuildRequest: boolean) => invokeHandler('session:resume', saved.sessionId, 'Follow up', saved.id,
+        undefined, undefined, null, { buildMode: true, newBuildRequest });
+      await resume(false);
+      expect(mockTaskManager.startTask.mock.lastCall?.[1]).toMatchObject({ buildRequestId: 'older-request', sessionId: saved.sessionId });
+      const next = await resume(true) as { buildRequestId: string };
+      expect(next.buildRequestId).toBeTruthy();
+      expect(next.buildRequestId).not.toBe('older-request');
+      expect(mockTaskManager.startTask.mock.lastCall?.[1]).toMatchObject({ sessionId: saved.sessionId, buildBudgetScopeId: 'allowance', buildRequestId: next.buildRequestId });
+      expect(updateBuildTaskScope).toHaveBeenLastCalledWith(saved.id, 'allowance', undefined, undefined, undefined, next.buildRequestId);
     });
 
     it('session:resume should validate session ID', async () => {

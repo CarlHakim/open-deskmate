@@ -1,3 +1,4 @@
+import { appConnectorLabel } from '@shared/types/app-connectors';
 import type { TaskActivityEvent, TaskActivityKind, TaskActivityStatus, TaskMessage, TaskResult } from '@accomplish/shared';
 import { addTaskActivity } from '../store/taskHistory';
 
@@ -149,12 +150,13 @@ export class TaskActivityRuntime {
       return;
     }
 
+    const appAction = appConnectorLabel(message.toolName, message.toolInput);
     if (isToolStartedMessage(message)) {
       this.state = markToolStarted(this.state);
       this.emit({
         kind: 'tool_started',
-        title: message.toolName ? `Tool started: ${message.toolName}` : 'Tool started',
-        detail: truncateDetail(message.content),
+        title: appAction ?? (message.toolName ? `Tool started: ${message.toolName}` : 'Tool started'),
+        detail: appAction ? undefined : truncateDetail(message.content),
         status: 'running',
         toolName: message.toolName,
         messageId: message.id,
@@ -162,11 +164,11 @@ export class TaskActivityRuntime {
       return;
     }
 
-    this.state = markToolFinished(this.state, Date.now(), looksLikeStandaloneToolAnswer(message));
+    this.state = markToolFinished(this.state, Date.now(), !appAction && looksLikeStandaloneToolAnswer(message));
     this.emit({
       kind: 'tool_finished',
-      title: message.toolName ? `Tool finished: ${message.toolName}` : 'Tool finished',
-      detail: truncateDetail(message.content),
+      title: appAction ?? (message.toolName ? `Tool finished: ${message.toolName}` : 'Tool finished'),
+      detail: appAction ? undefined : truncateDetail(message.content),
       status: message.toolExecution?.status === 'error' || (typeof message.toolExecution?.exitCode === 'number' && message.toolExecution.exitCode !== 0)
         ? 'error' : 'success',
       toolName: message.toolName,

@@ -41,7 +41,8 @@ const mockFs = {
   writeFileSync: vi.fn(),
 };
 
-vi.mock('fs', () => ({
+vi.mock('fs', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:fs')>(),
   default: mockFs,
   existsSync: mockFs.existsSync,
   readdirSync: mockFs.readdirSync,
@@ -65,6 +66,7 @@ class MockOpenCodeAdapter extends EventEmitter {
 
   constructor(taskId?: string) {
     super();
+    createdAdapters.push(this);
     this.taskId = taskId || null;
     this.startTaskFn = vi.fn(async (config: TaskConfig) => {
       this.taskId = config.taskId || `task_${Date.now()}`;
@@ -212,6 +214,154 @@ describe('Task Manager Module', () => {
   });
 
   describe('TaskManager Class', () => {
+    it('continues distinct problems in the same session and limits repeated endings with the same unresolved problem', async () => {
+      const manager = new TaskManager({maxConcurrentTasks:1}), callbacks = createMockCallbacks();
+      const queuedCallbacks = createMockCallbacks();
+      const launch = vi.spyOn(MockOpenCodeAdapter.prototype, 'startTask');
+      await manager.startTask('fix-check', {prompt:'Verify the app',buildMode:true,privacyMode:'incognito',
+        buildBudgetScopeId:'existing-budget'}, callbacks);
+      await vi.waitFor(() => expect(createdAdapters[0].getSessionId()).toBeTruthy());
+      const original = createdAdapters[0], sessionId = original.getSessionId()!;
+      expect((await manager.startTask('queued', {prompt:'Another task'}, queuedCallbacks)).status).toBe('queued');
+      const missing = {status:'interrupted',buildCheckRepair:true,buildRepairKey:'types',sessionId,error:'Missing passing typecheck.'} as const;
+      original.simulateComplete(missing);
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+      expect(launch.mock.calls[1][0]).toMatchObject({ taskId:'fix-check',sessionId,buildBudgetScopeId:'existing-budget',
+        prompt:expect.stringContaining('Missing passing typecheck.'),attachedFiles:undefined });
+      expect(callbacks.onComplete).not.toHaveBeenCalled();
+      expect(manager.getQueueLength()).toBe(1);
+      const next = {...missing,buildRepairKey:'lint',error:'Missing passing lint.'};
+      createdAdapters[1].simulateComplete(next);
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(3));
+      createdAdapters[2].simulateComplete(next);
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(4));
+      expect(launch.mock.calls[3][0]).toMatchObject({sessionId,buildBudgetScopeId:'existing-budget',prompt:expect.stringContaining('different source of evidence')});
+      createdAdapters[3].simulateComplete(next);
+      await vi.waitFor(() => expect(callbacks.onComplete).toHaveBeenCalledTimes(1));
+      expect(callbacks.onComplete.mock.calls[0][0]).toMatchObject({status:'interrupted',error:expect.stringContaining(next.error)});
+      expect(callbacks.onComplete.mock.calls[0][0]).not.toHaveProperty('buildCheckRepair');
+      expect(callbacks.onComplete.mock.calls[0][0]).not.toHaveProperty('buildRepairKey');
+      await vi.waitFor(() => expect(queuedCallbacks.onStatusChange).toHaveBeenCalledWith('running'));
+      expect(launch.mock.calls.map(([config]) => config.taskId)).toEqual(['fix-check','fix-check','fix-check','fix-check','queued']);
+      await manager.cancelTask('queued');
+    });
+
+    it('verifies a corrected Build answer on the same session and keeps Chat schema behavior unchanged', async () => {
+      const manager = new TaskManager(), callbacks = createMockCallbacks();
+      const launch = vi.spyOn(MockOpenCodeAdapter.prototype, 'startTask');
+      await manager.startTask('fix-json', {prompt:'Report status',buildMode:true,privacyMode:'incognito',
+        outputSchema:{type:'object',properties:{ok:{type:'boolean',const:true}},required:['ok']}},callbacks);
+      await vi.waitFor(() => expect(createdAdapters[0].getSessionId()).toBeTruthy());
+      const sessionId = createdAdapters[0].getSessionId()!;
+      const reply = (index:number, text:string) => {
+        createdAdapters[index].simulateMessage({type:'text',sessionID:sessionId,timestamp:0,
+          part:{type:'text',id:'part',sessionID:sessionId,messageID:'reply',text}});
+        createdAdapters[index].simulateComplete({status:'success',sessionId});
+      };
+      reply(0,'wrong format');
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+      expect(launch.mock.calls[1][0].prompt).toContain('one JSON document');
+      reply(1,'{"ok":true}');
+      await vi.waitFor(() => expect(callbacks.onComplete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        status:'success', answerSchemaCheck:expect.objectContaining({passed:true}),
+      })));
+    });
+
+    it('honors explicit stops, budget holds and owner review without launching a recovery turn', async () => {
+      for (const [i,result] of [
+        {error:'Build token limit reached.',buildNoRequestsDispatched:true},
+        {error:'The operator must review effects.',buildCheckRepair:true,buildRecoveryReview:{id:'id',kind:'action-effects'}},
+        {error:'Missing scope file.',buildCheckRepair:true,buildMissingInputs:['source.csv']},
+        {error:'Review the approved output.',buildCheckRepair:true,buildReview:{id:'r',checkpoint:'c',criterion:'Review',status:'pending'}},
+        {error:'Execution interrupted.'},
+      ].entries()) {
+        const manager = new TaskManager(), callbacks = createMockCallbacks();
+        await manager.startTask('pause-'+i,{prompt:'Verify',buildMode:true,privacyMode:'incognito'},callbacks);
+        const initial = createdAdapters.at(-1)!;
+        await vi.waitFor(() => expect(initial.getSessionId()).toBeTruthy());
+        initial.simulateComplete({status:'interrupted',sessionId:initial.getSessionId()!,...result} as TaskResult);
+        expect(callbacks.onComplete).toHaveBeenCalledTimes(1);
+        expect(createdAdapters.at(-1)).toBe(initial);
+      }
+    });
+
+    it('can interrupt at the repair notification before any new request is started', async () => {
+      const manager = new TaskManager(), callbacks = createMockCallbacks();
+      const launch = vi.spyOn(MockOpenCodeAdapter.prototype, 'startTask');
+      callbacks.onProgress.mockImplementation((event: { message?:string }) => {
+        if (event.message?.startsWith('Continuing the unfinished Build checks')) void manager.interruptTask('stop-repair');
+      });
+      await manager.startTask('stop-repair', {prompt:'Verify',buildMode:true,privacyMode:'incognito'}, callbacks);
+      await vi.waitFor(() => expect(createdAdapters[0].getSessionId()).toBeTruthy());
+      createdAdapters[0].simulateComplete({status:'interrupted',buildCheckRepair:true,sessionId:createdAdapters[0].getSessionId()!,error:'Check pending.'});
+      await vi.waitFor(() => expect(callbacks.onComplete).toHaveBeenCalledTimes(1));
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(callbacks.onComplete.mock.calls[0][0].status).toBe('interrupted');
+    });
+
+    it('keeps the check outstanding if the project changed outside the approved edit list', async () => {
+      const scope = await import('@main/services/build-mode/scope-drift');
+      vi.spyOn(scope, 'prepareEditBoundary').mockResolvedValue({dir:'d',root:'r',edits:['app.ts'],before:{files:[],limited:false}});
+      vi.spyOn(scope, 'inspectEditBoundary').mockResolvedValue({fingerprint:'outside',explanation:'Review changes outside scope.'});
+      const manager = new TaskManager(), callbacks = createMockCallbacks();
+      const launch = vi.spyOn(MockOpenCodeAdapter.prototype, 'startTask');
+      await manager.startTask('drift-repair', {prompt:'Verify',buildMode:true,buildBaselineId:'test',privacyMode:'incognito'}, callbacks);
+      await vi.waitFor(() => expect(createdAdapters[0].getSessionId()).toBeTruthy());
+      createdAdapters[0].simulateComplete({status:'interrupted',buildCheckRepair:true,sessionId:createdAdapters[0].getSessionId()!,error:'Typecheck failed.'});
+      await vi.waitFor(() => expect(callbacks.onComplete).toHaveBeenCalledTimes(1));
+      const result = callbacks.onComplete.mock.calls[0][0];
+      expect(result).toMatchObject({status:'interrupted',error:expect.stringContaining('Typecheck failed.')});
+      expect(result.error).toContain('Review changes outside scope.');
+      expect(result.buildReview).toBeUndefined();
+      expect(launch).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends one focused repair for a misplaced report, preserves its allowance, and rechecks the corrected artifact', async () => {
+      const { promises: fs } = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const { tmpdir } = await vi.importActual<typeof import('node:os')>('node:os');
+      const path = await import('node:path');
+      const folder = await fs.mkdtemp(path.join(tmpdir(),'odm-output-repair-'));
+      const manager = new TaskManager(), callbacks = createMockCallbacks();
+      const launch = vi.spyOn(MockOpenCodeAdapter.prototype,'startTask');
+      try {
+        await manager.startTask('repair-report',{prompt:'Write a report in docs/release.md', buildMode:true, privacyMode:'incognito',
+          workingDirectory:folder,buildBudgetScopeId:'remaining-allowance',
+          buildDeliverables:[{path:'docs/release.md',operation:'create',format:'text',facts:[{label:'Version',expected:'1'}]}]},callbacks);
+        const first = createdAdapters.at(-1)!;
+        await vi.waitFor(() => {
+          expect(callbacks.onError).not.toHaveBeenCalled();
+          expect(first.getSessionId()).toBeTruthy();
+        });
+        await fs.writeFile(path.join(folder,'release.md'),'Version: 1');
+        first.simulateComplete({status:'success',sessionId:first.getSessionId()!});
+        await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+        expect(launch.mock.calls[1][0]).toMatchObject({sessionId:first.getSessionId(),buildBudgetScopeId:'remaining-allowance',
+          prompt:expect.stringContaining('"misplaced":"release.md"')});
+        expect(launch.mock.calls[1][0].prompt).toContain('Preserve the observed file');
+        expect(callbacks.onComplete).not.toHaveBeenCalled();
+        await fs.mkdir(path.join(folder,'docs'));
+        await fs.copyFile(path.join(folder,'release.md'),path.join(folder,'docs','release.md'));
+        createdAdapters.at(-1)!.simulateComplete({status:'success',sessionId:first.getSessionId()!});
+        await vi.waitFor(() => expect(callbacks.onComplete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          status:'success',buildDeliverableChecks:[expect.objectContaining({observedPath:'docs/release.md',passed:true})]})));
+      } finally { await fs.rm(folder,{recursive:true,force:true}); }
+    });
+    it('checks only the current final answer for an explicit Chat schema on start or resume', async () => {
+      const schema = { type:'object',properties:{ ready:{type:'boolean',const:true} },required:['ready'] };
+      for (const [i,text] of ['{"ready":false}', '{"ready":true}'].entries()) {
+        const manager = new TaskManager(), callbacks = createMockCallbacks(), id = 'schema-'+i;
+        await manager.startTask(id,{ prompt:'Report status', outputSchema:schema, ...(i && {sessionId:'ses_old'}) },callbacks);
+        const adapter = createdAdapters.at(-1)!;
+        await vi.waitFor(() => expect(adapter.getSessionId()).toBeTruthy());
+        const message = (answer:string, messageID:string) => adapter.simulateMessage({type:'text',sessionID:'ses_current',timestamp:0,
+          part:{type:'text',id:'part-'+messageID,sessionID:'ses_current',messageID,text:answer}});
+        message('{"ready":true}','old'); message(text,'final');
+        adapter.simulateComplete({status:'success',sessionId:'ses_current'});
+        await vi.waitFor(() => expect(callbacks.onComplete).toHaveBeenCalledWith(expect.objectContaining({
+          status:i ? 'success':'interrupted',answerSchemaCheck:expect.objectContaining({passed:!!i})})));
+        expect(createdAdapters.filter(item => item.getTaskId() === id)).toHaveLength(1);
+      }
+    });
     describe('Constructor', () => {
       it('should create task manager with default max concurrent tasks', () => {
         // Act

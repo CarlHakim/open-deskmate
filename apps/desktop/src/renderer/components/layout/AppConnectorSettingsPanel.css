@@ -1,0 +1,49 @@
+.app-connections {
+  container-type: inline-size;
+}
+.app-split {
+  display: grid;
+  grid-template-columns: minmax(192px, 24%) minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+}
+.app-list {
+  overflow-y: auto;
+  max-height: min(65vh, 680px);
+  padding-right: 0.25rem;
+}
+.app-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  gap: 0.75rem;
+}
+.app-split label,
+.app-fields label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  min-width: 0;
+}
+.app-split input:not([type='checkbox']),
+.app-split textarea,
+.app-fields input,
+.app-fields select {
+  font-weight: 400;
+  margin-top: 0.25rem;
+}
+.app-split input[type='search'] {
+  margin-top: 0;
+}
+@container (max-width: 760px) {
+  .app-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+    max-height: 172px;
+    gap: 0.25rem;
+  }
+  .app-list > button {
+    margin: 0;
+  }
+}

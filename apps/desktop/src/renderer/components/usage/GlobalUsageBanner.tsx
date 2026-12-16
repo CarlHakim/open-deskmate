@@ -6,6 +6,9 @@ import { getAccomplish } from '../../lib/accomplish';
 import { cn } from '../../lib/utils';
 import { useTopBarControlsStore } from '../../stores/topBarControlsStore';
 import { UsageDetailsDialog } from './UsageDetailsDialog';
+import { ChartNoAxesColumn } from 'lucide-react';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import appIcon from '../../../../resources/icon.png';
 import { FocusSceneButton } from '../chat/FocusScene';
 
 function formatInt(n: number): string {
@@ -23,7 +26,12 @@ const PERIODS: Array<{ id: UsagePeriod; label: string }> = [
 ];
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 });
 
-export function GlobalUsageBanner() {
+export function GlobalUsageBanner({ buildMode = false }: { buildMode?: boolean }) {
+  const [version, setVersion] = useState('');
+  useEffect(() => {
+    if (!buildMode) return;
+    void getAccomplish().getVersion().then(setVersion).catch(() => setVersion(''));
+  }, [buildMode]);
   const [period, setPeriod] = useState<UsagePeriod>('day');
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [openDetails, setOpenDetails] = useState(false);
@@ -61,26 +69,8 @@ export function GlobalUsageBanner() {
     };
   }, [period]);
 
-  return (
+  const usage = (
     <>
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => setOpenDetails(true)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setOpenDetails(true);
-          }
-        }}
-        className={cn(
-          'w-full border-b border-border bg-background/75 backdrop-blur',
-          'hover:bg-muted/40 transition-colors',
-          'text-left'
-        )}
-        aria-label="Open usage estimate details"
-      >
-        <div className="flex min-h-[48px] items-center gap-3 px-4 py-1.5">
           <div data-focus-secondary="usage-periods" className="flex shrink-0 items-center gap-1 rounded-lg bg-muted p-1">
             {PERIODS.map((p) => (
               <button
@@ -121,6 +111,60 @@ export function GlobalUsageBanner() {
             </div>
           </div>
 
+    </>
+  );
+
+  if (buildMode) {
+    return (
+      <>
+        <header className="build-app-bar flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card pr-3">
+          <div title={version ? "OpenDeskMate v" + version : "OpenDeskMate"} className="build-wordmark flex shrink-0 items-center gap-2.5 px-4 font-bold tracking-tight">
+            <img className="size-8 object-contain" src={appIcon} alt="OpenDeskMate" />
+            <span className="text-[18px]"><span className="text-primary dark:text-teal-300">Open</span>DeskMate</span>
+          </div>
+          <div className="min-w-0 flex-1">{topBarActions}</div>
+          <Popover>
+            <PopoverTrigger asChild>
+              <button type="button" data-focus-secondary="usage-periods" title="Usage and cost estimates"
+                aria-label="View usage and cost estimates"
+                className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground">
+                <ChartNoAxesColumn className="size-[18px]" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-72 space-y-3">
+              {usage}
+              <button type="button" className="text-sm font-medium text-primary hover:underline"
+                onClick={() => setOpenDetails(true)}>Open usage estimate details</button>
+            </PopoverContent>
+          </Popover>
+          <FocusSceneButton />
+        </header>
+        <UsageDetailsDialog open={openDetails} onOpenChange={setOpenDetails} summary={summary} />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => setOpenDetails(true)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setOpenDetails(true);
+          }
+        }}
+        className={cn(
+          'w-full border-b border-border bg-background/75 backdrop-blur',
+          'hover:bg-muted/40 transition-colors',
+          'text-left'
+        )}
+        aria-label="Open usage estimate details"
+      >
+        <div className="flex min-h-[48px] items-center gap-3 px-4 py-1.5">
+          {usage}
           {!topBarActions ? (
             <div className="hidden shrink-0 text-xs text-muted-foreground sm:block">Details</div>
           ) : null}

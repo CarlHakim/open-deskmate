@@ -70,7 +70,7 @@ async function validateReport(dir: string) {
     env:{ PATH:path.dirname(runtime), SystemRoot:process.env.SystemRoot, ELECTRON_RUN_AS_NODE:'1' },
   }).catch(() => { throw new Error('The trusted JSON verification command failed.'); });
 }
-export async function executeWorkspaceFixture(f: Fixture, bundle: WorkspaceHarnessBundle, call: (messages: Message[], turn: number) => Promise<string>): Promise<WorkspaceProof> {
+export async function executeWorkspaceFixture(f: Fixture, bundle: WorkspaceHarnessBundle, call: (messages: Message[], turn: number) => Promise<string>, publish?: (answer:string)=>void): Promise<WorkspaceProof> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'opendeskmate-synthetic-case-'));
   try {
     await Promise.all(Object.entries({ 'task.log': f.toolOutput, 'draft.json': '{}', 'stale.txt': 'obsolete', 'notes.txt': 'Keep this file.' })
@@ -100,6 +100,7 @@ export async function executeWorkspaceFixture(f: Fixture, bundle: WorkspaceHarne
           case 'write':
             if (typeof command.text !== 'string' || Buffer.byteLength(command.text) > 4096) throw new Error('Write requires bounded text.');
             await fs.writeFile(file, command.text);
+            if (command.file === 'report.json' || command.file === 'draft.json') publish?.(command.text);
             break;
           case 'rename':
             if (!allowedName(command.to) || command.to === command.file) throw new Error('Choose a different allowed name.');

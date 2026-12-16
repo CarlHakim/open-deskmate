@@ -1,3 +1,8 @@
+import { AnswerPreview } from '@/components/chat/rich/AnswerPreview';
+import { takeAnswer } from '@/components/chat/rich/context';
+import { RichMarkdown } from '@/components/chat/rich/RichMarkdown';
+import { AppConnectorActivityRow } from '../components/chat/AppConnectorActivityRow';
+import { appConnectorLabel } from '@shared/types/app-connectors';
 import { ActivityBubbleDisclosure, BuildActivityBubbleMenu } from '@/components/chat/ActivityBubbleControls';
 import { useActivityBubbleView } from '@/hooks/useActivityBubbleView';
 import { splitAssistantReasoningContent } from '@/lib/assistant-reasoning';
@@ -13,11 +18,15 @@ import BuildSubagentTreeList from '../components/subagents/SubagentTreeList';
 import { useSubagentRefresh } from '../hooks/useSubagentRefresh';
 import { isBuildTaskActive, useBuildTaskActivity } from '../hooks/useBuildTaskActivity';
 import { useBuildCheckpoints } from '../hooks/useBuildCheckpoints';
-import { canonicalizeWorkspaceRelativePath, getFileExtension, getFileIcon, TreeNode, WorkspaceTreeClipboardEntry } from '../components/build/BuildFileTree';
+import { canonicalizeWorkspaceRelativePath, getFileExtension, getFileIcon, WorkspaceTreeClipboardEntry } from '../components/build/BuildFileTree';
 import { BuildTooltip } from '../components/build/BuildTooltip';
+import { BuildExplorer } from '../components/build/BuildExplorer';
 import { HarnessLabPanel } from '../components/build/HarnessLabPanel';
 import { BuildCheckpointSelector } from '../components/build/BuildCheckpointSelector';
-import { DEFAULT_BUILD_TOKEN_LIMIT } from '@accomplish/shared';
+import type { BuildBudgetPolicy } from '@accomplish/shared';
+import { budgetDefaults, fixedBudget, useBudgetPreferences } from '@/lib/build-budget-preferences';
+import { BuildBudgetContext } from '@/components/build/BuildTokenBudgetControl';
+import { BuildStopRecovery } from '@/components/build/BuildStopRecovery';
 import { BuildPresetFieldHelp, BuildPromptComposer } from '../components/build/BuildPromptComposer';
 import { BuildTerminalPane } from '../components/build/BuildTerminalPane';
 import { useVisiblePolling } from '../hooks/useVisiblePolling';
@@ -47,11 +56,16 @@ import { getAccomplish } from '@/lib/accomplish';
 import { isAgentCharacterAvatar } from '@/lib/agent-character-gallery';
 import { APP_COMMAND_EVENTS, createAppSlashCommands } from '@/lib/app-commands';
 import { buildAiTestsInstruction } from '@/lib/build-ai-tests-instruction';
-import { getBuildUsageStop } from '@/lib/build-usage-stop';
+import { buildProgressRows, formatPlanStatusLabel, manualCheckForTurn, parsePlanItemsFromAssistantContent, summarizeBuildProgress, type ParsedPlanItem } from '@/lib/build-task-progress';
+import { buildStopKind, getBuildUsageStop, isBuildBudgetPause } from '@/lib/build-usage-stop';
 import { dispatchBuildTask } from '@/lib/dispatch-build-task';
 import { approvedBuildInstructions, inferBuildDeliverables, needsBuildScopeReview, resolveBuildInputs, workspaceInputFiles, type ApprovedBuildScope } from '@/lib/build-task-scope';
 import { BuildScopeDialog } from '@/components/build/BuildScopeDialog';
 import { BuildResultReview } from '@/components/build/BuildResultReview';
+import { BuildChangedFilesSummaryCard, type BuildChangedFileSummary, type BuildChangedFilesSummaryResult } from '@/components/build/BuildChangedFilesSummaryCard';
+import { BuildOperatorProgress, BuildPastProgress } from '@/components/build/BuildOperatorProgress';
+import { AgentQuestionCard } from '@/components/tasks/AgentQuestionCard';
+import { useAgentQuestionForTask } from '@/stores/agentQuestionStore';
 import {
 BUILD_RECIPE_CATEGORIES,
 BUILD_RECIPES,
@@ -68,6 +82,11 @@ import { type SlashCommandDefinition } from '@/lib/slash-commands';
 import { cn } from '@/lib/utils';
 import { useAgentStore } from '@/stores/agentStore';
 import { useSavedPromptsStore } from '@/stores/savedPromptsStore';
+import { BuildToolsBar, useBuildToolsPanel } from '@/components/build/BuildToolsBar';
+import '@/components/build/build-workspace.css';
+import BuildRuntimeControls from '@/components/build/BuildRuntimeControls';
+import { LayoutGrid } from 'lucide-react';
+import { BuildAgentSlot, BuildFooterSlot } from '@/components/layout/BuildNavigation';
 import { useTopBarControls } from '@/stores/topBarControlsStore';
 import { useUsageProjectStore } from '@/stores/usageProjectStore';
 import type {
@@ -136,11 +155,8 @@ Edit3,
 ExternalLink,
 Eye,
 FileDiff,
-FilePlus,
 FileText,
-Folder,
 FolderOpen,
-FolderPlus,
 GitBranch,
 Github,
 GripVertical,
@@ -161,6 +177,7 @@ RefreshCw,
 RotateCcw,
 Save,
 Scissors,
+SlidersHorizontal,
 Search,
 Square,
 Star,
@@ -181,7 +198,7 @@ import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useStat
 import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import { AnswerScope, interactiveMarkdownComponents } from '../components/chat/InteractiveAnswer';
-import PreviewComparison from '../components/build/PreviewComparison';
+import BuildPreviewPane from '../components/build/BuildPreviewPane';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import remarkGfm from 'remark-gfm';
@@ -199,11 +216,11 @@ const PROVIDER_LABELS: Record<string, string> = {
 };
 const BUILD_CENTER_PANEL_MIN_HEIGHT = 180;
 const BUILD_LOWER_PANEL_MIN_HEIGHT = 160;
-const BUILD_CENTER_PANEL_SPLITTER_HEIGHT = 8;
-const BUILD_WORKSPACE_PANEL_DEFAULT_WIDTH = 280;
+const BUILD_TOOLS_HEADER_HEIGHT = 46;
+const BUILD_WORKSPACE_PANEL_DEFAULT_WIDTH = Math.min(320, Math.max(220, Math.round(window.innerWidth / 6)));
 const BUILD_WORKSPACE_PANEL_MIN_WIDTH = 220;
 const BUILD_WORKSPACE_PANEL_MAX_WIDTH = 520;
-const BUILD_OPERATOR_PANEL_DEFAULT_WIDTH = 420;
+const BUILD_OPERATOR_PANEL_DEFAULT_WIDTH = Math.min(620, Math.max(360, Math.round(window.innerWidth * 0.32)));
 const BUILD_OPERATOR_PANEL_MIN_WIDTH = 320;
 const BUILD_OPERATOR_PANEL_MAX_WIDTH = 720;
 const BUILD_TERMINAL_PANEL_DEFAULT_WIDTH = 460;
@@ -216,7 +233,6 @@ const BUILD_RUNNING_GIT_DIFF_MAX_CHARS = 80_000;
 const BUILD_TOOL_STATE_MESSAGE_SCAN_LIMIT = 80;
 const BUILD_LOWER_PANEL_GRID_GAP = 12;
 const BUILD_RUNTIME_GET_WORKSPACE_SWITCH_ERROR = "Error invoking remote method 'build-mode:runtime:get': Error: Cannot switch workspace path while process is running. Stop runtime first.";
-const BUILD_HOVER_TOOLTIP_ATTR = 'data-build-hover-tooltip';
 const BUILD_RESTORED_RUNTIME_LOG_LIMIT = 250;
 
 type BuildSectionKey = 'workspace' | 'runtimePreview' | 'terminal' | 'runtimeLogs' | 'diff';
@@ -1497,15 +1513,6 @@ function getBuildReviewDiffSignature(diff: BuildWorkspaceDiff | null): string | 
   ].join('::');
 }
 
-type BuildWorkspaceDiffFileEntry = NonNullable<BuildWorkspaceDiff['files']>[number];
-
-interface BuildChangedFileSummary {
-  relativePath: string;
-  changeType?: BuildWorkspaceDiffFileEntry['changeType'];
-  addedLines: number;
-  deletedLines: number;
-}
-
 type BuildDiffLineKind = 'context' | 'added' | 'deleted' | 'empty';
 
 interface BuildSideBySideDiffLine {
@@ -1518,12 +1525,6 @@ interface BuildSideBySideDiffRow {
   id: string;
   before: BuildSideBySideDiffLine;
   after: BuildSideBySideDiffLine;
-}
-
-interface BuildChangedFilesSummaryResult {
-  files: BuildChangedFileSummary[];
-  totalAddedLines: number;
-  totalDeletedLines: number;
 }
 
 interface BuildChangedFilesSummaryMessagePayload {
@@ -2401,99 +2402,6 @@ function appendBuildChangedFilesSummaryMessage(
   ];
 }
 
-function BuildChangedFilesSummaryCard({
-  summary,
-  canUndo,
-  undoBusy,
-  onUndo,
-  onReview,
-  className,
-}: {
-  summary: BuildChangedFilesSummaryResult;
-  canUndo: boolean;
-  undoBusy: boolean;
-  onUndo: () => void;
-  onReview: (relativePath?: string) => void;
-  className?: string;
-}) {
-  if (summary.files.length === 0) return null;
-
-  return (
-    <div className={cn('rounded-xl border border-border/70 bg-background/80 p-3 shadow-sm', className)}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground">
-            <FileDiff className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-foreground">
-              Edited {summary.files.length} file{summary.files.length === 1 ? '' : 's'}
-            </div>
-            <div className="mt-0.5 text-xs font-medium">
-              <span className="text-emerald-500">+{summary.totalAddedLines}</span>
-              <span className="mx-1 text-muted-foreground"> </span>
-              <span className="text-red-500">-{summary.totalDeletedLines}</span>
-            </div>
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-8 gap-1.5 px-2 text-xs"
-            disabled={!canUndo || undoBusy}
-            onClick={onUndo}
-            title={canUndo ? 'Undo pending Build changes and restore the captured baseline.' : 'Undo is available while a Build preview or approval baseline is active.'}
-          >
-            {undoBusy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RotateCcw className="h-3.5 w-3.5" />
-            )}
-            Undo
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 px-3 text-xs"
-            onClick={() => onReview()}
-            title="Open the Changes & Git review panel."
-          >
-            Review
-          </Button>
-        </div>
-      </div>
-      <div className="mt-3 divide-y divide-border/50 overflow-hidden rounded-md border border-border/50 bg-muted/10">
-        {summary.files.slice(0, 6).map((file) => (
-          <button
-            key={`changed-summary-${file.relativePath}`}
-            type="button"
-            className="flex w-full items-center justify-between gap-4 px-3 py-2 text-left text-xs hover:bg-muted/40"
-            onClick={() => onReview(file.relativePath)}
-            title={file.relativePath}
-          >
-            <span className="min-w-0 truncate text-foreground">{file.relativePath}</span>
-            <span className="shrink-0 font-medium">
-              <span className="text-emerald-500">+{file.addedLines}</span>
-              <span className="text-muted-foreground"> </span>
-              <span className="text-red-500">-{file.deletedLines}</span>
-            </span>
-          </button>
-        ))}
-        {summary.files.length > 6 ? (
-          <button
-            type="button"
-            className="w-full px-3 py-2 text-left text-xs text-muted-foreground hover:bg-muted/40 hover:text-foreground"
-            onClick={() => onReview()}
-          >
-            +{summary.files.length - 6} more file{summary.files.length - 6 === 1 ? '' : 's'}
-          </button>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 function formatBuildGitRepositoryState(summary: BuildGitSummary | null): string {
   if (!summary) return 'Checking Git';
   if (!summary.git.available) return 'Git unavailable';
@@ -2907,6 +2815,9 @@ function areTaskMessagesRenderEquivalent(a: TaskMessage, b: TaskMessage): boolea
     && a.type === b.type
     && a.content === b.content
     && a.toolName === b.toolName
+    && a.toolExecution?.status === b.toolExecution?.status
+    && a.toolExecution?.callId === b.toolExecution?.callId
+    && a.toolExecution?.exitCode === b.toolExecution?.exitCode
     && a.timestamp === b.timestamp
     && areTaskAttachmentsEquivalent(a.attachments, b.attachments);
 }
@@ -3250,61 +3161,11 @@ function formatSelectedModelBadgeLabel(model: SelectedModel | null | undefined):
   return providerLabel ? `${providerLabel}: ${modelName}` : modelName;
 }
 
-interface ParsedPlanItem {
-  id: string;
-  content: string;
-  status?: string;
-  priority?: string;
-}
-
-function parsePlanItemsFromAssistantContent(content: string): ParsedPlanItem[] | null {
-  const raw = String(content || '').trim();
-  if (!raw) return null;
-
-  const candidates: string[] = [raw];
-  const fencedMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fencedMatch?.[1]) {
-    candidates.unshift(fencedMatch[1].trim());
-  }
-
-  for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate) as unknown;
-      if (!Array.isArray(parsed)) continue;
-      const items: ParsedPlanItem[] = [];
-      for (let idx = 0; idx < parsed.length; idx += 1) {
-        const entry = parsed[idx];
-        if (!entry || typeof entry !== 'object') return null;
-        const record = entry as Record<string, unknown>;
-        const text = typeof record.content === 'string' ? record.content.trim() : '';
-        if (!text) return null;
-        items.push({
-          id: typeof record.id === 'string' && record.id.trim() ? record.id.trim() : String(idx + 1),
-          content: text,
-          status: typeof record.status === 'string' ? record.status.trim().toLowerCase() : undefined,
-          priority: typeof record.priority === 'string' ? record.priority.trim().toLowerCase() : undefined,
-        });
-      }
-      return items.length > 0 ? items : null;
-    } catch {
-      // Try next parse candidate.
-    }
-  }
-
-  return null;
-}
-
 function renderPlanStatusIcon(status?: string) {
   if (status === 'completed') return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />;
   if (status === 'in_progress') return <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-600" />;
   if (status === 'failed' || status === 'blocked') return <AlertCircle className="h-3.5 w-3.5 text-destructive" />;
   return <Circle className="h-3.5 w-3.5 text-muted-foreground" />;
-}
-
-function formatPlanStatusLabel(status?: string): string {
-  if (!status) return 'pending';
-  if (status === 'in_progress') return 'in progress';
-  return status.replace(/_/g, ' ');
 }
 
 function getEditorLanguageExtensions(filePath: string | null | undefined): Extension[] {
@@ -3322,6 +3183,7 @@ function getEditorLanguageExtensions(filePath: string | null | undefined): Exten
 
 type BuildAssistantMessageItemProps = {
   message: TaskMessage;
+  agent?: ComponentProps<typeof TaskJourney>['agent'];
   hideReasoning?: boolean;
   messageVersion: string;
   copied: boolean;
@@ -3349,6 +3211,7 @@ type BuildRuntimeLogRowProps = {
 
 const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
   message,
+  agent,
   hideReasoning = false,
   copied,
   expandedToolMessage,
@@ -3385,6 +3248,7 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
   );
   const isUserPanelMessage = message.type === 'user' && !isBuildModeGoalPanelMessage(message);
   const isToolMessage = message.type === 'tool';
+  const appAction = isToolMessage && appConnectorLabel(message.toolName,message.toolInput);
   const toolPreview = isToolMessage ? getCollapsedToolMessageContent(message.content || '') : null;
   const renderedToolContent = isToolMessage && !expandedToolMessage && toolPreview
     ? toolPreview.preview
@@ -3406,7 +3270,8 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
     <BuildTooltip content={copied ? 'Copied' : 'Copy message'}>
       <button
         type="button"
-        className="rounded p-1 text-muted-foreground/80 opacity-0 transition-opacity duration-150 hover:bg-muted hover:text-foreground group-hover:opacity-100"
+        aria-label={copied ? 'Copied' : 'Copy message'}
+        className="rounded p-1 text-muted-foreground/80 opacity-0 transition-opacity duration-150 hover:bg-muted hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
         onClick={() => onCopy(message.id, content)}
       >
         {copied ? (
@@ -3422,7 +3287,8 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
     <BuildTooltip content="Open final answer in a larger view">
       <button
         type="button"
-        className="rounded p-1 text-muted-foreground/80 opacity-0 transition-opacity duration-150 hover:bg-muted hover:text-foreground group-hover:opacity-100"
+        aria-label="Open final answer in a larger view"
+        className="rounded p-1 text-muted-foreground/80 opacity-0 transition-opacity duration-150 hover:bg-muted hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100"
         onClick={() => setAnswerPopoutOpen(true)}
       >
         <Maximize2 className="h-3.5 w-3.5" />
@@ -3434,8 +3300,9 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
     <BuildTooltip content="Save final answer as a note on a project work item">
       <button
         type="button"
+        aria-label="Save final answer as a note on a project work item"
         className={cn(
-          'rounded p-1 text-muted-foreground/80 opacity-0 transition-opacity duration-150 hover:bg-muted hover:text-foreground group-hover:opacity-100',
+          'rounded p-1 text-muted-foreground/80 opacity-0 transition-opacity duration-150 hover:bg-muted hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100',
           savingProjectNote ? 'opacity-100' : null
         )}
         disabled={savingProjectNote}
@@ -3450,8 +3317,9 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
     <BuildTooltip content="Save final answer as a Rich Text File">
       <button
         type="button"
+        aria-label="Save final answer as a Rich Text File"
         className={cn(
-          'rounded p-1 text-muted-foreground/80 opacity-0 transition-opacity duration-150 hover:bg-muted hover:text-foreground group-hover:opacity-100',
+          'rounded p-1 text-muted-foreground/80 opacity-0 transition-opacity duration-150 hover:bg-muted hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100',
           savingRtf ? 'opacity-100' : null
         )}
         disabled={savingRtf}
@@ -3480,14 +3348,15 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
         <div
           className={cn(
             proseClasses,
+            !muted && (isUserPanelMessage || isAssistantMessage) && 'text-sm leading-relaxed [overflow-wrap:anywhere] prose-p:leading-relaxed',
             muted
               ? 'text-muted-foreground prose-p:text-muted-foreground prose-li:text-muted-foreground prose-strong:text-muted-foreground prose-em:text-muted-foreground'
               : null
           )}
         >
-          <AnswerScope.Provider value={message.id}><AnswerHighlight messageId={message.id}><ReactMarkdown remarkPlugins={[remarkGfm]} components={isToolMessage ? undefined : interactiveMarkdownComponents}>
-            {normalizeMarkdownTables(content)}
-          </ReactMarkdown></AnswerHighlight></AnswerScope.Provider>
+          <AnswerScope.Provider value={message.id}><AnswerHighlight messageId={message.id}>{isAssistantMessage && !isToolMessage
+            ? <RichMarkdown>{normalizeMarkdownTables(content)}</RichMarkdown>
+            : <ReactMarkdown remarkPlugins={[remarkGfm]} components={isToolMessage ? undefined : interactiveMarkdownComponents}>{normalizeMarkdownTables(content)}</ReactMarkdown>}</AnswerHighlight></AnswerScope.Provider>
           {canExpandToolMessage ? (
             <div className="mt-2">
               <button
@@ -3529,66 +3398,108 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
     attachContentRef: boolean,
     muted = false,
     showCopy = true
-  ) => (
-    <div
-      className={cn(
-        'group rounded-md border border-border/60 bg-background px-2 py-1.5',
-        isUserPanelMessage ? 'ml-3 border-primary/35 bg-primary/10' : null,
-        isRelayedSubagentCompletion
-          ? 'border-emerald-500/45 bg-card text-card-foreground shadow-[0_10px_34px_rgba(16,185,129,0.16)] ring-1 ring-emerald-500/15'
-          : null,
-        muted ? 'bg-muted/30 text-muted-foreground' : null,
-      )}
-    >
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <div
-          className={cn(
-            'flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted-foreground',
-            isUserPanelMessage ? 'text-primary/90' : null,
-            isRelayedSubagentCompletion ? 'font-semibold text-emerald-700 dark:text-emerald-300' : null,
-          )}
-        >
-          {muted ? <Brain className="h-3.5 w-3.5" /> : null}
-          {isRelayedSubagentCompletion ? <CheckCircle2 className="h-3.5 w-3.5" /> : null}
-          {label}
+  ) => {
+    if (isUserPanelMessage) {
+      return (
+        <div className="group relative ml-auto w-fit min-w-0 max-w-[88%] rounded-2xl rounded-tr-md bg-primary/10 px-3.5 py-1.5 dark:bg-teal-300/15">
+          <span className="sr-only">{label}</span>
+          {renderPlanOrMarkdown(content, items, attachContentRef)}
+          <div className="absolute right-full top-1 mr-1">{renderCopyButton(content)}</div>
         </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          {isAssistantMessage && !muted && content.trim() ? renderSaveProjectNoteButton(content) : null}
-          {isAssistantMessage && !muted && content.trim() ? renderSaveRtfButton(content) : null}
-          {isAssistantMessage && !muted && content.trim() ? renderPopoutButton() : null}
-          {showCopy ? renderCopyButton(content) : null}
-        </div>
+      );
+    }
+    const tools = (
+      <div className="flex shrink-0 items-center gap-0.5">
+        {isAssistantMessage && !muted && content.trim() && <>
+          {renderSaveProjectNoteButton(content)}
+          {renderSaveRtfButton(content)}
+          {renderPopoutButton()}
+        </>}
+        {showCopy && renderCopyButton(content)}
       </div>
-      {isRelayedSubagentCompletion ? (
-        <div className="mb-2 flex items-center gap-2 rounded-lg border border-emerald-500/20 bg-background/75 px-2.5 py-2 text-card-foreground">
-          <AgentCharacterButton target={{ ...relayedSubagentMeta!, messageId: message.id }} aria-label={`Open agent card for ${relayedSubagentAgentName || relayedSubagentMeta?.childAgentId || 'Subagent'}`}
-            className={cn(
-              'flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden border border-border/70 bg-muted/70',
-              relayedSubagentFrameClass
-            )}
-            style={{ backgroundColor: relayedSubagentAgentAvatarColor ? `${relayedSubagentAgentAvatarColor}18` : undefined }}
+    );
+    if (isAssistantMessage && !muted && !isRelayedSubagentCompletion) {
+      return (
+        <div className="group flex min-w-0 items-start gap-2.5">
+          <AgentCharacterButton
+            target={{ messageId: message.id }}
+            aria-label={`Open agent card for ${agent?.name || 'Assistant'}`}
+            className="mt-0.5 flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary/10"
           >
             <AgentAvatarIcon
-              avatar={relayedSubagentAgentAvatar}
-              color={relayedSubagentAgentAvatarColor || 'hsl(var(--primary))'}
-              imageDataUrl={relayedSubagentAgentAvatarImageDataUrl}
-              className={isPictureAvatar(relayedSubagentAgentAvatar, relayedSubagentAgentAvatarImageDataUrl) ? 'h-full w-full' : 'h-5 w-5'}
+              avatar={agent?.avatar}
+              color={agent?.avatarColor || 'hsl(var(--primary))'}
+              imageDataUrl={agent?.avatarImageDataUrl}
+              className={isPictureAvatar(agent?.avatar, agent?.avatarImageDataUrl) ? 'size-full' : 'size-5'}
             />
           </AgentCharacterButton>
-          <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-foreground">
-              {relayedSubagentAgentName || relayedSubagentMeta?.childAgentId || 'Subagent'}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate text-sm font-semibold">{agent?.name || 'Assistant'}</span>
+              {tools}
             </div>
-            <div className="truncate text-xs text-muted-foreground">
-              {[relayedSubagentAgentRoleName, relayedSubagentLabel].filter(Boolean).join(' • ') || 'Subagent'}
+            {renderPlanOrMarkdown(content, items, attachContentRef)}
+            <div className="flex justify-end">
+              <AnswerActions compact messageId={message.id} content={content} />
             </div>
           </div>
         </div>
-      ) : null}
-      {renderPlanOrMarkdown(content, items, attachContentRef, muted)}
-      {isAssistantMessage && !muted && <AnswerActions compact messageId={message.id} content={content} />}
-    </div>
-  );
+      );
+    }
+    return (
+      <div
+        className={cn(
+          'group rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5',
+          isRelayedSubagentCompletion
+            ? 'border-emerald-500/45 bg-card text-card-foreground shadow-[0_10px_34px_rgba(16,185,129,0.16)] ring-1 ring-emerald-500/15'
+            : null,
+          muted ? 'bg-muted/30 text-muted-foreground' : null,
+        )}
+      >
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <div
+            className={cn(
+              'flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted-foreground',
+              isRelayedSubagentCompletion ? 'font-semibold text-emerald-700 dark:text-emerald-300' : null,
+            )}
+          >
+            {muted ? <Brain className="h-3.5 w-3.5" /> : null}
+            {isRelayedSubagentCompletion ? <CheckCircle2 className="h-3.5 w-3.5" /> : null}
+            {label}
+          </div>
+          {tools}
+        </div>
+        {isRelayedSubagentCompletion ? (
+          <div className="mb-2 flex items-center gap-2 rounded-lg border border-emerald-500/20 bg-background/75 px-2.5 py-2 text-card-foreground">
+            <AgentCharacterButton target={{ ...relayedSubagentMeta!, messageId: message.id }} aria-label={`Open agent card for ${relayedSubagentAgentName || relayedSubagentMeta?.childAgentId || 'Subagent'}`}
+              className={cn(
+                'flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden border border-border/70 bg-muted/70',
+                relayedSubagentFrameClass
+              )}
+              style={{ backgroundColor: relayedSubagentAgentAvatarColor ? `${relayedSubagentAgentAvatarColor}18` : undefined }}
+            >
+              <AgentAvatarIcon
+                avatar={relayedSubagentAgentAvatar}
+                color={relayedSubagentAgentAvatarColor || 'hsl(var(--primary))'}
+                imageDataUrl={relayedSubagentAgentAvatarImageDataUrl}
+                className={isPictureAvatar(relayedSubagentAgentAvatar, relayedSubagentAgentAvatarImageDataUrl) ? 'h-full w-full' : 'h-5 w-5'}
+              />
+            </AgentCharacterButton>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold text-foreground">
+                {relayedSubagentAgentName || relayedSubagentMeta?.childAgentId || 'Subagent'}
+              </div>
+              <div className="truncate text-xs text-muted-foreground">
+                {[relayedSubagentAgentRoleName, relayedSubagentLabel].filter(Boolean).join(' • ') || 'Subagent'}
+              </div>
+            </div>
+          </div>
+        ) : null}
+        {renderPlanOrMarkdown(content, items, attachContentRef, muted)}
+        {isAssistantMessage && !muted && <AnswerActions compact messageId={message.id} content={content} />}
+      </div>
+    );
+  };
 
   const renderAnswerPopoutDialog = () => {
     if (!isAssistantMessage || !assistantAnswerContent.trim()) return null;
@@ -3692,9 +3603,7 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
                   'text-sm leading-relaxed prose-p:my-2 prose-li:my-1 prose-code:text-xs'
                 )}
               >
-                <AnswerScope.Provider value={message.id}><AnswerHighlight messageId={message.id}><ReactMarkdown remarkPlugins={[remarkGfm]} components={interactiveMarkdownComponents}>
-                  {normalizeMarkdownTables(assistantAnswerContent)}
-                </ReactMarkdown></AnswerHighlight></AnswerScope.Provider>
+                <AnswerScope.Provider value={message.id}><AnswerHighlight messageId={message.id}><RichMarkdown>{normalizeMarkdownTables(assistantAnswerContent)}</RichMarkdown></AnswerHighlight></AnswerScope.Provider>
               </div>
             )}
           </div>
@@ -3702,6 +3611,8 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
       </Dialog>
     );
   };
+
+  if (appAction) return <AppConnectorActivityRow label={appAction} message={message} />;
 
   if (hasAssistantReasoning) {
     return (
@@ -3728,6 +3639,7 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
   );
 }, (prev, next) => (
   prev.message === next.message
+  && prev.agent === next.agent
   && prev.hideReasoning === next.hideReasoning
   && prev.messageVersion === next.messageVersion
   && prev.copied === next.copied
@@ -3949,7 +3861,6 @@ export default function BuildPage() {
   const [activePresetId, setActivePresetId] = useState<string | undefined>(undefined);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [sectionsDropdownOpen, setSectionsDropdownOpen] = useState(false);
-  const [presetDropdownOpen, setPresetDropdownOpen] = useState(false);
   const [presetsLoaded, setPresetsLoaded] = useState(false);
   const [workspacePathReady, setWorkspacePathReady] = useState(false);
   const [presetNameInput, setPresetNameInput] = useState('');
@@ -3986,10 +3897,10 @@ export default function BuildPage() {
   const [workspaceTree, setWorkspaceTree] = useState<BuildFileTreeNode | null>(null);
   const [editorTabs, setEditorTabs] = useState<BuildEditorTab[]>([]);
   const [activeEditorTabKey, setActiveEditorTabKey] = useState<string | null>(null);
+  const [answerPreview, setAnswerPreview] = useState<{ language:string; source:string; title:string }>();
   const [centerPanelView, setCenterPanelView] = useState<'preview' | 'editor'>('preview');
   const [runtimeScreenshotSelecting, setRuntimeScreenshotSelecting] = useState(false);
   const [runtimeScreenshotCapturing, setRuntimeScreenshotCapturing] = useState(false);
-  const [runtimeScreenshotCaptureMenuOpen, setRuntimeScreenshotCaptureMenuOpen] = useState(false);
   const [runtimeScreenshotEditor, setRuntimeScreenshotEditor] = useState<RuntimeScreenshotEditorState | null>(null);
   const [runtimeScreenshotEditorFullscreen, setRuntimeScreenshotEditorFullscreen] = useState(false);
   const [runtimeScreenshotEditorZoom, setRuntimeScreenshotEditorZoom] = useState(1);
@@ -4084,14 +3995,32 @@ export default function BuildPage() {
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historySessions, setHistorySessions] = useState<BuildTaskSessionListItem[]>([]);
   const [activeHistorySessionId, setActiveHistorySessionId] = useState<string | null>(null);
+  const answerScope = JSON.stringify([activeAgentId,workspaceRelativePath,activeHistorySessionId]);
+  const answerScopeRef = useRef(answerScope);
+  answerScopeRef.current = answerScope;
+  useEffect(()=>setAnswerPreview(undefined),[answerScope]);
   const { checkpoints, pendingDiffBaselineId, capture: captureCheckpoint, select: selectCheckpoint,
     applyResolution, listError: checkpointError } = useBuildCheckpoints(activeAgentId, workspaceRelativePath, activeHistorySessionId);
-  const [draftTokenLimit, setDraftTokenLimit] = useState(DEFAULT_BUILD_TOKEN_LIMIT);
+  const [budgetHost, setBudgetHost] = useState<HTMLDivElement | null>(null);
+  const preferenceVersion = useBudgetPreferences(state => state.revision);
+  const budgetWorkspace = snapshot?.workspaceRoot || agentWorkspaceRoot || undefined;
+  const budgetKey = JSON.stringify([activeAgentId, budgetWorkspace, workspaceRelativePath]);
+  const [override, setOverride] = useState<{ key: string; policy: BuildBudgetPolicy }>();
+  const draftPolicy = useMemo(() => override?.key === budgetKey ? override.policy
+    : budgetDefaults(activeAgentId ?? undefined, budgetWorkspace),
+    [override, budgetKey, activeAgentId, budgetWorkspace, preferenceVersion]);
+  const setDraftPolicy = useCallback((policy: BuildBudgetPolicy) => setOverride({ key: budgetKey, policy }), [budgetKey]);
+  const setDraftTokenLimit = useCallback((limit: number) => setDraftPolicy(fixedBudget(limit)), [setDraftPolicy]);
+  useEffect(() => {
+    useBudgetPreferences.setState({ agentId: activeAgentId ?? undefined, workspace: budgetWorkspace });
+    return () => useBudgetPreferences.setState({ agentId: undefined, workspace: undefined });
+  }, [activeAgentId, budgetWorkspace]);
   const creatingHistorySession = useRef<Promise<string> | null>(null);
   const [activeHistoryRunTaskId, setActiveHistoryRunTaskId] = useState<string | null>(null);
   const [activeHistorySessionToken, setActiveHistorySessionToken] = useState<string | null>(null);
   const [buildHistorySessionStateReady, setBuildHistorySessionStateReady] = useState(false);
   const [aiTaskId, setAiTaskId] = useState<string | null>(null);
+  const agentQuestion = useAgentQuestionForTask(aiTaskId || activeHistoryRunTaskId);
   const [aiMessages, setAiMessages] = useState<TaskMessage[]>([]);
   const [journeyTask, setJourneyTask] = useState<Task | null>(null);
   const [scopeReview, setScopeReview] = useState<{ prompt: string; workspaceKey: string } | null>(null);
@@ -4103,8 +4032,18 @@ export default function BuildPage() {
   const scopeReviewPending = scopeReview?.workspaceKey === scopeWorkspaceKey || sourceChoicePending;
   useEffect(() => { setScopeReview(null); setSourceChoice(null); }, [scopeWorkspaceKey]);
   const usageStop = getBuildUsageStop(journeyTask);
+  const stopKind = journeyTask?.result?.buildRecoveryReview ? undefined : buildStopKind(usageStop);
+  const shellRecoveryReview = journeyTask?.status === 'interrupted' ? journeyTask.result?.buildRecoveryReview : undefined;
   const [activeBuildPromptNavigatorId, setActiveBuildPromptNavigatorId] = useState<string | null>(null);
   const [qualityCheckRun, setQualityCheckRun] = useState<BuildQualityCheckRun | null>(null);
+  // A workspace can have several Build conversations. Only attach a manual
+  // check to the session that launched it or restored it from history.
+  const checkScopeRef = useRef(scopeWorkspaceKey);
+  checkScopeRef.current = scopeWorkspaceKey;
+  const [historyCheck, setHistoryCheck] = useState<{ sessionId: string | null; run: BuildQualityCheckRun } | null>(null);
+  const sessionQualityCheck = historyCheck?.sessionId === activeHistorySessionId
+    && historyCheck.run.agentId === activeAgentId && historyCheck.run.workspaceRelativePath === workspaceRelativePath
+    ? historyCheck.run : undefined;
   const [qualityChecksBusy, setQualityChecksBusy] = useState(false);
   const [dismissedQualityCheckSuggestionKey, setDismissedQualityCheckSuggestionKey] = useState<string | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
@@ -4187,7 +4126,6 @@ export default function BuildPage() {
   const [promptComposerResetKey, setPromptComposerResetKey] = useState(0);
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
   const [runtimePreviewSectionHidden, setRuntimePreviewSectionHidden] = useState(false);
-  const [buildFingerprintCollapsed, setBuildFingerprintCollapsed] = useState(false);
   const [terminalSectionHidden, setTerminalSectionHidden] = useState(false);
   const [runtimeLogsSectionHidden, setRuntimeLogsSectionHidden] = useState(false);
   const [diffSectionHidden, setDiffSectionHidden] = useState(false);
@@ -4300,113 +4238,8 @@ export default function BuildPage() {
   const goalPromptDraftRef = useRef('');
   const aiMessagesRef = useRef<TaskMessage[]>([]);
   const restoreHistorySessionRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
-  const activeBuildTooltipElementRef = useRef<HTMLElement | null>(null);
-  const buildTooltipElementRef = useRef<HTMLDivElement | null>(null);
   const runAiGoalActionRef = useRef<(value: string, resumeBudgetPause?: boolean) => void>(() => {});
   const interruptBuildTaskActionRef = useRef<() => void>(() => {});
-
-  useEffect(() => {
-    const root = buildPageRef.current;
-    if (!root) return;
-
-    const tooltip = document.createElement('div');
-    tooltip.className = 'pointer-events-none fixed z-[90] hidden max-w-xs rounded-md border border-border/70 bg-popover px-2 py-1.5 text-[11px] leading-relaxed text-popover-foreground shadow-md whitespace-pre-line';
-    document.body.appendChild(tooltip);
-    buildTooltipElementRef.current = tooltip;
-
-    const hideTooltip = () => {
-      activeBuildTooltipElementRef.current = null;
-      tooltip.classList.add('hidden');
-      tooltip.textContent = '';
-    };
-
-    const showTooltip = (element: HTMLElement, content: string) => {
-      const rect = element.getBoundingClientRect();
-      const viewportWidth = window.innerWidth || 1280;
-      const tooltipHalfWidth = 160;
-      const clampedLeft = Math.min(
-        Math.max(rect.left + rect.width / 2, tooltipHalfWidth + 12),
-        viewportWidth - tooltipHalfWidth - 12
-      );
-      const showBelow = rect.top < 120;
-
-      activeBuildTooltipElementRef.current = element;
-      tooltip.textContent = content;
-      tooltip.style.left = `${clampedLeft}px`;
-      tooltip.style.top = `${showBelow ? rect.top + 18 : Math.max(12, rect.top - 12)}px`;
-      tooltip.style.transform = showBelow ? 'translateX(-50%)' : 'translate(-50%, -100%)';
-      tooltip.classList.remove('hidden');
-    };
-
-    const resolveTooltipElement = (target: EventTarget | null): HTMLElement | null => {
-      if (!(target instanceof Element)) return null;
-      const element = target.closest(`[${BUILD_HOVER_TOOLTIP_ATTR}], [title]`);
-      if (!(element instanceof HTMLElement)) return null;
-
-      const title = element.getAttribute('title');
-      if (title && !element.hasAttribute(BUILD_HOVER_TOOLTIP_ATTR)) {
-        element.setAttribute(BUILD_HOVER_TOOLTIP_ATTR, title);
-        element.removeAttribute('title');
-      }
-
-      return element;
-    };
-
-    const updateTooltipTarget = (target: EventTarget | null) => {
-      const element = resolveTooltipElement(target);
-      if (!element) {
-        hideTooltip();
-        return;
-      }
-
-      const content = element.getAttribute(BUILD_HOVER_TOOLTIP_ATTR);
-      if (!content) {
-        hideTooltip();
-        return;
-      }
-
-      if (activeBuildTooltipElementRef.current === element) {
-        return;
-      }
-
-      showTooltip(element, content);
-    };
-
-    const handleMouseOver = (event: MouseEvent) => {
-      updateTooltipTarget(event.target);
-    };
-    const handleMouseOut = (event: MouseEvent) => {
-      const relatedTarget = event.relatedTarget instanceof Node ? event.relatedTarget : null;
-      const currentTarget = event.target instanceof Element
-        ? resolveTooltipElement(event.target)
-        : null;
-      if (!currentTarget) {
-        hideTooltip();
-        return;
-      }
-      if (relatedTarget && currentTarget.contains(relatedTarget)) {
-        return;
-      }
-      hideTooltip();
-    };
-    const handleScroll = () => {
-      if (!activeBuildTooltipElementRef.current) return;
-      hideTooltip();
-    };
-
-    root.addEventListener('mouseover', handleMouseOver);
-    root.addEventListener('mouseout', handleMouseOut);
-    window.addEventListener('scroll', handleScroll, true);
-
-    return () => {
-      root.removeEventListener('mouseover', handleMouseOver);
-      root.removeEventListener('mouseout', handleMouseOut);
-      window.removeEventListener('scroll', handleScroll, true);
-      buildTooltipElementRef.current = null;
-      tooltip.remove();
-      activeBuildTooltipElementRef.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     aiMessagesRef.current = aiMessages;
@@ -4429,13 +4262,33 @@ export default function BuildPage() {
   }, [loadUsageProjects]);
 
   const buildPanelMessages = useMemo(() => collectAssistantMessages(aiMessages), [aiMessages]);
+  const buildWorking = aiBusy || autoRepairBusy;
+  const buildProgress = useMemo(() => summarizeBuildProgress(buildPanelMessages, buildWorking), [buildPanelMessages, buildWorking]);
+  const latestAnswerChanges = useMemo(() => {
+    for (let i=buildPanelMessages.length-1;i>=0;i--) {
+      const row = buildPanelMessages[i];
+      if (row.type === 'user') break;
+      const changes = parseBuildChangedFilesSummaryMessage(row);
+      if (changes) return changes;
+    }
+  }, [buildPanelMessages]);
+  const latestAnswerCheckpoint = latestAnswerChanges?.baselineId;
+  const verifiedOutputs = buildWorking ? undefined : journeyTask?.result?.buildDeliverableChecks;
+  const showUnfinishedOutputsAction = !buildWorking && journeyTask?.status === 'interrupted'
+    && verifiedOutputs?.some(check => !check.passed);
+  const buildBlocker = usageStop || (journeyTask?.status === 'interrupted' && journeyTask.result?.error !== 'Aborted'
+    ? journeyTask.result?.error : undefined);
   const {
     messages: assistantMessages, disclosures: activityDisclosures, hiddenMessages,
     hiddenReasoning, toggleTurn: toggleActivityTurn, findMessageIndex: findBuildMessageIndex,
   } = useActivityBubbleView({
     mode: 'build', agentId: activeAgentId, conversationId: activeHistorySessionId, messages: buildPanelMessages,
-    working: aiBusy || autoRepairBusy,
+    working: buildWorking,
+    isAlwaysVisible: isBuildChangedFilesSummaryMessage,
   });
+  const progressRows = useMemo(() => buildProgressRows(
+    buildPanelMessages, assistantMessages, hiddenMessages, buildWorking, isBuildChangedFilesSummaryMessage,
+  ), [buildPanelMessages, assistantMessages, hiddenMessages, buildWorking]);
   const buildToolStateMessages = useMemo(
     () => buildPanelMessages.length > BUILD_TOOL_STATE_MESSAGE_SCAN_LIMIT
       ? buildPanelMessages.slice(-BUILD_TOOL_STATE_MESSAGE_SCAN_LIMIT)
@@ -4576,6 +4429,16 @@ export default function BuildPage() {
     const params = new URLSearchParams(location.search);
     return params.get('sessionId')?.trim() || null;
   }, [location.search]);
+  const toolVisibility = {
+    terminal: !terminalSectionHidden,
+    runtimeLogs: !runtimeLogsSectionHidden,
+    diff: !diffSectionHidden,
+  };
+  const { activeTool, expandedTools, sideBySide: splitTools, selectTool, resetPanel, togglePanel } =
+    useBuildToolsPanel(toolVisibility, runtimePreviewSectionHidden);
+  const displayTerminal = expandedTools && !terminalSectionHidden && (splitTools || activeTool === 'terminal');
+  const displayLogs = expandedTools && !runtimeLogsSectionHidden && (splitTools || activeTool === 'runtimeLogs');
+  const displayDiff = expandedTools && !diffSectionHidden && (splitTools || activeTool === 'diff');
   const hasVisibleBuildLowerPanel = !terminalSectionHidden || !runtimeLogsSectionHidden || !diffSectionHidden;
   const hasVisibleBuildCenterArea = !runtimePreviewSectionHidden || hasVisibleBuildLowerPanel;
   const visibleBuildLowerPanelCount = [
@@ -4584,15 +4447,12 @@ export default function BuildPage() {
     !diffSectionHidden,
   ].filter(Boolean).length;
   const buildMainGridTemplate = useMemo(() => {
-    const operatorColumn = `${operatorPanelWidth}px`;
-    if (!hasVisibleBuildCenterArea) {
-      return leftPanelCollapsed
-        ? 'minmax(0, 1fr)'
-        : `${workspacePanelWidth}px minmax(${BUILD_OPERATOR_PANEL_MIN_WIDTH}px, 1fr)`;
-    }
-    return leftPanelCollapsed
-      ? `minmax(0, 1fr) ${operatorColumn}`
-      : `${workspacePanelWidth}px minmax(0, 1fr) ${operatorColumn}`;
+    // Limit oversized saved widths on smaller windows without changing the saved layout.
+    const workspace = 'min(' + workspacePanelWidth + 'px, max(220px, min(30%, 100% - 680px)))';
+    const remaining = leftPanelCollapsed ? '100%' : '100% - ' + workspace;
+    const operator = 'min(' + operatorPanelWidth + 'px, max(320px, ' + remaining + ' - 360px))';
+    const center = hasVisibleBuildCenterArea ? 'minmax(0, 1fr) ' + operator : 'minmax(0, 1fr)';
+    return leftPanelCollapsed ? center : workspace + ' ' + center;
   }, [hasVisibleBuildCenterArea, leftPanelCollapsed, operatorPanelWidth, workspacePanelWidth]);
   const buildLowerPanelGridTemplate = useMemo(() => {
     const visibleSections = [
@@ -4612,7 +4472,8 @@ export default function BuildPage() {
         + (!runtimeLogsSectionHidden ? BUILD_RUNTIME_LOGS_PANEL_MIN_WIDTH : 0)
         + (!diffSectionHidden ? BUILD_DIFF_PANEL_MIN_WIDTH : 0);
       if (availableTrackWidth < reserves) {
-        return visibleSections.map(() => 'minmax(0, 1fr)').join(' ');
+        const minWidth = { terminal: BUILD_TERMINAL_PANEL_MIN_WIDTH, logs: BUILD_RUNTIME_LOGS_PANEL_MIN_WIDTH, diff: BUILD_DIFF_PANEL_MIN_WIDTH };
+        return visibleSections.map(section => 'minmax(' + minWidth[section] + 'px, 1fr)').join(' ');
       }
 
       if (!terminalSectionHidden && !runtimeLogsSectionHidden && !diffSectionHidden) {
@@ -4699,6 +4560,15 @@ export default function BuildPage() {
       });
     }
   }, []);
+  const toggleSplitTools = useCallback(() => {
+    if (!splitTools) {
+      setBuildSectionHidden('terminal', false);
+      setBuildSectionHidden('runtimeLogs', false);
+      setBuildSectionHidden('diff', false);
+    }
+    selectTool('split');
+    setSectionsDropdownOpen(false);
+  }, [selectTool, setBuildSectionHidden, splitTools]);
   const toggleHiddenSectionLock = useCallback((section: BuildSectionKey) => {
     const isLocked = Boolean(hiddenSectionLocks[section]);
     if (!isLocked) {
@@ -4789,7 +4659,7 @@ export default function BuildPage() {
     }
     const maxHeight = Math.max(
       BUILD_LOWER_PANEL_MIN_HEIGHT,
-      resolvedContainerHeight - BUILD_CENTER_PANEL_MIN_HEIGHT - BUILD_CENTER_PANEL_SPLITTER_HEIGHT
+      resolvedContainerHeight - BUILD_CENTER_PANEL_MIN_HEIGHT - BUILD_TOOLS_HEADER_HEIGHT
     );
     return Math.min(Math.max(nextHeight, BUILD_LOWER_PANEL_MIN_HEIGHT), maxHeight);
   }, []);
@@ -4822,7 +4692,7 @@ export default function BuildPage() {
   const handleWorkspacePanelResizeStart = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
     const startX = event.clientX;
-    const startWidth = workspacePanelWidthRef.current;
+    const startWidth = event.currentTarget.parentElement?.offsetWidth || workspacePanelWidthRef.current;
     const previousCursor = document.body.style.cursor;
     const previousUserSelect = document.body.style.userSelect;
 
@@ -4851,7 +4721,7 @@ export default function BuildPage() {
   const handleOperatorPanelResizeStart = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
     const startX = event.clientX;
-    const startWidth = operatorPanelWidthRef.current;
+    const startWidth = event.currentTarget.parentElement?.offsetWidth || operatorPanelWidthRef.current;
     const previousCursor = document.body.style.cursor;
     const previousUserSelect = document.body.style.userSelect;
 
@@ -5231,6 +5101,19 @@ export default function BuildPage() {
     currentDiffSignature
     && qualityCheckRun?.diffSignature
     && qualityCheckRun.diffSignature === currentDiffSignature
+  );
+  const currentWorkspaceChecks = qualityCheckRun?.agentId === activeAgentId
+    && qualityCheckRun?.workspaceRelativePath === workspaceRelativePath
+    ? manualCheckForTurn(qualityCheckRun, buildProgress, currentDiffSignature) : undefined;
+  const latestProgress = (
+    <BuildOperatorProgress
+      key={JSON.stringify([activeHistorySessionId, buildProgress.promptId])}
+      plan={buildProgress.plan}
+      checks={buildProgress.checks}
+      outputs={verifiedOutputs}
+      projectRun={manualCheckForTurn(sessionQualityCheck, buildProgress, currentDiffSignature)}
+      working={buildWorking}
+    />
   );
   const shouldSuggestQualityChecks = Boolean(
     currentDiffSignature
@@ -6173,7 +6056,9 @@ export default function BuildPage() {
       setSelectedUsageProject('build', session.execution.usageProjectId || null);
       startTransition(() => {
         setAiMessages(restoredMessages);
-        setQualityCheckRun(session.execution.latestQualityCheckRun || null);
+        const savedCheck = session.execution.latestQualityCheckRun;
+        setQualityCheckRun(savedCheck || null);
+        setHistoryCheck(savedCheck ? { sessionId: session.id, run: savedCheck } : null);
         setDiff((current) => (
           areBuildWorkspaceDiffsEquivalent(current, session.execution.latestDiff || null)
             ? current
@@ -6481,7 +6366,7 @@ export default function BuildPage() {
 
   useEffect(() => {
     if (!activeAgentId) return;
-    if (!presetsLoaded || !workspacePathReady || terminalSectionHidden) return;
+    if (!presetsLoaded || !workspacePathReady || !displayTerminal) return;
     let cancelled = false;
     let secondFrame = 0;
     // Let the workspace paint before starting a native shell process.
@@ -6501,7 +6386,7 @@ export default function BuildPage() {
       cancelAnimationFrame(firstFrame);
       cancelAnimationFrame(secondFrame);
     };
-  }, [activeAgentId, ensureBuildTerminalSession, presetsLoaded, refreshTerminalSnapshot, terminalSectionHidden, workspacePathReady, workspaceRelativePath]);
+  }, [activeAgentId, ensureBuildTerminalSession, presetsLoaded, refreshTerminalSnapshot, displayTerminal, workspacePathReady, workspaceRelativePath]);
 
   useEffect(() => {
     let cancelled = false;
@@ -6574,10 +6459,10 @@ export default function BuildPage() {
     setHiddenSectionLocks({});
     setLeftPanelCollapsed(false);
     setRuntimePreviewSectionHidden(false);
-    const firstVisit = !buildViewStateStorageKey || !window.localStorage.getItem(buildViewStateStorageKey);
-    setTerminalSectionHidden(firstVisit);
-    setRuntimeLogsSectionHidden(firstVisit);
-    setDiffSectionHidden(firstVisit);
+    setTerminalSectionHidden(false);
+    setRuntimeLogsSectionHidden(false);
+    setDiffSectionHidden(false);
+    resetPanel();
     let cancelled = false;
 
     void (async () => {
@@ -6722,7 +6607,7 @@ export default function BuildPage() {
     return () => {
       cancelled = true;
     };
-  }, [accomplish, activeAgentId, buildActiveHistorySessionStorageKey, buildViewStateStorageKey, requestedTaskWindowSessionId]);
+  }, [accomplish, activeAgentId, buildActiveHistorySessionStorageKey, buildViewStateStorageKey, requestedTaskWindowSessionId, resetPanel]);
 
   useEffect(() => {
     if (!activeAgentId) return;
@@ -6985,8 +6870,8 @@ export default function BuildPage() {
   }, [activeEditorTabKey, buildEditorLayoutStorageKey, centerPanelView, editorTabs]);
 
   useVisiblePolling(refreshSnapshot, 2000);
-  useVisiblePolling(refreshLogs, 1000, !runtimeLogsSectionHidden);
-  useVisiblePolling(refreshTerminalSnapshot, 2000, !terminalSectionHidden);
+  useVisiblePolling(refreshLogs, 1000, displayLogs && !focusScene);
+  useVisiblePolling(refreshTerminalSnapshot, 2000, displayTerminal && !focusScene);
 
   useEffect(() => {
     const sessions = terminalSnapshot?.sessions || [];
@@ -7226,7 +7111,7 @@ export default function BuildPage() {
                     : undefined,
                 },
                 latestDiff: completedDiff,
-                latestQualityCheckRun: qualityCheckRun,
+                latestQualityCheckRun: sessionQualityCheck,
               });
             }
             await Promise.all([refreshTree(), refreshDiff(), refreshGitSummary(), refreshSnapshot(), refreshFingerprint(), refreshHistorySessions()]);
@@ -7255,7 +7140,7 @@ export default function BuildPage() {
     contextStats,
     diff,
     pendingDiffBaselineId,
-    qualityCheckRun,
+    sessionQualityCheck,
     refreshDiff,
     refreshFingerprint,
     refreshGitSummary,
@@ -7307,7 +7192,7 @@ export default function BuildPage() {
         latestSnapshot: snapshot || undefined,
         latestDiff: diff,
         latestFingerprint: workspaceFingerprint,
-        latestQualityCheckRun: qualityCheckRun,
+        latestQualityCheckRun: sessionQualityCheck,
         runtimeLogs: logs,
         workspaceRelativePath: workspaceRelativePath || '.',
         selectedPresetId: selectedPresetId || null,
@@ -7324,7 +7209,7 @@ export default function BuildPage() {
     aiMessages,
     diff,
     logs,
-    qualityCheckRun,
+    sessionQualityCheck,
     selectedPresetId,
     snapshot,
     workspaceFingerprint,
@@ -7361,11 +7246,9 @@ export default function BuildPage() {
         selectedPresetId: selectedPresetId || null,
         usageProjectId: selectedBuildProjectId ?? null,
       });
-      if (draftTokenLimit !== DEFAULT_BUILD_TOKEN_LIMIT) {
-        await accomplish.setBuildTokenBudget(session.id, draftTokenLimit);
-      }
+      await accomplish.setBuildTokenBudget(session.id, draftPolicy);
       setActiveHistorySessionId(session.id);
-      setDraftTokenLimit(DEFAULT_BUILD_TOKEN_LIMIT);
+      setOverride(undefined);
       return session.id;
     })();
     creatingHistorySession.current = creation;
@@ -7374,7 +7257,7 @@ export default function BuildPage() {
     } finally {
       creatingHistorySession.current = null;
     }
-  }, [accomplish, activeAgentId, activeHistorySessionId, draftTokenLimit, selectedBuildProjectId, selectedPresetId, workspaceRelativePath]);
+  }, [accomplish, activeAgentId, activeHistorySessionId, draftPolicy, selectedBuildProjectId, selectedPresetId, workspaceRelativePath]);
 
   const checkLatestBuildApproval = useCallback(async () => {
     if (buildDiffEnforcementMode !== 'approval' || !activeAgentId || !activeHistorySessionId) return true;
@@ -7645,6 +7528,12 @@ export default function BuildPage() {
     const current = (goalPromptDraftRef.current || goalPrompt || '').trim();
     replacePromptComposerValue(current ? `${current}\n\n${insertion}` : insertion);
   }, [goalPrompt, replacePromptComposerValue]);
+
+  useEffect(() => {
+    if (!buildHistorySessionStateReady || !workspacePathReady || aiBusy || autoRepairBusy) return;
+    const prompt = takeAnswer(location.state?.answerTransfer);
+    if (prompt) insertTextIntoBuildPrompt(prompt);
+  }, [buildHistorySessionStateReady, workspacePathReady, aiBusy, autoRepairBusy, location.state, insertTextIntoBuildPrompt]);
 
   const guidance = useMemo(() => ({
     messageId: [...aiMessages].reverse().find(message => message.type === 'assistant')?.id,
@@ -9298,11 +9187,17 @@ export default function BuildPage() {
     }
   }, [activeAgentId, snapshot, autoRepairBusy, scopeWorkspaceKey]);
 
-  const runAiGoal = useCallback(async (promptOverride?: string, resumeBudgetPause = false, approved?: ApprovedBuildScope, resumeUnfinished = false, confirmedSources?: string[]) => {
+  const runAiGoal = useCallback(async (promptOverride?: string, options: {
+    resumeUsageStop?: string; resumeBudgetPause?: boolean; approved?: ApprovedBuildScope; resumeUnfinished?: boolean;
+    confirmedSources?: string[]; recoveryReviewId?: string;
+  } = {}) => {
+    const { resumeBudgetPause, approved, resumeUnfinished, confirmedSources, recoveryReviewId } = options;
+    const retryUsage = Boolean(resumeBudgetPause || options.resumeUsageStop);
+    const continuingTask = Boolean(retryUsage || resumeUnfinished || recoveryReviewId);
     const currentPromptValue = promptOverride ?? goalPromptDraftRef.current ?? goalPrompt;
     if (!activeAgentId || !snapshot || !currentPromptValue.trim()) return;
     if (submittingBuildPromptRef.current || aiBusyRef.current || autoRepairBusy) return;
-    if (!approved && !resumeBudgetPause && !resumeUnfinished && needsBuildScopeReview(currentPromptValue)) {
+    if (!approved && !continuingTask && needsBuildScopeReview(currentPromptValue)) {
       requestScopeReview(currentPromptValue);
       return;
     }
@@ -9314,7 +9209,6 @@ export default function BuildPage() {
     try {
       // Recheck the parent before changing history or capturing a new baseline.
       // It may have resumed between rendering the idle controls and this click.
-      const continuingTask = resumeBudgetPause || resumeUnfinished;
       let pausedTask = continuingTask ? journeyTask : null;
       if (activeHistoryRunTaskId) {
         const currentTask = await accomplish.getTask(activeHistoryRunTaskId, activeAgentId);
@@ -9326,8 +9220,18 @@ export default function BuildPage() {
         if (continuingTask) pausedTask = currentTask ?? null;
       }
       if (resumeBudgetPause && (!pausedTask || pausedTask.id !== activeHistoryRunTaskId
-          || !getBuildUsageStop(pausedTask)?.startsWith('Build paused'))) {
+          || !isBuildBudgetPause(getBuildUsageStop(pausedTask)))) {
         throw new Error('This Build task is no longer paused at its token limit.');
+      }
+      if (retryUsage && (!pausedTask || pausedTask.result?.buildRecoveryReview || pausedTask.id !== activeHistoryRunTaskId
+        || (pausedTask.buildBudgetScopeId && pausedTask.buildBudgetScopeId !== activeHistorySessionId)
+        || (pausedTask.buildWorkspaceRelativePath && pausedTask.buildWorkspaceRelativePath !== workspaceRelativePath)
+        || (options.resumeUsageStop && getBuildUsageStop(pausedTask) !== options.resumeUsageStop))) {
+        throw new Error('Reopen the original Build task and workspace to continue.');
+      }
+      if (recoveryReviewId && (!pausedTask?.sessionId || pausedTask.id !== activeHistoryRunTaskId
+          || pausedTask.status !== 'interrupted' || pausedTask.result?.buildRecoveryReview?.id !== recoveryReviewId)) {
+        throw new Error('This command review is no longer pending for this Build task.');
       }
       if (resumeUnfinished && (pausedTask?.id !== activeHistoryRunTaskId || pausedTask?.status !== 'interrupted'
           || !(pausedTask.result?.buildMissingInputs?.length || pausedTask.result?.buildDeliverableChecks?.some(check => !check.passed) || pausedTask.result?.buildReview?.status === 'changes_requested'))) {
@@ -9337,6 +9241,7 @@ export default function BuildPage() {
       let sourceFiles: string[] = [];
       if (!continuingTask) {
         const selection = await resolveBuildInputs({ prompt: currentPromptValue, approved: approved?.sourceFiles, confirmed: confirmedSources,
+          factSources: (buildDeliverables ?? []).flatMap(rule => rule.facts?.flatMap(fact => fact.source ? [fact.source.path] : []) ?? []),
           workspaceAttachments: workspaceInputFiles(snapshot.workspaceRoot, promptAttachedFiles), hasAttachments: promptAttachedFiles.length > 0 },
           paths => accomplish.checkBuildInputPaths({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', paths }));
         if (selection.issue) {
@@ -9367,7 +9272,7 @@ export default function BuildPage() {
       setDiff(null);
       setSelectedDiffFilePath(null);
       const userGoalPrompt = currentPromptValue.trim();
-      syncGoalPromptState(userGoalPrompt, { immediate: true });
+      if (!retryUsage) syncGoalPromptState(userGoalPrompt, { immediate: true });
       const localGoalMessage: TaskMessage = {
         id: `local-build-goal-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         type: 'user',
@@ -9376,7 +9281,7 @@ export default function BuildPage() {
       };
       const buildPromptRunId = localGoalMessage.id.replace('local-build-goal-', 'local-build-run-');
       activeRunSummaryIdRef.current = buildPromptRunId;
-      const optimisticMessages = [...aiMessagesRef.current, localGoalMessage];
+      const optimisticMessages = retryUsage ? aiMessagesRef.current : [...aiMessagesRef.current, localGoalMessage];
       setAiMessages(optimisticMessages);
       window.requestAnimationFrame(() => {
         scrollAssistantMessagesToBottom('auto');
@@ -9406,6 +9311,9 @@ export default function BuildPage() {
         testsInstruction,
       ].filter((line): line is string => typeof line === 'string').join('\n');
 
+      if (recoveryReviewId && pausedTask?.result?.buildRecoveryReview?.kind === 'failed-check') {
+        await accomplish.confirmBuildRecovery({ agentId: activeAgentId, taskId: pausedTask.id, reviewId: recoveryReviewId });
+      }
       const task = await dispatchBuildTask(accomplish, {
         prompt: compiledPrompt,
         budgetPausedTask: pausedTask ?? undefined,
@@ -9423,9 +9331,11 @@ export default function BuildPage() {
 
       setJourneyTask(task);
       setAiTaskId(task.id);
-      setGoalPrompt('');
-      goalPromptDraftRef.current = '';
-      setPromptComposerResetKey((current) => current + 1);
+      if (!retryUsage) {
+        setGoalPrompt('');
+        goalPromptDraftRef.current = '';
+        setPromptComposerResetKey((current) => current + 1);
+      }
       setActiveHistoryRunTaskId(task.id);
       setActiveHistorySessionToken(task.sessionId || activeHistorySessionToken);
 
@@ -9448,7 +9358,7 @@ export default function BuildPage() {
           latestSnapshot: snapshot,
           latestDiff: diff,
           latestFingerprint: workspaceFingerprint,
-          latestQualityCheckRun: qualityCheckRun,
+          latestQualityCheckRun: sessionQualityCheck,
           runtimeLogs: logs,
         });
       }
@@ -9493,7 +9403,7 @@ export default function BuildPage() {
     workspaceRelativePath,
     pendingDiffBaselineId,
     promptAttachedFiles,
-    qualityCheckRun,
+    sessionQualityCheck,
   ]);
 
   const refreshQualityChecks = useCallback(async () => {
@@ -9523,9 +9433,10 @@ export default function BuildPage() {
         changedFileCount: changedDiffFiles.length,
         trigger: 'manual',
       });
-      setQualityCheckRun(run);
-      if (currentDiffSignature) {
-        setDismissedQualityCheckSuggestionKey(currentDiffSignature);
+      if (checkScopeRef.current === scopeWorkspaceKey) {
+        setQualityCheckRun(run);
+        setHistoryCheck({ sessionId: activeHistorySessionId, run });
+        if (currentDiffSignature) setDismissedQualityCheckSuggestionKey(currentDiffSignature);
       }
       if (activeHistorySessionId) {
         await accomplish.updateBuildTaskHistorySession({
@@ -9538,7 +9449,7 @@ export default function BuildPage() {
     } finally {
       setQualityChecksBusy(false);
     }
-  }, [accomplish, activeAgentId, activeHistorySessionId, changedDiffFiles.length, currentDiffSignature, workspaceRelativePath]);
+  }, [accomplish, activeAgentId, activeHistorySessionId, changedDiffFiles.length, currentDiffSignature, scopeWorkspaceKey, workspaceRelativePath]);
 
   const renderBuildGitReviewContent = useCallback((options?: { compact?: boolean; inDialog?: boolean; fullscreen?: boolean }) => {
     const compact = options?.compact === true;
@@ -10431,7 +10342,7 @@ export default function BuildPage() {
 
   useEffect(() => {
     runAiGoalActionRef.current = (value: string, resumeBudgetPause?: boolean) => {
-      void runAiGoal(value, resumeBudgetPause);
+      void runAiGoal(value, { resumeBudgetPause });
     };
   }, [runAiGoal]);
 
@@ -10647,7 +10558,7 @@ export default function BuildPage() {
   }, [accomplish, activeHistorySessionId, refreshHistorySessions]);
 
   const handleStartNewHistorySession = useCallback(() => {
-    setDraftTokenLimit(DEFAULT_BUILD_TOKEN_LIMIT);
+    setOverride(undefined);
     setActiveHistorySessionId(null);
     setActiveHistoryRunTaskId(null);
     activeRunSummaryIdRef.current = null;
@@ -10657,6 +10568,7 @@ export default function BuildPage() {
     setAiMessages([]);
     setJourneyTask(null);
     setQualityCheckRun(null);
+    setHistoryCheck(null);
     setGoalPrompt('');
     goalPromptDraftRef.current = '';
     setPromptComposerResetKey((current) => current + 1);
@@ -10696,14 +10608,6 @@ export default function BuildPage() {
     if (fallback) return fallback;
     return 'No active task';
   }, [activeHistorySessionId, goalPrompt, historySessions]);
-
-  const statusBadgeClass = snapshot?.runtime.status === 'running'
-    ? 'bg-emerald-500/10 text-emerald-700'
-    : snapshot?.runtime.status === 'starting'
-      ? 'bg-amber-500/10 text-amber-700'
-      : snapshot?.runtime.status === 'error'
-        ? 'bg-destructive/10 text-destructive'
-        : 'bg-muted text-muted-foreground';
 
   const previewCrashSummary = useMemo(() => {
     if (!snapshot) return '';
@@ -10958,14 +10862,12 @@ export default function BuildPage() {
     if (!runtimeScreenshotAvailable) return;
     setCenterPanelView('preview');
     clearRuntimeScreenshotSelection();
-    setRuntimeScreenshotCaptureMenuOpen(false);
     setRuntimeScreenshotSelecting(true);
   }, [clearRuntimeScreenshotSelection, runtimeScreenshotAvailable]);
 
   const captureFullRuntimePreview = useCallback(async () => {
     if (!runtimeScreenshotAvailable || !snapshot?.runtime.previewUrl) return;
     setCenterPanelView('preview');
-    setRuntimeScreenshotCaptureMenuOpen(false);
     setRuntimeScreenshotSelecting(false);
     clearRuntimeScreenshotSelection();
     setRuntimeScreenshotCapturing(true);
@@ -12248,128 +12150,46 @@ export default function BuildPage() {
 
   const buildTopBarControls = useMemo(() => (
     <TooltipProvider delayDuration={250}>
-      <div className="flex max-w-[min(78vw,1520px)] items-center gap-2 overflow-x-auto rounded-full border border-border/60 bg-card/85 px-2 py-1 shadow-md backdrop-blur-md">
-        <div className="shrink-0">
-          <ModeSwitch />
-        </div>
-        <BuildTooltip
-          content={`Active Build agent: ${activeAgent?.name || activeAgentId || 'None'}. Build tasks use this agent's model, persona prompt, workspace defaults, permissions, memory, and task history.`}
-          side="bottom"
-          align="start"
-        >
-          <div className="inline-flex max-w-[170px] shrink-0 items-center gap-1.5 truncate rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-            <Wrench className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Agent: {activeAgent?.name || activeAgentId}</span>
-          </div>
-        </BuildTooltip>
-        {modelBadgeLabel ? (
-          <BuildTooltip
-            content={modelBadgeLabel}
-            side="bottom"
-            align="start"
-          >
-            <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-              <Code className="h-3.5 w-3.5 shrink-0" />
-              <span>Model</span>
-            </div>
-          </BuildTooltip>
-        ) : null}
-        <BuildTooltip
-          content={`Current Build runtime status: ${formatRuntimeStatus(snapshot?.runtime.status ?? 'stopped')}. This shows whether the project preview/dev server is stopped, starting, running, stopping, or in an error state.`}
-          side="bottom"
-          align="start"
-        >
-          <div className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium', statusBadgeClass)}>
-            {snapshot?.runtime.status === 'running' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Circle className="h-3.5 w-3.5" />}
-            {formatRuntimeStatus(snapshot?.runtime.status ?? 'stopped')}
-          </div>
-        </BuildTooltip>
-        {snapshot?.runtime.port ? (
-          <BuildTooltip
-            content={`The Build runtime preview server is using local port ${snapshot.runtime.port}, usually available at http://localhost:${snapshot.runtime.port}.`}
-            side="bottom"
-            align="start"
-          >
-            <div className="inline-flex shrink-0 items-center rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-              Port {snapshot.runtime.port}
-            </div>
-          </BuildTooltip>
-        ) : null}
-        {snapshot?.runtime.buildStatus && snapshot.runtime.buildStatus !== 'unknown' ? (
-          <div className={cn(
-            'inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-xs',
-            snapshot.runtime.buildStatus === 'success' ? 'bg-emerald-500/10 text-emerald-700' : 'bg-destructive/10 text-destructive'
-          )}>
-            Build {snapshot.runtime.buildStatus}
-          </div>
-        ) : null}
-
-        <div className="contents" data-focus-secondary="build-toolbar">
-        <div className="h-5 w-px shrink-0 bg-border/70" />
-
-        <BuildTooltip
-          content="Open reusable workflow recipes for Build, Research, Automation, Files, Connectors, and Troubleshooting."
-          side="bottom"
-          align="end"
-        >
-          <Button
-            size="icon-sm"
-            variant="outline"
-            className="h-8 w-8"
-            onClick={() => setRecipeCatalogOpen(true)}
-            aria-label="Open recipe library"
-          >
-            <ClipboardList className="h-3.5 w-3.5" />
-          </Button>
-        </BuildTooltip>
-        <BuildTooltip
-          content="Scan the workspace and suggest runtime commands, check commands, protected files, and an agent role."
-          side="bottom"
-          align="end"
-        >
-          <Button
-            size="icon-sm"
-            variant="outline"
-            className={cn(
-              'h-8 w-8',
-              shouldShowWorkspaceSetupPrompt ? 'border-primary/60 bg-primary/10 text-primary' : ''
-            )}
-            onClick={() => void scanWorkspaceSetup()}
-            disabled={!activeAgentId || workspaceSetupScanning}
-            aria-label="Scan workspace"
-          >
-            {workspaceSetupScanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-          </Button>
-        </BuildTooltip>
-        <Button size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs" onClick={() => {
-              setTerminalSectionHidden(false); setRuntimeLogsSectionHidden(false); setDiffSectionHidden(false);
-            }}>Show tools</Button>
-            <Popover open={sectionsDropdownOpen} onOpenChange={setSectionsDropdownOpen}>
-          <BuildTooltip
-            content={hiddenBuildSections.length > 0
-              ? `Closed sections: ${hiddenBuildSections.join(', ')}`
-              : 'Show or hide collapsible Build Mode sections.'}
-            side="bottom"
-            align="end"
-          >
+      <div className="flex min-w-0 items-center gap-1.5">
+        <ModeSwitch className="build-mode-switch mr-auto shrink-0" />
+        {leftPanelCollapsed && <BuildFooterSlot compact />}
+        <BuildRuntimeControls
+          runtime={snapshot?.runtime}
+          status={formatRuntimeStatus(snapshot?.runtime.status ?? 'stopped')}
+          busy={busyAction !== null}
+          onAction={runRuntimeAction}
+          presets={presets}
+          selectedPresetId={selectedPresetId}
+          onPreset={handleSelectPreset}
+          autoRestart={autoRestart}
+          autoRepair={autoRepairEnabled}
+          onRestartChange={setAutoRestart}
+          onRepairChange={setAutoRepairEnabled}
+          suggestScan={shouldShowWorkspaceSetupPrompt}
+          scanning={workspaceSetupScanning}
+          canScan={Boolean(activeAgentId)}
+          onScan={scanWorkspaceSetup}
+          onRecipes={() => setRecipeCatalogOpen(true)}
+        />
+        <Popover open={sectionsDropdownOpen} onOpenChange={setSectionsDropdownOpen}>
+          <BuildTooltip content={hiddenBuildSections.length > 0
+            ? 'Hidden sections: ' + hiddenBuildSections.join(', ')
+            : 'Show, hide and lock Build Mode sections.'} side="bottom" align="end">
             <PopoverTrigger asChild>
-              <Button
-                size="sm"
-                variant="outline"
-                className={cn(
-                  'h-8 gap-1.5 px-2 text-[11px]',
-                  hiddenBuildSections.length > 0
-                    ? 'border-amber-400/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                    : ''
-                )}
-              >
-                Sections
-                <ChevronsUpDown className="h-3.5 w-3.5" />
-              </Button>
+              <button type="button" aria-label="Layout" data-focus-secondary="build-toolbar"
+                className="ml-1 inline-flex h-8 shrink-0 items-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-accent">
+                <LayoutGrid className="size-4" />
+                <span className="hidden lg:inline">Layout</span>
+                <ChevronDown className="size-3.5" />
+              </button>
             </PopoverTrigger>
           </BuildTooltip>
-          <PopoverContent align="start" className="w-64 p-1.5">
+          <PopoverContent align="end" className="w-64 p-1.5">
             <div className="space-y-1">
+              <button type="button" onClick={toggleSplitTools} aria-pressed={splitTools}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium hover:bg-accent">
+                <LayoutGrid className="size-4" />{splitTools ? 'Turn off side by side' : 'Show tools side by side'}
+              </button>
               <div className="border-b border-border/60 pb-1">
                 <div className="flex items-center gap-1 rounded-md hover:bg-accent">
                   <button
@@ -12432,6 +12252,9 @@ export default function BuildPage() {
                         event.preventDefault();
                         event.stopPropagation();
                         setBuildSectionHidden(section, !hidden);
+                        if (hidden && (section === 'terminal' || section === 'runtimeLogs' || section === 'diff')) {
+                          selectTool(section);
+                        }
                         keepSectionsDropdownOpen();
                       }}
                       title={`Toggle the ${label} section.`}
@@ -12470,182 +12293,15 @@ export default function BuildPage() {
             </div>
           </PopoverContent>
         </Popover>
-        <Popover open={presetDropdownOpen} onOpenChange={setPresetDropdownOpen}>
-          <BuildTooltip
-            content="Build presets save workspace-specific commands, environment profiles, and related build settings. If you choose a preset that belongs to another workspace, Build Mode can switch to that workspace path after confirmation."
-            side="bottom"
-            align="end"
-          >
-            <PopoverTrigger asChild>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-8 max-w-[180px] gap-1.5 px-2 text-[11px]"
-              >
-                <span className="truncate">{selectedPreset?.name || 'No preset'}</span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              </Button>
-            </PopoverTrigger>
-          </BuildTooltip>
-          <PopoverContent align="start" className="w-[320px] p-1.5">
-            <div className="space-y-1">
-              <button
-                type="button"
-                className={cn(
-                  'flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent',
-                  !selectedPresetId ? 'bg-accent/50 text-foreground' : 'text-foreground'
-                )}
-                onClick={() => {
-                  setPresetDropdownOpen(false);
-                  void handleSelectPreset(null);
-                }}
-                title="Use the current workspace without a preset."
-              >
-                <span className="font-medium">No preset</span>
-                <span className="truncate text-[10px] text-muted-foreground">Current workspace only</span>
-              </button>
-              {presets.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className={cn(
-                    'flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent',
-                    selectedPresetId === preset.id ? 'bg-accent/50 text-foreground' : 'text-foreground'
-                  )}
-                  onClick={() => {
-                    setPresetDropdownOpen(false);
-                    void handleSelectPreset(preset.id);
-                  }}
-                  title={`${preset.name} — ${preset.workspaceRelativePath || '.'}`}
-                >
-                  <span className="min-w-0 truncate font-medium">{preset.name}</span>
-                  <span className="max-w-[150px] truncate text-[10px] text-muted-foreground">
-                    {preset.workspaceRelativePath || '.'}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </PopoverContent>
-        </Popover>
-        <BuildTooltip
-          content={`Auto-restart is ${autoRestart ? 'on' : 'off'}. Automatically restart the project runtime when Build mode changes settings that affect the preview server.`}
-          side="bottom"
-          align="end"
-        >
-          <Button
-            size="icon-sm"
-            variant={autoRestart ? 'secondary' : 'outline'}
-            className="h-8 w-8"
-            onClick={() => setAutoRestart((current) => !current)}
-            aria-pressed={autoRestart}
-            aria-label="Toggle auto-restart"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-          </Button>
-        </BuildTooltip>
-        <BuildTooltip
-          content={`Auto-repair with AI is ${autoRepairEnabled ? 'on' : 'off'}. When runtime or build errors are detected, Build mode can ask the AI to run a follow-up repair task using the error context.`}
-          side="bottom"
-          align="end"
-        >
-          <Button
-            size="icon-sm"
-            variant={autoRepairEnabled ? 'secondary' : 'outline'}
-            className="h-8 w-8"
-            onClick={() => setAutoRepairEnabled((current) => !current)}
-            aria-pressed={autoRepairEnabled}
-            aria-label="Toggle auto-repair with AI"
-          >
-            <Wrench className="h-3.5 w-3.5" />
-          </Button>
-        </BuildTooltip>
-        </div>
-        <BuildTooltip content="Start the current project runtime (dev/server process)." side="bottom" align="end">
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 gap-0 px-2 2xl:gap-1.5"
-            aria-label="Start preview" onClick={() => void runRuntimeAction('start')}
-            disabled={busyAction !== null}
-          >
-            <Play className="h-4 w-4" />
-            <span className="hidden 2xl:inline">Start preview</span>
-          </Button>
-        </BuildTooltip>
-        <BuildTooltip content="Stop the currently running project runtime." side="bottom" align="end">
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 gap-0 px-2 2xl:gap-1.5"
-            aria-label="Stop preview" onClick={() => void runRuntimeAction('stop')}
-            disabled={busyAction !== null}
-          >
-            <Square className="h-4 w-4" />
-            <span className="hidden 2xl:inline">Stop</span>
-          </Button>
-        </BuildTooltip>
-        <BuildTooltip content="Restart the project runtime using current settings." side="bottom" align="end">
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 gap-0 px-2 2xl:gap-1.5"
-            aria-label="Restart preview" onClick={() => void runRuntimeAction('restart')}
-            disabled={busyAction !== null}
-          >
-            <RefreshCw className="h-4 w-4" />
-            <span className="hidden 2xl:inline">Restart</span>
-          </Button>
-        </BuildTooltip>
-        <BuildTooltip content="Run the project's build command once." side="bottom" align="end">
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 gap-0 px-2 2xl:gap-1.5"
-            aria-label="Build project" onClick={() => void runRuntimeAction('build')}
-            disabled={busyAction !== null}
-          >
-            <Wrench className="h-4 w-4" />
-            <span className="hidden 2xl:inline">Build project</span>
-          </Button>
-        </BuildTooltip>
       </div>
     </TooltipProvider>
   ), [
-    activeAgent?.name,
-    activeAgentId,
-    aiBuildOperatorOnlyActive,
-    aiBuildOperatorOnlyLocked,
-    autoRepairEnabled,
-    autoRestart,
-    busyAction,
-    diffSectionHidden,
-    handleSelectPreset,
-    hiddenBuildSections,
-    hiddenSectionLocks,
-    keepSectionsDropdownOpen,
-    leftPanelCollapsed,
-    modelBadgeLabel,
-    presetDropdownOpen,
-    presets,
-    runRuntimeAction,
-    runtimeLogsSectionHidden,
-    runtimePreviewSectionHidden,
-    scanWorkspaceSetup,
-    sectionsDropdownOpen,
-    selectedPreset?.name,
-    selectedPresetId,
-    setBuildSectionHidden,
-    setPresetDropdownOpen,
-    setRecipeCatalogOpen,
-    setSectionsDropdownOpen,
-    shouldShowWorkspaceSetupPrompt,
-    snapshot,
-    statusBadgeClass,
-    terminalSectionHidden,
-    toggleAiBuildOperatorOnly,
-    toggleAiBuildOperatorOnlyLock,
-    toggleHiddenSectionLock,
-    workspaceSetupScanning,
+    activeAgentId, aiBuildOperatorOnlyActive, aiBuildOperatorOnlyLocked, autoRepairEnabled, autoRestart,
+    busyAction, diffSectionHidden, handleSelectPreset, hiddenBuildSections, hiddenSectionLocks,
+    keepSectionsDropdownOpen, leftPanelCollapsed, presets, runRuntimeAction, selectTool, runtimeLogsSectionHidden,
+    runtimePreviewSectionHidden, scanWorkspaceSetup, sectionsDropdownOpen, selectedPresetId,
+    setBuildSectionHidden, shouldShowWorkspaceSetupPrompt, toggleSplitTools, splitTools, snapshot, terminalSectionHidden,
+    toggleAiBuildOperatorOnly, toggleAiBuildOperatorOnlyLock, toggleHiddenSectionLock, workspaceSetupScanning,
   ]);
   useTopBarControls(buildTopBarControls);
 
@@ -12662,7 +12318,48 @@ export default function BuildPage() {
         const index = findBuildMessageIndex(id);
         if (index >= 0) assistantMessagesVirtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'auto' });
       }}>
-    <AnswerActionsProvider taskId={subagentParentTaskId || ''} messages={aiMessages} canDraft={!aiBusy && !autoRepairBusy}
+    <AnswerActionsProvider agentId={activeAgentId} tools={{
+      completed: !buildWorking && journeyTask?.status === 'completed',
+      checks: manualCheckForTurn(sessionQualityCheck, buildProgress, currentDiffSignature),
+      changes: latestAnswerChanges?.summary,
+      undo: latestAnswerCheckpoint && !aiBusy && !resolvingDiffDecision && checkpoints.some(c=>c.baselineId===latestAnswerCheckpoint)
+        ? () => void resolvePendingDiffBaseline('reject', latestAnswerCheckpoint) : undefined,
+      outputs: verifiedOutputs, budgetId: activeHistorySessionId || undefined,
+      previewAnswer: (language,source,title) => {
+        setBuildSectionHidden('runtimePreview', false);
+        setAnswerPreview({language,source,title});
+      },
+      previewProject: () => { setAnswerPreview(undefined); setBuildSectionHidden('runtimePreview', false); setCenterPanelView('preview'); },
+      review: () => openBuildGitReviewDialog(),
+      check: !aiBusy && !qualityChecksBusy ? () => void handleRunQualityChecks() : undefined,
+      projectFile: activeAgentId && workspacePathReady && !aiBusy && !autoRepairBusy ? {
+        workspace: snapshot?.workspaceRoot || workspaceRelativePath || '.',
+        create: async (name,source) => {
+          const workspace = workspaceRelativePath || '.';
+          const path = workspace === '.' ? name : normalizeFsPath(workspace+'/'+name);
+          const tabKey = getBuildEditorTabKey(path,workspace);
+          if (editorTabs.some(tab=>getBuildEditorTabKey(tab.node.relativePath,tab.workspaceRelativePath)===tabKey))
+            throw Error('A tab for this filename is already open.');
+          await accomplish.createBuildWorkspaceFile({agentId:activeAgentId,relativePath:name,workspaceRelativePath:workspace});
+          if (answerScope!==answerScopeRef.current) throw Error('The empty file was created. Return to the original workspace to edit it.');
+          setAnswerPreview(undefined);
+          setBuildSectionHidden('runtimePreview',false);
+          setEditorTabs(tabs=>[...tabs,{node:{name,relativePath:path,type:'file'},workspaceRelativePath:workspace,content:source,dirty:true}]);
+          setActiveEditorTabKey(tabKey);
+          setCenterPanelView('editor');
+          void refreshTree();
+        },
+      } : undefined,
+      editor: activeEditorTab && activeEditorTabIsFromCurrentWorkspace && !aiBusy ? {
+        path: activeEditorTab.node.relativePath, content: activeEditorTab.content,
+        stage: value => {
+          setAnswerPreview(undefined);
+          setEditorTabs(tabs => tabs.map(tab => tab === activeEditorTab ? { ...tab, content: value, dirty: true } : tab));
+          setBuildSectionHidden('runtimePreview', false);
+          setCenterPanelView('editor');
+        },
+      } : undefined,
+    }} taskId={subagentParentTaskId || ''} messages={aiMessages} canDraft={!aiBusy && !autoRepairBusy}
       buildSessionId={activeHistorySessionId}
       incognito={journeyTask?.privacyMode === 'incognito'} mode="build" onDraft={insertTextIntoBuildPrompt}>
     <GuidanceContext.Provider value={guidance}>
@@ -12672,7 +12369,7 @@ export default function BuildPage() {
       {scopeReview?.workspaceKey === scopeWorkspaceKey && scopeReview && activeAgentId && <BuildScopeDialog
         key={scopeWorkspaceKey + scopeReview.prompt} prompt={scopeReview.prompt} openEnded={needsBuildScopeReview(scopeReview.prompt)}
         agentId={activeAgentId} workspace={workspaceRelativePath || '.'}
-        onCancel={() => setScopeReview(null)} onApprove={scope => void runAiGoal(scopeReview.prompt, false, scope)} />}
+        onCancel={() => setScopeReview(null)} onApprove={scope => void runAiGoal(scopeReview.prompt, { approved: scope })} />}
       {sourceChoicePending && sourceChoice && <Dialog open onOpenChange={open => { if (!open) setSourceChoice(null); }}>
         <DialogContent>
           <DialogHeader><DialogTitle>Choose Build input files</DialogTitle><DialogDescription>{sourceChoice.issue}</DialogDescription></DialogHeader>
@@ -12681,8 +12378,8 @@ export default function BuildPage() {
               onChange={event => setSourceChoice({ ...sourceChoice, paths: event.target.value })} />
           </label>
           <DialogFooter><Button variant="outline" onClick={() => setSourceChoice(null)}>Cancel</Button>
-            <Button disabled={!sourceChoice.paths.trim() || aiBusy} onClick={() => void runAiGoal(sourceChoice.prompt, false, sourceChoice.approved, false,
-              sourceChoice.paths.split(/\r?\n/).map(file => file.trim().replace(/\\/g, '/')).filter(Boolean))}>Use these files</Button>
+            <Button disabled={!sourceChoice.paths.trim() || aiBusy} onClick={() => void runAiGoal(sourceChoice.prompt, { approved: sourceChoice.approved,
+              confirmedSources: sourceChoice.paths.split(/\r?\n/).map(file => file.trim().replace(/\\/g, '/')).filter(Boolean) })}>Use these files</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>}
@@ -14154,376 +13851,8 @@ export default function BuildPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {/* Legacy Build header moved to the global usage bar.
-      <div className="flex-shrink-0 border-b border-border bg-card/50 px-4 py-3">
-        <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <ModeSwitch />
-            <BuildTooltip
-              content={`Active Build agent: ${activeAgent?.name || activeAgentId || 'None'}. Build tasks use this agent's model, persona prompt, workspace defaults, permissions, memory, and task history.`}
-              side="bottom"
-              align="start"
-            >
-              <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-                <Wrench className="h-3.5 w-3.5" />
-                Agent: {activeAgent?.name || activeAgentId}
-              </div>
-            </BuildTooltip>
-            {modelBadgeLabel ? (
-              <BuildTooltip
-                content={modelBadgeLabel}
-                side="bottom"
-                align="start"
-              >
-                <div className="inline-flex max-w-[320px] items-center gap-1.5 truncate rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-                  <Code className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">Model</span>
-                </div>
-              </BuildTooltip>
-            ) : null}
-            <BuildTooltip
-              content={selectedPreset
-                ? `Current Build preset: ${selectedPreset.name}. Presets store workspace, runtime, preview, linked project, and check settings for this Build setup.`
-                : 'No Build preset is selected. Presets store workspace, runtime, preview, linked project, and check settings for a Build setup.'}
-              side="bottom"
-              align="start"
-            >
-              <div className="inline-flex shrink-0 items-center rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-                Preset: {selectedPreset?.name || 'None'}
-              </div>
-            </BuildTooltip>
-            <BuildTooltip
-              content={`Current Build runtime status: ${formatRuntimeStatus(snapshot?.runtime.status ?? 'stopped')}. This shows whether the project preview/dev server is stopped, starting, running, stopping, or in an error state.`}
-              side="bottom"
-              align="start"
-            >
-              <div className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium', statusBadgeClass)}>
-                {snapshot?.runtime.status === 'running' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Circle className="h-3.5 w-3.5" />}
-                {formatRuntimeStatus(snapshot?.runtime.status ?? 'stopped')}
-              </div>
-            </BuildTooltip>
-            {snapshot?.runtime.port ? (
-              <BuildTooltip
-                content={`The Build runtime preview server is using local port ${snapshot.runtime.port}, usually available at http://localhost:${snapshot.runtime.port}.`}
-                side="bottom"
-                align="start"
-              >
-                <div className="inline-flex shrink-0 items-center rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-                  Port {snapshot.runtime.port}
-                </div>
-              </BuildTooltip>
-            ) : null}
-            {snapshot?.runtime.buildStatus && snapshot.runtime.buildStatus !== 'unknown' ? (
-              <div className={cn(
-                'inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-xs',
-                snapshot.runtime.buildStatus === 'success' ? 'bg-emerald-500/10 text-emerald-700' : 'bg-destructive/10 text-destructive'
-              )}>
-                Build {snapshot.runtime.buildStatus}
-              </div>
-            ) : null}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <BuildTooltip
-              content="Open reusable workflow recipes for Build, Research, Automation, Files, Connectors, and Troubleshooting."
-              side="bottom"
-              align="end"
-            >
-              <Button
-                size="icon-sm"
-                variant="outline"
-                className="h-8 w-8"
-                onClick={() => setRecipeCatalogOpen(true)}
-                aria-label="Open recipe library"
-              >
-                <ClipboardList className="h-3.5 w-3.5" />
-              </Button>
-            </BuildTooltip>
-            <BuildTooltip
-              content="Scan the workspace and suggest runtime commands, check commands, protected files, and an agent role."
-              side="bottom"
-              align="end"
-            >
-              <Button
-                size="icon-sm"
-                variant="outline"
-                className={cn(
-                  'h-8 w-8',
-                  shouldShowWorkspaceSetupPrompt ? 'border-primary/60 bg-primary/10 text-primary' : ''
-                )}
-                onClick={() => void scanWorkspaceSetup()}
-                disabled={!activeAgentId || workspaceSetupScanning}
-                aria-label="Scan workspace"
-              >
-                {workspaceSetupScanning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-              </Button>
-            </BuildTooltip>
-            <Button size="sm" variant="outline" className="h-8 gap-1 px-2 text-xs" onClick={() => {
-              setTerminalSectionHidden(false); setRuntimeLogsSectionHidden(false); setDiffSectionHidden(false);
-            }}>Show tools</Button>
-            <Popover open={sectionsDropdownOpen} onOpenChange={setSectionsDropdownOpen}>
-              <BuildTooltip
-                content={hiddenBuildSections.length > 0
-                  ? `Closed sections: ${hiddenBuildSections.join(', ')}`
-                  : 'Show or hide collapsible Build Mode sections.'}
-                side="bottom"
-                align="end"
-              >
-                <PopoverTrigger asChild>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className={cn(
-                      'h-8 gap-1.5 px-2 text-[11px]',
-                      hiddenBuildSections.length > 0
-                        ? 'border-amber-400/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                        : ''
-                    )}
-                  >
-                    Sections
-                    <ChevronsUpDown className="h-3.5 w-3.5" />
-                  </Button>
-                </PopoverTrigger>
-              </BuildTooltip>
-              <PopoverContent align="start" className="w-64 p-1.5">
-                <div className="space-y-1">
-                  <div className="border-b border-border/60 pb-1">
-                    <div className="flex items-center gap-1 rounded-md hover:bg-accent">
-                      <button
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center justify-between rounded-md px-2 py-1.5 text-left text-xs font-medium"
-                        onClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          toggleAiBuildOperatorOnly();
-                          keepSectionsDropdownOpen();
-                        }}
-                        title={aiBuildOperatorOnlyActive
-                          ? 'Show all Build Mode sections again.'
-                          : 'Show only the AI Build Operator and hide every other Build Mode section.'}
-                      >
-                        <span className="min-w-0 truncate">AI Build Operator Only</span>
-                        {aiBuildOperatorOnlyActive ? (
-                          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                        ) : (
-                          <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        className={cn(
-                          'mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-background/70 hover:text-foreground',
-                          aiBuildOperatorOnlyLocked ? 'text-amber-500 hover:text-amber-400' : 'text-muted-foreground/45'
-                        )}
-                        onClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          toggleAiBuildOperatorOnlyLock();
-                          keepSectionsDropdownOpen();
-                        }}
-                        title={aiBuildOperatorOnlyLocked
-                          ? 'AI Build Operator Only is locked and will stay that way when you switch modes or restart. Click to stop persisting this.'
-                          : 'Keep only the AI Build Operator visible when you switch modes or restart the app.'}
-                        aria-label={aiBuildOperatorOnlyLocked
-                          ? 'Stop persisting AI Build Operator Only layout'
-                          : 'Persist AI Build Operator Only layout'}
-                      >
-                        <Lock className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  {([
-                    ['workspace', 'Project & Workspace', leftPanelCollapsed],
-                    ['runtimePreview', 'Runtime Preview', runtimePreviewSectionHidden],
-                    ['terminal', 'Terminal', terminalSectionHidden],
-                    ['runtimeLogs', 'Runtime Logs', runtimeLogsSectionHidden],
-                    ['diff', 'Changes & Git', diffSectionHidden],
-                  ] as Array<[BuildSectionKey, string, boolean]>).map(([section, label, hidden]) => {
-                    const locked = Boolean(hiddenSectionLocks[section]);
-                    return (
-                      <div key={section} className="flex items-center gap-1 rounded-md hover:bg-accent">
-                        <button
-                          type="button"
-                          className="flex min-w-0 flex-1 items-center justify-between rounded-md px-2 py-1.5 text-left text-xs"
-                          onClick={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            setBuildSectionHidden(section, !hidden);
-                            keepSectionsDropdownOpen();
-                          }}
-                          title={`Toggle the ${label} section.`}
-                        >
-                          <span className="min-w-0 truncate">{label}</span>
-                          {hidden ? (
-                            <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                          ) : (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                          )}
-                        </button>
-                        {hidden ? (
-                          <button
-                            type="button"
-                            className={cn(
-                              'mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-background/70 hover:text-foreground',
-                              locked ? 'text-amber-500 hover:text-amber-400' : 'text-muted-foreground/45'
-                            )}
-                            onClick={(event) => {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              toggleHiddenSectionLock(section);
-                              keepSectionsDropdownOpen();
-                            }}
-                            title={locked
-                              ? `${label} is locked hidden and will stay hidden when you switch modes or restart. Click to stop persisting this.`
-                              : `Keep ${label} hidden when you switch modes or restart the app.`}
-                            aria-label={locked ? `Stop persisting hidden ${label}` : `Persist hidden ${label}`}
-                          >
-                            <Lock className="h-3.5 w-3.5" />
-                          </button>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              </PopoverContent>
-            </Popover>
-            <Popover open={presetDropdownOpen} onOpenChange={setPresetDropdownOpen}>
-              <BuildTooltip
-                content="Build presets save workspace-specific commands, environment profiles, and related build settings. If you choose a preset that belongs to another workspace, Build Mode can switch to that workspace path after confirmation."
-                side="bottom"
-                align="end"
-              >
-                <PopoverTrigger asChild>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-8 max-w-[220px] gap-1.5 px-2 text-[11px]"
-                  >
-                    <span className="truncate">{selectedPreset?.name || 'No preset'}</span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  </Button>
-                </PopoverTrigger>
-              </BuildTooltip>
-              <PopoverContent align="start" className="w-[320px] p-1.5">
-                <div className="space-y-1">
-                  <button
-                    type="button"
-                    className={cn(
-                      'flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent',
-                      !selectedPresetId ? 'bg-accent/50 text-foreground' : 'text-foreground'
-                    )}
-                    onClick={() => {
-                      setPresetDropdownOpen(false);
-                      void handleSelectPreset(null);
-                    }}
-                    title="Use the current workspace without a preset."
-                  >
-                    <span className="font-medium">No preset</span>
-                    <span className="truncate text-[10px] text-muted-foreground">Current workspace only</span>
-                  </button>
-                  {presets.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className={cn(
-                        'flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent',
-                        selectedPresetId === preset.id ? 'bg-accent/50 text-foreground' : 'text-foreground'
-                      )}
-                      onClick={() => {
-                        setPresetDropdownOpen(false);
-                        void handleSelectPreset(preset.id);
-                      }}
-                      title={`${preset.name} — ${preset.workspaceRelativePath || '.'}`}
-                    >
-                      <span className="min-w-0 truncate font-medium">{preset.name}</span>
-                      <span className="max-w-[150px] truncate text-[10px] text-muted-foreground">
-                        {preset.workspaceRelativePath || '.'}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </PopoverContent>
-            </Popover>
-            <BuildTooltip
-              content="Automatically restart the project runtime when Build mode changes settings that affect the preview server."
-              side="bottom"
-              align="end"
-            >
-              <label className="inline-flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  checked={autoRestart}
-                  onChange={(event) => setAutoRestart(event.target.checked)}
-                />
-                Auto-restart
-              </label>
-            </BuildTooltip>
-            <BuildTooltip
-              content="When runtime or build errors are detected, Build mode can ask the AI to run a follow-up repair task using the error context."
-              side="bottom"
-              align="end"
-            >
-              <label className="inline-flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  checked={autoRepairEnabled}
-                  onChange={(event) => setAutoRepairEnabled(event.target.checked)}
-                />
-                Auto-repair with AI
-              </label>
-            </BuildTooltip>
-            <BuildTooltip content="Start the current project runtime (dev/server process)." side="bottom" align="end">
-              <Button
-                size="sm"
-                variant="outline"
-                aria-label="Start preview" onClick={() => void runRuntimeAction('start')}
-                disabled={busyAction !== null}
-              >
-                <Play className="h-4 w-4 mr-1.5" />
-                Start preview
-              </Button>
-            </BuildTooltip>
-            <BuildTooltip content="Stop the currently running project runtime." side="bottom" align="end">
-              <Button
-                size="sm"
-                variant="outline"
-                aria-label="Stop preview" onClick={() => void runRuntimeAction('stop')}
-                disabled={busyAction !== null}
-              >
-                <Square className="h-4 w-4 mr-1.5" />
-                Stop
-              </Button>
-            </BuildTooltip>
-            <BuildTooltip content="Restart the project runtime using current settings." side="bottom" align="end">
-              <Button
-                size="sm"
-                variant="outline"
-                aria-label="Restart preview" onClick={() => void runRuntimeAction('restart')}
-                disabled={busyAction !== null}
-              >
-                <RefreshCw className="h-4 w-4 mr-1.5" />
-                Restart
-              </Button>
-            </BuildTooltip>
-            <BuildTooltip content="Run the project's build command once." side="bottom" align="end">
-              <Button
-                size="sm"
-                variant="outline"
-                aria-label="Build project" onClick={() => void runRuntimeAction('build')}
-                disabled={busyAction !== null}
-              >
-                <Wrench className="h-4 w-4 mr-1.5" />
-                Build project
-              </Button>
-            </BuildTooltip>
-          </div>
-        </div>
-      </div>
-
-      */}
-
-      <div className="flex-1 min-h-0 px-3 py-3">
-        <div className="flex h-full w-full flex-col gap-3">
+      <div className="min-h-0 flex-1">
+        <div className="flex h-full w-full flex-col">
           {error ? (
             <Card className="p-3 text-sm text-destructive flex items-center gap-2">
               <AlertCircle className="h-4 w-4" />
@@ -14531,12 +13860,12 @@ export default function BuildPage() {
             </Card>
           ) : null}
           <div
-            className="focus-build-grid grid min-h-0 flex-1 grid-cols-1 gap-3"
+            className="focus-build-grid grid min-h-0 min-w-0 flex-1 grid-cols-1"
             data-focus-has-preview={!runtimePreviewSectionHidden}
             style={{ gridTemplateColumns: buildMainGridTemplate }}
           >
             {!leftPanelCollapsed ? (
-            <Card data-focus-secondary="workspace" ref={workspacePanelCardRef} className="relative min-h-0 flex flex-col p-3 gap-1">
+            <Card data-focus-secondary="workspace" ref={workspacePanelCardRef} className="relative flex min-h-0 min-w-0 flex-col gap-0 rounded-none border-0 border-r border-border p-0 shadow-none">
               <div
                 className="absolute right-0 top-0 z-20 h-full w-1 cursor-col-resize"
                 onMouseDown={handleWorkspacePanelResizeStart}
@@ -14545,211 +13874,62 @@ export default function BuildPage() {
                 aria-orientation="vertical"
                 aria-label="Resize Project & Workspace"
               />
-              <div className="mb-2 rounded-md bg-muted/50 p-2 text-xs leading-relaxed text-muted-foreground">
-                Build has its own working folder. Chat can use a different folder.
-                <button type="button" className="mt-1 block font-medium text-primary underline underline-offset-2" disabled={!snapshot?.workspaceRoot} onClick={() => navigate('/', { state: { buildWorkspace: snapshot?.workspaceRoot } })}>Use this folder in Chat</button>
-              </div>
-              <div className="flex items-start justify-between">
-                <div className="text-sm font-medium">Project & Workspace</div>
-                <Button
-                  size="icon"
-                  variant="outline"
-                  className="h-8 w-8"
-                  title="Hide Project & Workspace section."
-                  onClick={() => setLeftPanelCollapsed(true)}
-                >
-                  <PanelBottomClose className="h-4 w-4" />
-                </Button>
-              </div>
-              <div>
-                <div className="mb-0.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <span>Build workspace</span>
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <button
-                        type="button"
-                        className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-border text-[10px] font-semibold text-muted-foreground hover:text-foreground"
-                        aria-label="Show workspace path help"
-                      >
-                        i
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent side="top" align="start" className="max-w-xs text-[11px] leading-relaxed text-muted-foreground">
-                      Build uses a dedicated workspace root, separate from the folder selected in Chat. Select a folder inside this root. All project commands and Build agent changes use the selected Build folder.
-                    </PopoverContent>
-                  </Popover>
-                </div>
-                <div className="flex items-center gap-2">
-                  {!workspaceFolderChosen ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-8 px-2 text-xs"
-                      onClick={() => void selectWorkspaceFolder()}
-                      title="Select active workspace folder."
-                    >
-                      <Folder className="mr-1.5 h-3.5 w-3.5" />
-                      Select folder
-                    </Button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => void selectWorkspaceFolder()}
-                    className="h-8 min-w-0 flex-1 truncate rounded-md border border-input bg-background px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent/40"
-                    title="Select active workspace folder"
-                  >
-                    {workspaceFolderName}
-                  </button>
-                  <Button
-                    size="icon"
-                    variant="outline"
-                    className="h-8 w-8"
-                    onClick={() => void openWorkspaceInExplorer()}
-                    title="Open current workspace in file explorer."
-                  >
-                    <FolderOpen className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="outline"
-                    className="h-8 w-8"
-                    onClick={() => void exportZip()}
-                    title="Download the current workspace as a ZIP file."
-                  >
-                    <Download className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
-              <div className="my-1 truncate text-xs leading-none text-muted-foreground" title={snapshot?.workspaceRoot || ''}>
-                {snapshot?.workspaceRoot || 'Loading workspace...'}
-              </div>
-              {shouldShowWorkspaceSetupPrompt ? (
-                <div className="rounded-md border border-primary/30 bg-primary/5 px-2 py-2 text-xs">
-                  <div className="flex items-start gap-2">
-                    <Search className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-                    <div className="min-w-0 flex-1">
-                      <div className="font-medium text-foreground">Workspace setup available</div>
-                      <div className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                        Scan this project to create a reusable preset with runtime and check commands.
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="mt-2 h-7 px-2 text-[11px]"
-                        onClick={() => void scanWorkspaceSetup()}
-                        disabled={workspaceSetupScanning}
-                      >
-                        {workspaceSetupScanning ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
-                        Scan workspace
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-              <div className="min-h-0 flex-1 overflow-auto rounded-md border border-border/60 p-1">
-                <div className="mb-1 flex flex-wrap items-center gap-1 border-b border-border/50 px-1 pb-1">
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-7 w-7"
-                    title="Create a new file in this workspace."
-                    onClick={() => {
-                      setPendingWorkspaceCreateType('file');
-                      setPendingWorkspaceCreateName('');
-                      setPendingWorkspaceCreateParentPath(lastWorkspaceDirectoryPath || workspaceTree?.relativePath || null);
-                    }}
-                  >
-                    <FilePlus className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-7 w-7"
-                    title="Create a new folder in this workspace."
-                    onClick={() => {
-                      setPendingWorkspaceCreateType('folder');
-                      setPendingWorkspaceCreateName('');
-                      setPendingWorkspaceCreateParentPath(lastWorkspaceDirectoryPath || workspaceTree?.relativePath || null);
-                    }}
-                  >
-                    <FolderPlus className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-7 w-7"
-                    title="Refresh the workspace file tree."
-                    onClick={() => void refreshTree()}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-7 w-7"
-                    title="Collapse all folders in the workspace tree."
-                    onClick={() => setCollapseWorkspaceTreeToken((current) => current + 1)}
-                  >
-                    <ChevronsUpDown className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-                {workspaceTreeClipboardEntry ? (
-                  <div
-                    className="mb-1 flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/30 px-2 py-1 text-[11px] text-muted-foreground"
-                    title={`${workspaceTreeClipboardEntry.mode === 'cut' ? 'Cut' : 'Copy'} ready: ${workspaceTreeClipboardEntry.relativePath}\nWorkspace: ${workspaceTreeClipboardEntry.workspaceRelativePath || '.'}`}
-                  >
-                    {workspaceTreeClipboardEntry.mode === 'cut' ? (
-                      <Scissors className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5 shrink-0 text-primary" />
-                    )}
-                    <span className="shrink-0 font-medium text-foreground">
-                      {workspaceTreeClipboardEntry.mode === 'cut' ? 'Cut ready' : 'Copy ready'}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{workspaceTreeClipboardEntry.relativePath}</span>
-                    <button
-                      type="button"
-                      className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-                      onClick={() => setWorkspaceTreeClipboardEntry(null)}
-                      title="Clear copied/cut workspace item"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ) : null}
-                {workspaceTree ? (
-                  <TreeNode
-                    node={workspaceTree}
-                    selectedPath={activeEditorTab && activeEditorTabIsFromCurrentWorkspace ? activeEditorTab.node.relativePath : null}
-                    onSelect={handleSelectFile}
-                    collapseToken={collapseWorkspaceTreeToken}
-                    pendingCreateType={pendingWorkspaceCreateType}
-                    pendingCreateName={pendingWorkspaceCreateName}
-                    pendingCreateParentPath={pendingWorkspaceCreateParentPath}
-                    onPendingCreateNameChange={setPendingWorkspaceCreateName}
-                    onCommitPendingCreate={() => void commitWorkspaceCreate()}
-                    onCancelPendingCreate={cancelWorkspaceCreate}
-                    onDirectoryInteract={(node) => setLastWorkspaceDirectoryPath(node.relativePath)}
-                    pendingCreateInputRef={pendingWorkspaceCreateInputRef}
-                    pendingRenamePath={pendingWorkspaceRenamePath}
-                    pendingRenameName={pendingWorkspaceRenameName}
-                    onPendingRenameNameChange={setPendingWorkspaceRenameName}
-                    onCommitPendingRename={() => void commitWorkspaceRename()}
-                    onCancelPendingRename={cancelWorkspaceRename}
-                    pendingRenameInputRef={pendingWorkspaceRenameInputRef}
-                    onContextMenu={handleWorkspaceTreeContextMenu}
-                    clipboardEntry={workspaceTreeClipboardEntry}
-                    currentWorkspaceRelativePath={workspaceRelativePath || '.'}
-                  />
-                ) : (
-                  <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Loading tree...
-                  </div>
-                )}
-              </div>
+              <BuildExplorer
+                key={JSON.stringify(['explorer', activeAgentId, workspaceRelativePath])}
+                node={workspaceTree}
+                workspacePath={snapshot?.workspaceRoot}
+                folderName={workspaceFolderName}
+                folderChosen={workspaceFolderChosen}
+                git={gitSummary}
+                diffFiles={hasCurrentRunSyntheticDiff || !gitSummary?.isRepository ? diff?.files : undefined}
+                onChoose={() => void selectWorkspaceFolder()}
+                onChat={() => {
+                  if (snapshot?.workspaceRoot) navigate('/', { state: { buildWorkspace: snapshot.workspaceRoot } });
+                }}
+                onReveal={() => void openWorkspaceInExplorer()}
+                onExport={() => void exportZip()}
+                onHide={() => setLeftPanelCollapsed(true)}
+                onRefresh={() => void refreshTree()}
+                onCollapseAll={() => setCollapseWorkspaceTreeToken(current => current + 1)}
+                onCreate={type => {
+                  setPendingWorkspaceCreateType(type);
+                  setPendingWorkspaceCreateName('');
+                  setPendingWorkspaceCreateParentPath(lastWorkspaceDirectoryPath || workspaceTree?.relativePath || null);
+                }}
+                onClearClipboard={() => setWorkspaceTreeClipboardEntry(null)}
+                onScan={shouldShowWorkspaceSetupPrompt ? () => void scanWorkspaceSetup() : undefined}
+                scanning={workspaceSetupScanning}
+                selectedPath={activeEditorTab && activeEditorTabIsFromCurrentWorkspace ? activeEditorTab.node.relativePath : null}
+                onSelect={handleSelectFile}
+                collapseToken={collapseWorkspaceTreeToken}
+                pendingCreateType={pendingWorkspaceCreateType}
+                pendingCreateName={pendingWorkspaceCreateName}
+                pendingCreateParentPath={pendingWorkspaceCreateParentPath}
+                onPendingCreateNameChange={setPendingWorkspaceCreateName}
+                onCommitPendingCreate={() => void commitWorkspaceCreate()}
+                onCancelPendingCreate={cancelWorkspaceCreate}
+                onDirectoryInteract={(node) => setLastWorkspaceDirectoryPath(node.relativePath)}
+                pendingCreateInputRef={pendingWorkspaceCreateInputRef}
+                pendingRenamePath={pendingWorkspaceRenamePath}
+                pendingRenameName={pendingWorkspaceRenameName}
+                onPendingRenameNameChange={setPendingWorkspaceRenameName}
+                onCommitPendingRename={() => void commitWorkspaceRename()}
+                onCancelPendingRename={cancelWorkspaceRename}
+                pendingRenameInputRef={pendingWorkspaceRenameInputRef}
+                onContextMenu={handleWorkspaceTreeContextMenu}
+                clipboardEntry={workspaceTreeClipboardEntry}
+                currentWorkspaceRelativePath={workspaceRelativePath || '.'}
+              />
               <HarnessLabPanel key={JSON.stringify([activeAgentId, workspaceRelativePath])} agentId={activeAgentId} relativePath={workspaceRelativePath || '.'} />
-              <details className="mt-2 rounded-lg border border-border bg-background"><summary className="cursor-pointer px-3 py-2 text-sm font-medium">Project settings &amp; presets</summary><div className="mt-1 space-y-2 rounded-md border border-border/60 px-2 pt-2 pb-1 max-h-[320px] overflow-y-auto">
+              <details className="group/presets min-h-10 overflow-y-auto border-t border-border">
+                <BuildTooltip content="Configure how this project starts, builds, and runs checks. Save commands and environment settings as reusable presets." disableHoverableContent>
+                  <summary className="sticky top-0 z-10 flex h-10 cursor-pointer list-none items-center gap-3 bg-card px-4 text-sm font-medium hover:bg-accent">
+                    <SlidersHorizontal className="size-4 shrink-0" />
+                    <span className="truncate">Project settings</span>
+                    <ChevronDown className="ml-auto size-4 shrink-0 text-muted-foreground group-open/presets:rotate-180" />
+                  </summary>
+                </BuildTooltip>
+                <div className="space-y-2 px-3 py-2">
                 <div className="text-xs font-semibold text-muted-foreground">Project Preset</div>
                 <BuildPresetInputWithHelp
                   value={presetNameInput}
@@ -14926,7 +14106,7 @@ export default function BuildPage() {
                   helpDescription="Optional production or one-shot run command used by Run once. Use this when you want to launch the app differently from the dev start command."
                   optional
                 />
-                <div className="grid gap-2 md:grid-cols-3">
+                <div className="grid min-w-0 grid-cols-1 gap-2">
                   <BuildPresetInputWithHelp
                     value={presetTypecheckCommandInput}
                     onChange={(event) => setPresetTypecheckCommandInput(event.target.value)}
@@ -15032,443 +14212,284 @@ export default function BuildPage() {
                   </Button>
                 </div>
               </div></details>
+              <BuildFooterSlot />
             </Card>
             ) : null}
 
             {hasVisibleBuildCenterArea ? (
-            <div ref={centerColumnRef} className="focus-build-center min-h-0 flex flex-col gap-0" data-focus-secondary={runtimePreviewSectionHidden ? 'center-tools' : undefined}>
+            <div ref={centerColumnRef} className="focus-build-center flex min-h-0 min-w-0 flex-col overflow-hidden" data-focus-secondary={runtimePreviewSectionHidden ? 'center-tools' : undefined}>
               {!runtimePreviewSectionHidden ? (
-              <Card className="min-h-0 flex flex-1 flex-col gap-1 px-1.5 pt-2 pb-1.5">
-                <div className="focus-preview-toolbar flex items-center justify-between">
-                  <div className="inline-flex items-center gap-1 rounded-lg border border-border/60 bg-muted/30 p-1">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className={cn(
-                        'h-7 rounded-md px-2 text-[11px] transition-all',
-                        centerPanelView === 'preview'
-                          ? 'bg-background text-foreground shadow-sm ring-1 ring-border/70'
-                          : 'text-muted-foreground hover:bg-background/70 hover:text-foreground'
-                      )}
-                      onClick={() => setCenterPanelView('preview')}
-                      title="Show runtime preview."
-                    >
-                      Runtime Preview
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className={cn(
-                        'h-7 rounded-md px-2 text-[11px] transition-all',
-                        centerPanelView === 'editor'
-                          ? 'bg-background text-foreground shadow-sm ring-1 ring-border/70'
-                          : 'text-muted-foreground hover:bg-background/70 hover:text-foreground'
-                      )}
-                      onClick={() => setCenterPanelView('editor')}
-                      title="Show file editor."
-                    >
-                      File Editor
-                    </Button>
+              <BuildPreviewPane
+                key={`${activeAgentId}:${workspaceRelativePath}`}
+                view={centerPanelView}
+                answerPreview={answerPreview && <AnswerPreview {...answerPreview} close={()=>setAnswerPreview(undefined)}/>}
+                onView={setCenterPanelView}
+                onHide={() => setRuntimePreviewSectionHidden(true)}
+                snapshot={snapshot}
+                fingerprint={workspaceFingerprint}
+                refreshing={fingerprintBusy}
+                onRefresh={() => void refreshFingerprint(true)}
+                browserUrl={browserPreviewUrl}
+                onOpenBrowser={() => void openPreviewInBrowser()}
+                frameUrl={isIframePreviewReady ? snapshot?.runtime.previewUrl : undefined}
+                captureRef={runtimePreviewCaptureRef}
+                captureComparison={async () => {
+                  if (!snapshot?.runtime.previewUrl) throw new Error('Start the runtime preview first.');
+                  return accomplish.captureRuntimePreviewFullPage(snapshot.runtime.previewUrl);
+                }}
+                capturing={runtimeScreenshotCapturing}
+                selectArea={beginRuntimeScreenshotSelection}
+                captureFullPage={() => void captureFullRuntimePreview()}
+                selectionOverlay={runtimeScreenshotSelecting ? (
+                  <div
+                    className="absolute inset-0 z-30 cursor-crosshair"
+                    onPointerDown={(event) => {
+                      event.preventDefault();
+                      startRuntimeScreenshotSelectionDrag(event);
+                      if (!event.currentTarget.hasPointerCapture(event.pointerId)) {
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                      }
+                    }}
+                    onPointerMove={(event) => {
+                      if (!runtimeScreenshotSelectionDraggingRef.current) return;
+                      event.preventDefault();
+                      updateRuntimeScreenshotSelectionDrag(event);
+                    }}
+                    onPointerUp={(event) => {
+                      event.preventDefault();
+                      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                        event.currentTarget.releasePointerCapture(event.pointerId);
+                      }
+                      finishRuntimeScreenshotSelectionDrag(event);
+                    }}
+                    onPointerCancel={(event) => {
+                      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                        event.currentTarget.releasePointerCapture(event.pointerId);
+                      }
+                      cancelRuntimeScreenshotSelectionDrag();
+                    }}
+                  >
+                    <canvas
+                      ref={runtimeScreenshotSelectionCanvasRef}
+                      className="pointer-events-none absolute inset-0 h-full w-full"
+                    />
                   </div>
-                  <div className="flex items-center gap-2">
-                    <div className="text-xs text-muted-foreground">
-                      {snapshot?.detection.projectType || 'unknown'} · {snapshot?.detection.previewStrategy || 'logs-only'}
+                ) : null}
+              >
+                {centerPanelView === 'editor' ? (
+                  <div className="flex h-full min-h-0 flex-col">
+                    <div className="flex min-w-0 items-center gap-2 overflow-hidden border-b border-border/60 bg-muted/20 px-2 pt-1">
+                      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-1">
+                      {editorTabs.length === 0 ? (
+                        <div className="px-1 py-2 text-xs text-muted-foreground">
+                            No files open. Select a file in Explorer to open it here.
+                        </div>
+                      ) : editorTabs.map((tab) => {
+                        const tabKey = getBuildEditorTabKey(tab.node.relativePath, tab.workspaceRelativePath);
+                        const isActiveTab = activeEditorTabKey === tabKey;
+                        const isFromCurrentWorkspace = canonicalizeWorkspaceRelativePath(tab.workspaceRelativePath) === normalizedCurrentWorkspacePath;
+                        return (
+                          <div
+                            key={tabKey}
+                            className={cn(
+                              'relative flex items-center gap-1 rounded-t-md border border-b-0 px-2 py-1 text-xs',
+                              isActiveTab && isFromCurrentWorkspace ? 'border-border bg-background text-foreground' : null,
+                              isActiveTab && !isFromCurrentWorkspace ? 'border-amber-300/70 bg-amber-50 text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/10 dark:text-amber-200' : null,
+                              !isActiveTab && isFromCurrentWorkspace ? 'border-transparent bg-muted/30 text-muted-foreground' : null,
+                              !isActiveTab && !isFromCurrentWorkspace ? 'border-transparent bg-amber-100/80 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200' : null,
+                            )}
+                          >
+                            {isActiveTab ? (
+                              <span
+                                className={cn(
+                                  'absolute inset-x-0 top-0 h-0.5 rounded-t-md',
+                                  isFromCurrentWorkspace ? 'bg-primary' : 'bg-amber-500'
+                                )}
+                              />
+                            ) : null}
+                            <button
+                              type="button"
+                              className="flex min-w-0 items-center gap-1"
+                              onClick={() => {
+                                setActiveEditorTabKey(tabKey);
+                                setCenterPanelView('editor');
+                              }}
+                              title={`${tab.node.relativePath}\nWorkspace: ${tab.workspaceRelativePath || '.'}`}
+                            >
+                              {renderBuildEditorTabIcon(tab.node.relativePath, isActiveTab)}
+                              <span className="max-w-[160px] truncate">{getBuildEditorTabLabel(tab.node.relativePath)}</span>
+                              {tab.dirty ? <span className="text-primary">●</span> : null}
+                              {!isFromCurrentWorkspace ? <span className="text-amber-600 dark:text-amber-300">●</span> : null}
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                closeEditorTab(tabKey);
+                              }}
+                              title="Close file tab"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                      </div>
+                      {editorTabs.length > 0 ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 shrink-0 border border-border/50 bg-background/90 px-2 text-[11px] backdrop-blur-sm"
+                          onClick={() => closeAllEditorTabs()}
+                          title="Close all open files."
+                        >
+                          <X className="mr-1.5 h-3.5 w-3.5" />
+                          Close all
+                        </Button>
+                      ) : null}
                     </div>
-                    <PreviewComparison key={`${activeAgentId}:${workspaceRelativePath}`} available={runtimeScreenshotAvailable}
-                      capture={async () => {
-                        if (!snapshot?.runtime.previewUrl) throw new Error('Start the runtime preview first.');
-                        return accomplish.captureRuntimePreviewFullPage(snapshot.runtime.previewUrl);
-                      }} />
-                    <Popover
-                      open={runtimeScreenshotCaptureMenuOpen}
-                      onOpenChange={(open) => {
-                        if (!runtimeScreenshotAvailable || runtimeScreenshotCapturing) {
-                          setRuntimeScreenshotCaptureMenuOpen(false);
-                          return;
-                        }
-                        setRuntimeScreenshotCaptureMenuOpen(open);
-                      }}
-                    >
-                      <span
-                        className="inline-flex"
-                        title={runtimeScreenshotAvailable
-                          ? 'Select and screen shot the runtime preview area and save to prompt or export.'
-                          : 'Screenshot available when Runtime preview is active.'}
-                      >
-                        <PopoverTrigger asChild>
+                    {activeEditorTab ? (
+                      <div className="flex min-h-0 flex-1 flex-col">
+                        <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-background px-3 py-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <div className="min-w-0 truncate text-xs font-medium text-muted-foreground" title={activeEditorTab.node.relativePath}>
+                              {activeEditorTab.node.relativePath}
+                            </div>
+                            {!activeEditorTabIsFromCurrentWorkspace ? (
+                              <span className="shrink-0 rounded-full border border-amber-300/70 bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/10 dark:text-amber-200">
+                                Other workspace: {activeEditorTab.workspaceRelativePath || '.'}
+                              </span>
+                            ) : null}
+                          </div>
                           <Button
                             size="sm"
                             variant="outline"
                             className="h-7 px-2 text-[11px]"
-                            disabled={!runtimeScreenshotAvailable || runtimeScreenshotCapturing}
+                            onClick={() => void saveSelectedFile()}
+                            disabled={!activeEditorTab.dirty || !activeEditorTabIsFromCurrentWorkspace}
+                            title="Save the current file editor content to disk."
                           >
-                            {runtimeScreenshotCapturing ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Scissors className="mr-1.5 h-3.5 w-3.5" />}
-                            Screenshot
-                            <ChevronDown className="ml-1 h-3 w-3" />
+                            <Save className="mr-1.5 h-3.5 w-3.5" />
+                            Save file
                           </Button>
-                        </PopoverTrigger>
-                      </span>
-                      <PopoverContent align="end" className="w-56 p-1.5">
-                        <button
-                          type="button"
-                          className="flex w-full items-start gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-muted"
-                          onClick={beginRuntimeScreenshotSelection}
-                        >
-                          <Scissors className="mt-0.5 h-3.5 w-3.5 text-primary" />
-                          <span>
-                            <span className="block font-medium text-foreground">Select area</span>
-                            <span className="block text-[11px] leading-snug text-muted-foreground">Drag a dotted rectangle over the visible preview.</span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className="flex w-full items-start gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-muted"
-                          onClick={() => void captureFullRuntimePreview()}
-                        >
-                          <Maximize2 className="mt-0.5 h-3.5 w-3.5 text-primary" />
-                          <span>
-                            <span className="block font-medium text-foreground">Full preview</span>
-                            <span className="block text-[11px] leading-snug text-muted-foreground">Capture the full preview page, including content below the fold.</span>
-                          </span>
-                        </button>
-                      </PopoverContent>
-                    </Popover>
-                    <span
-                      className="inline-flex"
-                      title={browserPreviewUrl
-                        ? `Open runtime in external browser (${browserPreviewUrl}).`
-                        : 'Button is disabled until a preview URL/port is available.'}
-                    >
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 px-2 text-[11px]"
-                        disabled={!browserPreviewUrl}
-                        onClick={() => void openPreviewInBrowser()}
-                      >
-                        <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
-                        Open in browser
-                      </Button>
-                    </span>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7 ml-1 border border-dashed border-muted-foreground/30 hover:border-amber-400/60 hover:bg-amber-500/10 hover:text-amber-600 dark:hover:text-amber-400"
-                      title="Hide Runtime Preview section."
-                      data-focus-secondary="preview-layout-control"
-                      onClick={() => setRuntimePreviewSectionHidden(true)}
-                    >
-                      <PanelBottomClose className="h-3.5 w-3.5" />
-                    </Button>
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-hidden [&_.cm-editor]:h-full [&_.cm-scroller]:overflow-auto [&_.cm-scroller]:min-h-full [&_.cm-gutters]:h-full">
+                          <CodeMirror
+                            value={activeEditorTab.content}
+                            onChange={(value) => {
+                              setEditorTabs((current) => current.map((entry) => (
+                                entry.node.relativePath === activeEditorTab.node.relativePath
+                                  ? { ...entry, content: value, dirty: true }
+                                  : entry
+                              )));
+                            }}
+                            className="h-full"
+                            style={{ height: '100%' }}
+                            height="100%"
+                            basicSetup={{
+                              lineNumbers: true,
+                              highlightActiveLine: true,
+                              highlightSelectionMatches: true,
+                              foldGutter: true,
+                              autocompletion: true,
+                              syntaxHighlighting: true,
+                            }}
+                            extensions={selectedFileEditorExtensions}
+                            theme={resolvedTheme === 'dark' ? oneDark : 'light'}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
+                        Select a file tab to edit it.
+                      </div>
+                    )}
                   </div>
-                </div>
-                <div data-focus-secondary="fingerprint" className="my-1 rounded-md border border-border/60 bg-muted/20 px-2 py-1">
-                  <div className="flex min-w-0 items-center justify-between gap-2">
-                    <div className="shrink-0 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Build Fingerprint</div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-6 px-1.5 text-[10px]"
-                        onClick={() => setBuildFingerprintCollapsed((current) => !current)}
-                        title={buildFingerprintCollapsed ? 'Expand build fingerprint details.' : 'Collapse build fingerprint details.'}
-                      >
-                        {buildFingerprintCollapsed ? 'Expand' : 'Collapse'}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-6 w-6 px-0"
-                        onClick={() => void refreshFingerprint(true)}
-                        disabled={fingerprintBusy}
-                        title="Recalculate and refresh project fingerprint details."
-                      >
-                        {fingerprintBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-                      </Button>
-                    </div>
-                  </div>
-                  {!buildFingerprintCollapsed ? (
-                    <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] leading-tight text-muted-foreground">
-                      <div className="min-w-0 max-w-[48%] truncate" title={workspaceFingerprint?.workspaceRoot || snapshot?.workspaceRoot || ''}>
-                        <span className="font-medium text-foreground/70">Workspace:</span> {workspaceFingerprint?.workspaceRoot || snapshot?.workspaceRoot || 'N/A'}
-                      </div>
-                      <div className="min-w-0 max-w-[28%] truncate" title={workspaceFingerprint?.packageName
-                        ? `${workspaceFingerprint.packageName}${workspaceFingerprint.packageVersion ? `@${workspaceFingerprint.packageVersion}` : ''}`
-                        : 'N/A'}>
-                        <span className="font-medium text-foreground/70">Package:</span> {workspaceFingerprint?.packageName
-                          ? `${workspaceFingerprint.packageName}${workspaceFingerprint.packageVersion ? `@${workspaceFingerprint.packageVersion}` : ''}`
-                          : 'N/A'}
-                      </div>
-                      <div className="min-w-0 max-w-[28%] truncate" title={workspaceFingerprint?.git.available
-                        ? `${workspaceFingerprint.git.branch || 'detached'} · ${workspaceFingerprint.git.shortCommit || workspaceFingerprint.git.commit || 'unknown'}${workspaceFingerprint.git.dirty ? ' · dirty' : ' · clean'}`
-                        : 'Not detected'}>
-                        <span className="font-medium text-foreground/70">Git:</span> {workspaceFingerprint?.git.available
-                          ? `${workspaceFingerprint.git.branch || 'detached'} · ${workspaceFingerprint.git.shortCommit || workspaceFingerprint.git.commit || 'unknown'}${workspaceFingerprint.git.dirty ? ' · dirty' : ' · clean'}`
-                          : 'Not detected'}
-                      </div>
-                      <div className="min-w-0 max-w-[28%] truncate" title={workspaceFingerprint?.next.buildId
-                        ? workspaceFingerprint.next.buildId
-                        : workspaceFingerprint?.next.isNextProject
-                          ? 'No .next/BUILD_ID yet'
-                          : 'Not a Next project'}>
-                        <span className="font-medium text-foreground/70">Next build:</span> {workspaceFingerprint?.next.buildId
-                          ? workspaceFingerprint.next.buildId
-                          : workspaceFingerprint?.next.isNextProject
-                            ? 'No .next/BUILD_ID yet'
-                            : 'Not a Next project'}
-                      </div>
-                      <div className="min-w-0 max-w-[40%] truncate" title={snapshot?.runtime.activeCommand || 'N/A'}>
-                        <span className="font-medium text-foreground/70">Runtime command:</span> {snapshot?.runtime.activeCommand || 'N/A'}
-                      </div>
-                      <div className="min-w-0 max-w-[24%] truncate" title={formatTimestamp(workspaceFingerprint?.generatedAt)}>
-                        <span className="font-medium text-foreground/70">Refreshed:</span> {formatTimestamp(workspaceFingerprint?.generatedAt)}
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-                <div ref={runtimePreviewCaptureRef} className="relative min-h-0 flex-1 overflow-hidden rounded-md border border-border/60 bg-background">
-                  {centerPanelView === 'editor' ? (
-                    <div className="flex h-full min-h-0 flex-col">
-                      <div className="flex min-w-0 items-center gap-2 overflow-hidden border-b border-border/60 bg-muted/20 px-2 pt-1">
-                        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-1">
-                        {editorTabs.length === 0 ? (
-                          <div className="px-1 py-2 text-xs text-muted-foreground">
-                            No files open. Click a file in Project & Workspace to open it here.
-                          </div>
-                        ) : editorTabs.map((tab) => {
-                          const tabKey = getBuildEditorTabKey(tab.node.relativePath, tab.workspaceRelativePath);
-                          const isActiveTab = activeEditorTabKey === tabKey;
-                          const isFromCurrentWorkspace = canonicalizeWorkspaceRelativePath(tab.workspaceRelativePath) === normalizedCurrentWorkspacePath;
-                          return (
-                            <div
-                              key={tabKey}
-                              className={cn(
-                                'relative flex items-center gap-1 rounded-t-md border border-b-0 px-2 py-1 text-xs',
-                                isActiveTab && isFromCurrentWorkspace ? 'border-border bg-background text-foreground' : null,
-                                isActiveTab && !isFromCurrentWorkspace ? 'border-amber-300/70 bg-amber-50 text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/10 dark:text-amber-200' : null,
-                                !isActiveTab && isFromCurrentWorkspace ? 'border-transparent bg-muted/30 text-muted-foreground' : null,
-                                !isActiveTab && !isFromCurrentWorkspace ? 'border-transparent bg-amber-100/80 text-amber-900 dark:bg-amber-500/10 dark:text-amber-200' : null,
-                              )}
-                            >
-                              {isActiveTab ? (
-                                <span
-                                  className={cn(
-                                    'absolute inset-x-0 top-0 h-0.5 rounded-t-md',
-                                    isFromCurrentWorkspace ? 'bg-primary' : 'bg-amber-500'
-                                  )}
-                                />
-                              ) : null}
-                              <button
-                                type="button"
-                                className="flex min-w-0 items-center gap-1"
-                                onClick={() => {
-                                  setActiveEditorTabKey(tabKey);
-                                  setCenterPanelView('editor');
-                                }}
-                                title={`${tab.node.relativePath}\nWorkspace: ${tab.workspaceRelativePath || '.'}`}
-                              >
-                                {renderBuildEditorTabIcon(tab.node.relativePath, isActiveTab)}
-                                <span className="max-w-[160px] truncate">{getBuildEditorTabLabel(tab.node.relativePath)}</span>
-                                {tab.dirty ? <span className="text-primary">●</span> : null}
-                                {!isFromCurrentWorkspace ? <span className="text-amber-600 dark:text-amber-300">●</span> : null}
-                              </button>
-                              <button
-                                type="button"
-                                className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  closeEditorTab(tabKey);
-                                }}
-                                title="Close file tab"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
+                ) : (
+                  <>
+                    {snapshot?.runtime.status === 'stopped' ? (
+                      <div className="h-full overflow-auto">
+                        <div className="flex min-h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm">
+                          <div aria-hidden className="w-24 rounded-lg border border-border bg-card shadow-sm">
+                            <div className="flex gap-1 border-b border-border p-1.5">
+                              <span className="size-1 rounded-full bg-primary" />
+                              <span className="size-1 rounded-full bg-muted-foreground/50" />
+                              <span className="size-1 rounded-full bg-muted-foreground/50" />
                             </div>
-                          );
-                        })}
-                        </div>
-                        {editorTabs.length > 0 ? (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 shrink-0 border border-border/50 bg-background/90 px-2 text-[11px] backdrop-blur-sm"
-                            onClick={() => closeAllEditorTabs()}
-                            title="Close all open files."
-                          >
-                            <X className="mr-1.5 h-3.5 w-3.5" />
-                            Close all
-                          </Button>
-                        ) : null}
-                      </div>
-                      {activeEditorTab ? (
-                        <div className="flex min-h-0 flex-1 flex-col">
-                          <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-background px-3 py-2">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <div className="min-w-0 truncate text-xs font-medium text-muted-foreground" title={activeEditorTab.node.relativePath}>
-                                {activeEditorTab.node.relativePath}
-                              </div>
-                              {!activeEditorTabIsFromCurrentWorkspace ? (
-                                <span className="shrink-0 rounded-full border border-amber-300/70 bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/10 dark:text-amber-200">
-                                  Other workspace: {activeEditorTab.workspaceRelativePath || '.'}
-                                </span>
-                              ) : null}
-                            </div>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 px-2 text-[11px]"
-                              onClick={() => void saveSelectedFile()}
-                              disabled={!activeEditorTab.dirty || !activeEditorTabIsFromCurrentWorkspace}
-                              title="Save the current file editor content to disk."
-                            >
-                              <Save className="mr-1.5 h-3.5 w-3.5" />
-                              Save file
-                            </Button>
+                            <Code className="mx-auto my-3 size-6 text-primary" />
                           </div>
-                          <div className="min-h-0 flex-1 overflow-hidden [&_.cm-editor]:h-full [&_.cm-scroller]:overflow-auto [&_.cm-scroller]:min-h-full [&_.cm-gutters]:h-full">
-                            <CodeMirror
-                              value={activeEditorTab.content}
-                              onChange={(value) => {
-                                setEditorTabs((current) => current.map((entry) => (
-                                  entry.node.relativePath === activeEditorTab.node.relativePath
-                                    ? { ...entry, content: value, dirty: true }
-                                    : entry
-                                )));
-                              }}
-                              className="h-full"
-                              style={{ height: '100%' }}
-                              height="100%"
-                              basicSetup={{
-                                lineNumbers: true,
-                                highlightActiveLine: true,
-                                highlightSelectionMatches: true,
-                                foldGutter: true,
-                                autocompletion: true,
-                                syntaxHighlighting: true,
-                              }}
-                              extensions={selectedFileEditorExtensions}
-                              theme={resolvedTheme === 'dark' ? oneDark : 'light'}
-                            />
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
-                          Select a file tab to edit it.
-                        </div>
-                      )}
-                    </div>
-                  ) : isIframePreviewReady ? (
-                    <iframe
-                      title="Build Preview"
-                      src={snapshot?.runtime.previewUrl ?? ''}
-                      className={cn('h-full w-full', runtimeScreenshotSelecting && 'pointer-events-none select-none')}
-                    />
-                  ) : (
-                    <>
-                      {snapshot?.runtime.status === 'stopped' ? (
-                        <div className="h-full overflow-auto"><div className="min-h-full flex flex-col items-center justify-center p-6 text-center text-sm text-muted-foreground gap-2 [&>*]:shrink-0">
-                          <TerminalIcon className="h-6 w-6" />
-                          <div className="text-xl font-semibold text-foreground">Ready to work on your project</div>
-                          <ol className="my-3 max-w-md space-y-3 text-left text-sm text-foreground">
-                            <li><strong>1. Choose your folder.</strong> {focusScene ? 'Use Exit Focus to choose or change the Build workspace.' : 'Confirm the Build workspace on the left.'}</li>
-                            <li><strong>2. Describe the task.</strong> Tell the agent what to create or change in the task panel.</li>
-                            <li><strong>3. Review the result.</strong> Start the preview, inspect changed files, and run checks.</li>
-                          </ol>
-                          <div className="mb-2 text-xs">The project preview is currently stopped. Tools, logs, Git, and preset settings remain available.</div>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            aria-label="Start preview" onClick={() => void runRuntimeAction('start')}
+                          <h2 className="text-xl font-semibold">Ready to work on your project</h2>
+                          <p className="max-w-sm text-muted-foreground">
+                            Choose a folder and tell the AI Build Operator what to change.
+                            Start the preview to see your work, then review the changes and run checks.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => void selectWorkspaceFolder()}
                             disabled={busyAction !== null}
-                            title="Start preview"
+                            title={snapshot.workspaceRoot ? `Change workspace folder.\n${snapshot.workspaceRoot}` : 'Choose a workspace folder.'}
+                            className="flex max-w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-accent disabled:opacity-50"
                           >
-                            <Play className="h-4 w-4 mr-1.5" />
+                            <FolderOpen className="size-4 shrink-0 text-muted-foreground" />
+                            <span className="truncate">{workspaceFolderChosen ? workspaceFolderName : 'Choose folder'}</span>
+                            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                          </button>
+                          <Button size="sm" onClick={() => void runRuntimeAction('start')} disabled={busyAction !== null}>
+                            <Play className="size-4" />
                             Start preview
                           </Button>
+                          <p className="mt-1 max-w-xs text-xs text-muted-foreground">
+                            Tools, logs, Git and presets are available while the preview is stopped.
+                          </p>
                         </div>
-                        </div>
-                      ) : null}
+                      </div>
+                    ) : null}
 
-                      {snapshot?.runtime.status === 'starting' ? (
-                        <div className="h-full flex flex-col items-center justify-center p-6 text-center text-sm text-muted-foreground gap-2">
-                          <Loader2 className="h-6 w-6 animate-spin" />
-                          <div className="font-medium text-foreground">{previewStartingLabel}</div>
-                        </div>
-                      ) : null}
+                    {snapshot?.runtime.status === 'starting' ? (
+                      <div className="h-full flex flex-col items-center justify-center p-6 text-center text-sm text-muted-foreground gap-2">
+                        <Loader2 className="h-6 w-6 animate-spin" />
+                        <div className="font-medium text-foreground">{previewStartingLabel}</div>
+                      </div>
+                    ) : null}
 
-                      {snapshot?.runtime.status === 'error' ? (
-                        <div className="h-full flex flex-col items-center justify-center p-6 text-center text-sm text-muted-foreground gap-2">
-                          <AlertCircle className="h-6 w-6 text-destructive" />
-                          <div className="font-medium text-foreground">Runtime crashed</div>
-                          <div className="max-w-[80%] text-xs text-muted-foreground break-words">
-                            {previewCrashSummary}
+                    {snapshot?.runtime.status === 'error' ? (
+                      <div className="h-full flex flex-col items-center justify-center p-6 text-center text-sm text-muted-foreground gap-2">
+                        <AlertCircle className="h-6 w-6 text-destructive" />
+                        <div className="font-medium text-foreground">Runtime crashed</div>
+                        <div className="max-w-[80%] text-xs text-muted-foreground break-words">
+                          {previewCrashSummary}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {snapshot?.runtime.status === 'running' && !isIframePreviewReady ? (
+                      <div className="h-full flex flex-col items-center justify-center p-6 text-center text-sm text-muted-foreground gap-2">
+                        <TerminalIcon className="h-6 w-6" />
+                        <div className="font-medium text-foreground">Runtime running</div>
+                        <div>
+                          {snapshot.runtime.previewUrl
+                            ? `Endpoint: ${snapshot.runtime.previewUrl}`
+                            : 'Runtime has no embeddable HTTP preview for this project type.'}
+                        </div>
+                        {snapshot.detection.previewStrategy === 'external-window' ? (
+                          <div className="text-xs text-muted-foreground">
+                            Desktop runtime launches in a separate native window.
                           </div>
-                        </div>
-                      ) : null}
-
-                      {snapshot?.runtime.status === 'running' && !isIframePreviewReady ? (
-                        <div className="h-full flex flex-col items-center justify-center p-6 text-center text-sm text-muted-foreground gap-2">
-                          <TerminalIcon className="h-6 w-6" />
-                          <div className="font-medium text-foreground">Runtime running</div>
-                          <div>
-                            {snapshot.runtime.previewUrl
-                              ? `Endpoint: ${snapshot.runtime.previewUrl}`
-                              : 'Runtime has no embeddable HTTP preview for this project type.'}
-                          </div>
-                          {snapshot.detection.previewStrategy === 'external-window' ? (
-                            <div className="text-xs text-muted-foreground">
-                              Desktop runtime launches in a separate native window.
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </>
-                  )}
-                  {runtimeScreenshotSelecting ? (
-                    <div
-                      className="absolute inset-0 z-30 cursor-crosshair"
-                      onPointerDown={(event) => {
-                        event.preventDefault();
-                        startRuntimeScreenshotSelectionDrag(event);
-                        if (!event.currentTarget.hasPointerCapture(event.pointerId)) {
-                          event.currentTarget.setPointerCapture(event.pointerId);
-                        }
-                      }}
-                      onPointerMove={(event) => {
-                        if (!runtimeScreenshotSelectionDraggingRef.current) return;
-                        event.preventDefault();
-                        updateRuntimeScreenshotSelectionDrag(event);
-                      }}
-                      onPointerUp={(event) => {
-                        event.preventDefault();
-                        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                          event.currentTarget.releasePointerCapture(event.pointerId);
-                        }
-                        finishRuntimeScreenshotSelectionDrag(event);
-                      }}
-                      onPointerCancel={(event) => {
-                        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                          event.currentTarget.releasePointerCapture(event.pointerId);
-                        }
-                        cancelRuntimeScreenshotSelectionDrag();
-                      }}
-                    >
-                      <canvas
-                        ref={runtimeScreenshotSelectionCanvasRef}
-                        className="pointer-events-none absolute inset-0 h-full w-full"
-                      />
-                    </div>
-                  ) : null}
-                </div>
-              </Card>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </BuildPreviewPane>
               ) : null}
 
               {hasVisibleBuildLowerPanel ? (
                 <>
-                  {!runtimePreviewSectionHidden ? (
+                  {!runtimePreviewSectionHidden && expandedTools ? (
                   <div
                     data-focus-secondary="panel-resizer"
-                    className="flex h-3 shrink-0 cursor-row-resize select-none touch-none items-center justify-center"
+                    className="relative z-10 -my-1 flex h-2 shrink-0 cursor-row-resize select-none touch-none items-center justify-center hover:bg-primary/40"
                     onMouseDown={handleBuildCenterPanelResizeStart}
                     title="Drag to resize Runtime Preview and the lower Build panels."
                     role="separator"
@@ -15478,20 +14499,35 @@ export default function BuildPage() {
                     <div className="h-px w-full rounded-full bg-border/70" />
                   </div>
                   ) : null}
+                  <BuildToolsBar
+                    visible={toolVisibility}
+                    selection={activeTool}
+                    expanded={expandedTools}
+                    canCollapse={!runtimePreviewSectionHidden}
+                    changedFiles={gitSummary?.changedFileCount ?? changedFilesSummary.files.length}
+                    checks={buildProgress.checks}
+                    run={currentWorkspaceChecks}
+                    onSelect={selectTool}
+                    onToggle={togglePanel}
+                    onReview={openBuildGitReviewDialog}
+                  />
                   <div
                     ref={lowerPanelsGridRef}
                     data-focus-secondary="build-tools"
                     className={cn(
-                      'grid min-h-0 gap-3',
+                      'min-h-0 shrink-0 overflow-auto',
+                      expandedTools ? 'grid' : 'hidden',
+                      splitTools && 'gap-3',
                       runtimePreviewSectionHidden ? 'flex-1' : ''
                     )}
                     style={{
                       height: runtimePreviewSectionHidden ? undefined : `${buildLowerPanelHeight}px`,
-                      gridTemplateColumns: buildLowerPanelGridTemplate,
+                      gridTemplateColumns: splitTools ? buildLowerPanelGridTemplate : 'minmax(0, 1fr)',
+                      gridTemplateRows: 'minmax(0, 1fr)',
                     }}
                   >
                   {!terminalSectionHidden ? (
-                    <Card className="h-full min-h-0 overflow-hidden rounded-xl p-0">
+                    <Card className={cn("h-full min-h-0 min-w-0 overflow-hidden rounded-none border-0 p-0 shadow-none", !displayTerminal && "hidden")}>
                       <div className="flex h-full min-h-0">
                         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
                           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -15510,6 +14546,7 @@ export default function BuildPage() {
                                       agentId={activeAgentId || null}
                                       session={session}
                                       layoutHeightToken={buildLowerPanelHeight}
+                                      visible={displayTerminal && !focusScene}
                                       isActive={session.id === activeTerminalSession?.id}
                                       onActivate={() => void activateBuildTerminalSession(session.id)}
                                       onNewTerminal={() => createBuildTerminalTab()}
@@ -15634,8 +14671,8 @@ export default function BuildPage() {
                   ) : null}
 
                   {!runtimeLogsSectionHidden ? (
-                    <Card className="relative h-full min-h-0 gap-0 rounded-xl p-0 flex flex-col">
-                      {!terminalSectionHidden ? (
+                    <Card className={cn("relative h-full min-h-0 min-w-0 gap-0 rounded-none border-0 p-0 shadow-none", !displayLogs && "hidden")}>
+                      {displayTerminal ? (
                         <div
                           className="absolute left-0 top-0 z-20 h-full w-1 cursor-col-resize"
                           onMouseDown={handleRuntimeLogsLeftResizeStart}
@@ -15645,7 +14682,7 @@ export default function BuildPage() {
                           aria-label="Resize Terminal and Runtime Logs"
                         />
                       ) : null}
-                      {!diffSectionHidden ? (
+                      {displayDiff ? (
                         <div
                           className="absolute right-0 top-0 z-20 h-full w-1 cursor-col-resize"
                           onMouseDown={handleRuntimeLogsRightResizeStart}
@@ -15714,8 +14751,8 @@ export default function BuildPage() {
                   ) : null}
 
                   {!diffSectionHidden ? (
-                    <div className="relative h-full min-h-0">
-                      {!terminalSectionHidden && runtimeLogsSectionHidden ? (
+                    <div className={cn("relative h-full min-h-0 min-w-0", !displayDiff && "hidden")}>
+                      {displayTerminal && !displayLogs ? (
                         <div
                           className="absolute -left-2 top-0 z-30 h-full w-3 cursor-col-resize"
                           onMouseDown={handleTerminalDiffResizeStart}
@@ -15727,13 +14764,7 @@ export default function BuildPage() {
                       ) : null}
                       <div
                         ref={setDiffPanelHost}
-                        className="h-full min-h-0 w-full overflow-hidden rounded-xl border border-border bg-card shadow-sm"
-                        style={resolvedTheme === 'dark'
-                          ? {
-                              outline: '1px solid rgba(255, 255, 255, 0.88)',
-                              boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.22)',
-                            }
-                          : undefined}
+                        className="h-full min-h-0 w-full overflow-hidden bg-card"
                       />
                     </div>
                   ) : null}
@@ -15743,7 +14774,7 @@ export default function BuildPage() {
             </div>
             ) : null}
 
-            <Card role="region" aria-labelledby="build-operator-heading" className="focus-build-operator relative flex min-h-0 min-w-0 flex-col gap-0 p-0">
+            <Card role="region" aria-labelledby="build-operator-heading" className={cn("focus-build-operator relative flex min-h-0 min-w-0 flex-col gap-0 rounded-none border-0 bg-background p-0 shadow-none", (hasVisibleBuildCenterArea || !leftPanelCollapsed) && "border-l border-border")}>
               <div
                 data-focus-secondary="operator-resizer"
                 className="absolute left-0 top-0 z-20 h-full w-1 cursor-col-resize"
@@ -15759,30 +14790,89 @@ export default function BuildPage() {
                   !hasVisibleBuildCenterArea ? 'mx-auto w-full max-w-5xl' : ''
                 )}
               >
-              <header className="flex min-w-0 shrink-0 items-center gap-1 border-b border-border/70 px-2.5 py-1.5">
-                <h2 id="build-operator-heading" title="AI Build Operator" className="mr-auto min-w-0 truncate text-sm font-semibold">
-                  AI Build Operator
-                </h2>
-                  {liveChangedFilesOverview ? (
-                    <button
-                      type="button"
-                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
-                      onClick={() => handleOpenChangedFilesReview(liveChangedFilesOverview.reviewPath)}
-                      title={`${liveChangedFilesOverview.title} · +${liveChangedFilesOverview.addedLines} −${liveChangedFilesOverview.deletedLines}`}
-                      aria-label={liveChangedFilesOverview.title}
-                    >
-                      <FileDiff className="h-3.5 w-3.5" />
-                      <span>{liveChangedFilesOverview.fileCount}</span>
-                    </button>
-                  ) : activeEditorTab && centerPanelView === 'editor' ? (
-                    <span
-                      className="inline-flex h-7 shrink-0 items-center px-1 text-primary"
-                      title={`Editing: ${activeEditorTab.node.relativePath}`}
-                    >
-                      <Edit3 aria-hidden="true" className="h-3.5 w-3.5" />
-                      <span className="sr-only">Editing {activeEditorTab.node.relativePath}</span>
+              <header className="build-operator-bar flex h-[45px] min-w-0 shrink-0 items-center gap-1 border-b border-border/70 px-2.5">
+                <h2 id="build-operator-heading" className="shrink-0 border-r border-border pr-2.5 text-sm font-semibold">AI Build Operator</h2>
+                <BuildAgentSlot model={modelBadgeLabel} />
+                <div className="build-operator-status mr-auto flex min-w-14 items-center">
+                  {(subagentParentTaskId || aiBusy) ? <TaskJourney key={subagentParentTaskId || 'starting'} taskId={subagentParentTaskId || ''} compact
+                    waitingForAnswer={Boolean(agentQuestion)}
+                    status={aiBusy ? (journeyTask?.status === 'waiting_permission' || journeyTask?.status === 'queued' ? journeyTask.status : 'running') : journeyTask?.status}
+                    messages={aiMessages} activity={journeyTask?.activity} agent={activeAgent}
+                    liveActivity={aiBusy ? {
+                      label: buildAgentPresence.label,
+                      details: <AgentToolStateIndicator
+                        presence={buildAgentPresence}
+                        activitySteps={buildToolActivitySteps}
+                        agentName={activeAgent?.name || activeAgentId || 'Agent'}
+                        agentRoleName={activeAgent?.roleName}
+                        agentAvatar={activeAgent?.avatar}
+                        agentAvatarColor={activeAgent?.avatarColor}
+                        agentAvatarImageDataUrl={activeAgent?.avatarImageDataUrl}
+                        compact
+                        testId="build-tool-state-indicator"
+                      />,
+                    } : undefined}
+                    onOpenMessage={id => {
+                      const index = findBuildMessageIndex(id);
+                      if (index >= 0) assistantMessagesVirtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'auto' });
+                    }} /> : (
+                    <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-teal-300">
+                      <span className="size-2 shrink-0 rounded-full bg-emerald-500 dark:bg-teal-300" aria-hidden="true" />
+                      <span className="truncate">Ready</span>
                     </span>
-                  ) : null}
+                  )}
+                </div>
+                {liveChangedFilesOverview ? (
+                  <button
+                    type="button"
+                    className="build-operator-files inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                    onClick={() => handleOpenChangedFilesReview(liveChangedFilesOverview.reviewPath)}
+                    title={`${liveChangedFilesOverview.title} · +${liveChangedFilesOverview.addedLines} −${liveChangedFilesOverview.deletedLines}`}
+                    aria-label={liveChangedFilesOverview.title}
+                  >
+                    <FileDiff className="h-3.5 w-3.5" />
+                    <span>{liveChangedFilesOverview.fileCount}</span>
+                  </button>
+                ) : activeEditorTab && centerPanelView === 'editor' ? (
+                  <span
+                    className="build-operator-files inline-flex h-7 shrink-0 items-center px-1 text-primary"
+                    title={`Editing: ${activeEditorTab.node.relativePath}`}
+                  >
+                    <Edit3 aria-hidden="true" className="h-3.5 w-3.5" />
+                    <span className="sr-only">Editing {activeEditorTab.node.relativePath}</span>
+                  </span>
+                ) : null}
+                {subagentParentTaskId && subagentRuns.length > 0 ? (
+                  <Popover key={`background-${subagentParentTaskId}`}>
+                    <PopoverTrigger asChild>
+                      <Button type="button" size="sm" variant="ghost" className="build-operator-workers h-7 shrink-0 gap-1 px-1.5 text-xs"
+                        title="Background work" aria-label={`Background work, ${activeSubagentCount} active, ${subagentRuns.length} total`}>
+                        <Users aria-hidden="true" className="size-3.5" />
+                        <span className={activeSubagentCount > 0 ? 'text-primary' : 'text-muted-foreground'}>{activeSubagentCount || subagentRuns.length}</span>
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" aria-label="Background work" className="max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[min(26rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain p-2">
+                      <div className="mb-2 flex items-center gap-2">
+                        <h3 className="text-xs font-semibold">Background work</h3>
+                        <span className="text-[11px] text-muted-foreground">
+                          {subagentRunsLoading ? 'Refreshing…' : `${activeSubagentCount} active · ${subagentRuns.length} total`}
+                        </span>
+                      </div>
+                      <BuildSubagentTreeList
+                        nodes={subagentTree}
+                        stoppingSubagentRunId={stoppingSubagentRunId}
+                        agentNames={subagentAgentNames}
+                        onOpen={(run) => void loadSubagentDetail(run)}
+                        onInspect={inspectSubagentRun}
+                        onStop={(runId) => void stopSubagentRun(runId)}
+                        onCloseSession={(runId) => void closeSubagentRun(runId)}
+                        onArchive={(runId) => void archiveSubagentRun(runId)}
+                        onRecover={recoverSubagentRun}
+                        onReplace={replaceSubagentRun}
+                      />
+                    </PopoverContent>
+                  </Popover>
+                ) : null}
                 <BuildActivityBubbleMenu agentId={activeAgentId} />
                 <Button type="button" size="icon" variant="ghost" className="size-7 shrink-0" aria-label="New task" title="New task"
                   onClick={() => {
@@ -15903,67 +14993,19 @@ export default function BuildPage() {
                   </PopoverContent>
                 </Popover>
 
-              {!aiBusy && usageStop && <p role="alert" className="px-2 text-xs text-foreground">{usageStop}</p>}
-              {(subagentParentTaskId || aiBusy) && <TaskJourney key={subagentParentTaskId || 'starting'} taskId={subagentParentTaskId || ''} compact
-                status={aiBusy ? (journeyTask?.status === 'waiting_permission' || journeyTask?.status === 'queued' ? journeyTask.status : 'running') : journeyTask?.status}
-                messages={aiMessages} activity={journeyTask?.activity} agent={activeAgent}
-                liveActivity={aiBusy ? {
-                  label: buildAgentPresence.label,
-                  details: <AgentToolStateIndicator
-                    presence={buildAgentPresence}
-                    activitySteps={buildToolActivitySteps}
-                    agentName={activeAgent?.name || activeAgentId || 'Agent'}
-                    agentRoleName={activeAgent?.roleName}
-                    agentAvatar={activeAgent?.avatar}
-                    agentAvatarColor={activeAgent?.avatarColor}
-                    agentAvatarImageDataUrl={activeAgent?.avatarImageDataUrl}
-                    compact
-                    testId="build-tool-state-indicator"
-                  />,
-                } : undefined}
-                onOpenMessage={id => {
-                  const index = findBuildMessageIndex(id);
-                  if (index >= 0) assistantMessagesVirtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'auto' });
-                }} />}
-              {subagentParentTaskId && subagentRuns.length > 0 ? (
-                <Popover key={`background-${subagentParentTaskId}`}>
-                  <PopoverTrigger asChild>
-                    <Button type="button" size="sm" variant="ghost" className="h-7 shrink-0 gap-1 px-1.5 text-xs"
-                      title="Background work" aria-label={`Background work, ${activeSubagentCount} active, ${subagentRuns.length} total`}>
-                      <Users aria-hidden="true" className="size-3.5" />
-                      <span className={activeSubagentCount > 0 ? 'text-primary' : 'text-muted-foreground'}>{activeSubagentCount || subagentRuns.length}</span>
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" aria-label="Background work" className="max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[min(26rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain p-2">
-                    <div className="mb-2 flex items-center gap-2">
-                      <h3 className="text-xs font-semibold">Background work</h3>
-                      <span className="text-[11px] text-muted-foreground">
-                        {subagentRunsLoading ? 'Refreshing…' : `${activeSubagentCount} active · ${subagentRuns.length} total`}
-                      </span>
-                    </div>
-                    <BuildSubagentTreeList
-                      nodes={subagentTree}
-                      stoppingSubagentRunId={stoppingSubagentRunId}
-                      agentNames={subagentAgentNames}
-                      onOpen={(run) => void loadSubagentDetail(run)}
-                      onInspect={inspectSubagentRun}
-                      onStop={(runId) => void stopSubagentRun(runId)}
-                      onCloseSession={(runId) => void closeSubagentRun(runId)}
-                      onArchive={(runId) => void archiveSubagentRun(runId)}
-                      onRecover={recoverSubagentRun}
-                      onReplace={replaceSubagentRun}
-                    />
-                  </PopoverContent>
-                </Popover>
-              ) : null}
               </header>
 
-              <div role="region" aria-label="Build conversation" className="relative min-h-0 flex-1 overflow-hidden bg-background/25">
+              {buildWorking && latestProgress}
+
+              <div role="region" aria-label="Build conversation" className="relative min-h-0 flex-1 overflow-hidden bg-background/65">
                     {assistantMessages.length === 0 ? (
-                      <div className="grid h-full place-items-center p-4 text-center text-sm text-muted-foreground">
-                        {aiBusy ? 'Waiting for the first message…' : buildPanelMessages.length > 0
-                          ? 'No prompts or answers to show.'
-                          : 'Start a build task to begin the conversation.'}
+                      <div className="flex h-full flex-col overflow-y-auto p-3">
+                        {!buildWorking && latestProgress}
+                        <div className="m-auto p-1 text-center text-sm text-muted-foreground">
+                          {aiBusy ? 'Waiting for the first message…' : buildPanelMessages.length > 0
+                            ? 'No prompts or answers to show.'
+                            : 'Start a build task to begin the conversation.'}
+                        </div>
                       </div>
                     ) : (
                       <Virtuoso
@@ -15984,6 +15026,16 @@ export default function BuildPage() {
                         itemContent={(index, message) => {
                           const disclosure = activityDisclosures.get(message.id);
                           const changedFilesPayload = parseBuildChangedFilesSummaryMessage(message);
+                          const progressRow = progressRows.get(message.id);
+                          const progress = progressRow?.latest ? latestProgress
+                            : progressRow && (
+                              <BuildPastProgress
+                                messages={buildPanelMessages}
+                                row={progressRow}
+                                sessionCheck={sessionQualityCheck}
+                                diffSignature={changedFilesPayload?.diffSignature}
+                              />
+                            );
                           const summaryCheckpoint = changedFilesPayload?.baselineId
                             ?? (changedFilesPayload?.runId === activeRunSummaryIdRef.current ? pendingDiffBaselineId : null);
                           const relayedSubagentMeta = getRelayedSubagentCompletionMeta(message);
@@ -15991,11 +15043,12 @@ export default function BuildPage() {
                             ? agentById.get(relayedSubagentMeta.childAgentId)
                             : undefined;
                           return (
-                            <div className={cn('px-3', index === 0 ? 'pt-3' : 'pt-0.5', index === assistantMessages.length - 1 ? 'pb-3' : 'pb-1.5')}>
+                            <div className={cn('pl-3 pr-6', index === 0 ? 'pt-4' : 'pt-1', index === assistantMessages.length - 1 ? 'pb-4' : 'pb-2')}>
                               {disclosure && <ActivityBubbleDisclosure disclosure={disclosure} onToggle={toggleActivityTurn} />}
                               {!hiddenMessages.has(message.id) && (changedFilesPayload ? (
                                 <BuildChangedFilesSummaryCard
                                   summary={changedFilesPayload.summary}
+                                  progress={progress}
                                   canUndo={!aiBusy && checkpoints.some(item => item.baselineId === summaryCheckpoint)}
                                   undoBusy={resolvingDiffDecision === 'reject'}
                                   onUndo={() => void resolvePendingDiffBaseline('reject', summaryCheckpoint)}
@@ -16007,6 +15060,7 @@ export default function BuildPage() {
                               ) : (
                                 <BuildAssistantMessageItem
                                   message={message}
+                                  agent={activeAgent}
                                   hideReasoning={hiddenReasoning.has(message.id)}
                                   messageVersion={getTaskMessageRenderVersion(message)}
                                   copied={copiedAssistantMessageId === message.id}
@@ -16028,6 +15082,7 @@ export default function BuildPage() {
                                   onContentRef={handleAssistantMessageContentRef}
                                 />
                               ))}
+                              {!changedFilesPayload && progress}
                             </div>
                           );
                         }}
@@ -16055,8 +15110,21 @@ export default function BuildPage() {
               </div>
 
               <div className="shrink-0 border-t border-border/70 px-2.5 py-2">
+              {agentQuestion && <AgentQuestionCard key={agentQuestion.id} request={agentQuestion} className="mb-2" />}
+              <div ref={setBudgetHost} />
+              {!aiBusy && stopKind && stopKind !== 'budget' && usageStop && <BuildStopRecovery
+                kind={stopKind} detail={usageStop}
+                retry={() => void runAiGoal('Resume the original Build task from the last completed step. Inspect existing work before continuing.', { resumeUsageStop: usageStop })} />}
+              {!aiBusy && !stopKind && buildBlocker && <p role="alert" className="mb-1 max-h-24 overflow-auto break-words text-xs text-foreground">{buildBlocker}</p>}
+              {!aiBusy && shellRecoveryReview &&
+                <Button type="button" size="sm" variant="outline" onClick={() => {
+                  const prompt = shellRecoveryReview.kind === 'failed-check'
+                    ? 'Run the outstanding project check again against the current files, inspect its result and continue the original task.'
+                    : 'Inspect the failed action and its current effects. Recover the remaining work and verify the result.';
+                  void runAiGoal(prompt, { recoveryReviewId: shellRecoveryReview.id });
+                }}>{shellRecoveryReview.kind === 'failed-check' ? 'Rerun the failed check' : 'Resume agent recovery'}</Button>}
               {!aiBusy && journeyTask?.status === 'interrupted' && !!journeyTask.result?.buildMissingInputs?.length &&
-                <Button type="button" size="sm" variant="outline" onClick={() => void runAiGoal('Resume using the approved workspace inputs.', false, undefined, true)}>
+                <Button type="button" size="sm" variant="outline" onClick={() => void runAiGoal('Resume using the approved workspace inputs.', { resumeUnfinished: true })}>
                   Recheck restored inputs</Button>}
               {!aiBusy && journeyTask?.result?.buildReview && activeAgentId && <BuildResultReview
                 key={journeyTask.result.buildReview.id} task={journeyTask} agentId={activeAgentId}
@@ -16064,20 +15132,16 @@ export default function BuildPage() {
                   setJourneyTask(current => current?.id === updated.id && current?.result?.buildReview?.id === updated.result?.buildReview?.id ? updated : current);
                   void refreshHistorySessions();
                 }}
-                onRepair={feedback => void runAiGoal('Resume the approved Build task with this review feedback:\n' + feedback, false, undefined, true)} />}
-              {!aiBusy && journeyTask?.result?.buildDeliverableChecks?.length ? (
-                <details className="mb-1 rounded-md border px-2 py-1 text-xs" key={journeyTask.id}>
-                  <summary className="cursor-pointer">
-                    Outputs verified · {journeyTask.result.buildDeliverableChecks.filter(check => check.passed).length}/{journeyTask.result.buildDeliverableChecks.length}
-                  </summary>
-                  <ul className="my-1 max-h-32 space-y-1 overflow-y-auto">{journeyTask.result.buildDeliverableChecks.map(check =>
-                    <li key={check.path} className="break-words">{check.passed ? 'Passed' : 'Unfinished'} · {check.path} — {check.detail}</li>)}</ul>
-                  {journeyTask.status === 'interrupted' && journeyTask.result.buildDeliverableChecks.some(check => !check.passed)
-                    && <Button type="button" variant="outline" size="sm" onClick={() =>
-                      void runAiGoal('Resume the approved Build task. Repair the unfinished outputs and recheck all required files.', false, undefined, true)}>
-                      Continue unfinished work</Button>}
-                </details>
-              ) : null}
+                onRepair={feedback => void runAiGoal('Resume the approved Build task with this review feedback:\n' + feedback, { resumeUnfinished: true })} />}
+              {showUnfinishedOutputsAction && <Button type="button" variant="outline" size="sm" onClick={() =>
+                void runAiGoal('Resume the approved Build task. Repair the unfinished outputs and recheck all required files.', { resumeUnfinished: true })}>
+                Continue unfinished work</Button>}
+              <BuildBudgetContext.Provider value={{
+                host: budgetHost, agent: activeAgentId ?? undefined, workspace: budgetWorkspace,
+                draft: draftPolicy, onDraft: setDraftPolicy, turn: activeHistoryRunTaskId ?? undefined,
+                pause: !aiBusy && stopKind === 'budget' ? usageStop : null,
+                first: journeyTask?.result?.buildNoRequestsDispatched === true || !journeyTask?.sessionId,
+              }}>
               <BuildPromptComposer
                 resetKey={promptComposerResetKey}
                 initialValue={goalPrompt}
@@ -16087,8 +15151,8 @@ export default function BuildPage() {
                 autoRepairBusy={autoRepairBusy}
                 contextStats={contextStats}
                 budgetScopeId={activeHistorySessionId}
-                budgetPaused={usageStop?.startsWith('Build paused') === true}
-                draftTokenLimit={draftTokenLimit}
+                budgetPaused={stopKind === 'budget'}
+                draftTokenLimit={draftPolicy.limit}
                 onDraftTokenLimitChange={setDraftTokenLimit}
                 agentId={activeAgentId}
                 workspace={snapshot?.workspaceRoot || agentWorkspaceRoot}
@@ -16102,7 +15166,7 @@ export default function BuildPage() {
                 onAskAiToRunTestsChange={setAskAiToRunTests}
                 onRun={handleRunPrompt}
                 onReviewScope={requestScopeReview}
-                onSteer={aiTaskId ? steerRunningTask : undefined}
+                onSteer={aiTaskId && !agentQuestion ? steerRunningTask : undefined}
                 onStop={handleStopPrompt}
                 onAttachFiles={() => {
                   void handleSelectPromptFiles();
@@ -16115,12 +15179,13 @@ export default function BuildPage() {
                 onOpenProposedDiffPopup={openBuildGitReviewDialog}
                 slashCommands={buildSlashCommands}
               />
+              </BuildBudgetContext.Provider>
               </div>
 
               {!diffSectionHidden && diffPanelHost ? createPortal(
                 <Card
                   ref={diffPanelRef}
-                  className="flex h-full min-h-0 w-full flex-col gap-2 overflow-hidden rounded-xl border-0 bg-card p-2 shadow-none"
+                  className="flex h-full min-h-0 w-full flex-col gap-2 overflow-hidden rounded-none border-0 bg-card p-2 shadow-none"
                 >
                 <div className="flex shrink-0 items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
@@ -16920,7 +15985,7 @@ export default function BuildPage() {
                 ) : null}
               </div>
             ) : null}
-            <AnswerActionsProvider taskId={subagentDetailTask?.id || ''} messages={subagentDetailTask?.messages || []}
+            <AnswerActionsProvider agentId={subagentDetailTask?.agentId} taskId={subagentDetailTask?.id || ''} messages={subagentDetailTask?.messages || []}
               canDraft={Boolean(subagentDetailTask) && !subagentDetailSending && !subagentDetailMutating && !subagentDetailLoading}
               incognito={subagentDetailTask?.privacyMode === 'incognito' || subagentDetailRun?.inheritedContext?.privacyMode === 'incognito'} mode="build"
               onDraft={prompt => setSubagentDetailPrompt(current => current.trim() ? `${current}\n\n${prompt}` : prompt)}>
@@ -16937,9 +16002,9 @@ export default function BuildPage() {
                         {formatBuildAssistantPanelMessageType(message)}
                       </div>
                       <div className={assistantProseClasses}>
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                          {normalizeMarkdownTables(message.content || '')}
-                        </ReactMarkdown>
+                        {message.type === 'assistant' ?
+                          <AnswerScope.Provider value={message.id}><RichMarkdown>{normalizeMarkdownTables(message.content || '')}</RichMarkdown></AnswerScope.Provider>
+                          : <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizeMarkdownTables(message.content || '')}</ReactMarkdown>}
                       </div>
                       {message.type === 'assistant' && <AnswerActions messageId={message.id} content={splitAssistantReasoningContent(message.content || '').answer} />}
                     </div>

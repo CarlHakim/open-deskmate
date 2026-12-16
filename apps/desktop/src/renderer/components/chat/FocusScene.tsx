@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, type CSSProperties } from 'react';
 import { Focus, Minimize2 } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { useFocusSceneStore } from '../../stores/focusSceneStore';
+import { cn } from '@/lib/utils';
 
 export function supportsFocusScene(path: string) {
   return path === '/build' || path.startsWith('/execution/');
@@ -36,12 +37,19 @@ export function FocusSceneButton() {
   const active = useFocusSceneStore(state => state.active);
   const toggle = useFocusSceneStore(state => state.toggle);
   if (!supportsFocusScene(pathname)) return null;
+  const isBuild = pathname === '/build';
+  const Icon = active ? Minimize2 : Focus;
   return <button type="button" aria-pressed={active}
     title={active ? 'Restore your previous layout (Escape)' : 'Focus on this task; temporarily hide navigation and tool panels'}
     onClick={event => { event.stopPropagation(); toggle(); }}
     onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
-    className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-primary/40 bg-primary/10 px-3 text-xs font-medium text-foreground hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-    {active ? <Minimize2 className="h-3.5 w-3.5" /> : <Focus className="h-3.5 w-3.5" />}
+    className={cn(
+      'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+      isBuild
+        ? 'h-9 rounded-lg border-transparent bg-primary px-3.5 text-sm font-semibold text-primary-foreground shadow-sm hover:bg-primary/90 dark:bg-teal-300 dark:text-slate-950 dark:hover:bg-teal-200'
+        : 'h-8 border-primary/40 bg-primary/10 px-3 text-xs font-medium text-foreground hover:bg-primary/20',
+    )}>
+    <Icon aria-hidden="true" className={isBuild ? 'size-4' : 'size-3.5'} />
     {active ? 'Exit Focus' : 'Focus'}
   </button>;
 }

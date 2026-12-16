@@ -67,4 +67,37 @@ describe('host-verified child deliveries', () => {
     b.resultBundle = await verifySubagentOutputs(b, '{"outputs":{"version":"1.0"}}', [], now);
     expect(findSiblingEvidenceConflicts(b, [a])).toEqual([]);
   });
+
+  it('retains independently conflicting findings from multiple siblings and aligns outputs by ID within a shared criterion',async()=>{
+    const outputs=['version','artifact','unchanged'].map(id=>({id,kind:'json',label:id,criterionId:'release-package'}));
+    const base=run(outputs);
+    async function completed(runId:string,version:string,artifact:string) {
+      const peer={...base,runId,resultStatus:'success' as const};
+      peer.resultBundle=await verifySubagentOutputs(peer,JSON.stringify({outputs:{unchanged:'same',artifact,version}}),[],now);
+      return peer;
+    }
+    const current=await completed('current','v3','package-a');
+    const a=await completed('alpha','v2','package-b');
+    const b=await completed('beta','v1','package-a');
+    const conflicts=findSiblingEvidenceConflicts(current,[current,a,b,{...b,runId:'closed',closedAt:now}]);
+    expect(conflicts).toHaveLength(3);
+    expect(conflicts).toEqual(expect.arrayContaining([
+      {runId:'alpha',detail:expect.stringMatching(/current\/version .*alpha\/version /)},
+      {runId:'alpha',detail:expect.stringMatching(/current\/artifact .*alpha\/artifact /)},
+      {runId:'beta',detail:expect.stringMatching(/current\/version .*beta\/version /)},
+    ]));
+  });
+  it('retains the additional disagreement when differently named outputs share one matched value', async () => {
+    const make = async (id: string, values: Record<string,string>) => {
+      const row = { ...run(Object.keys(values).map(key => ({id:key, kind:'json', label:key, criterionId:'release'}))),
+        runId:id, resultStatus:'success' as const };
+      row.resultBundle = await verifySubagentOutputs(row, JSON.stringify({outputs:values}), [], now);
+      return row;
+    };
+    const first = await make('one',{x:'stable'});
+    const second = await make('two',{a:'stable', b:'different'});
+    expect(findSiblingEvidenceConflicts(first,[second])).toEqual([{runId:'two',detail:expect.stringContaining('two/b ')}]);
+    expect(findSiblingEvidenceConflicts(second,[first])).toEqual([{runId:'one',detail:expect.stringContaining('two/b ')}]);
+  });
+
 });

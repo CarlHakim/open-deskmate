@@ -4,6 +4,7 @@ export * from './telegram';
 export * from './agent';
 export * from './build-mode';
 export * from './build-deliverables';
+export * from './chat-delivery';
 export * from './build-task-history';
 export * from './chat-tool-compatibility';
 export * from './connector-delivery';

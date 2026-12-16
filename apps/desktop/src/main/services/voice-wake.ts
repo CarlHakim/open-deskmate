@@ -1,219 +1,192 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, type WebContents } from 'electron';
 import { getVoiceWakeConfig } from '../store/voiceWake';
 import { getVoiceWakeAccessKey } from '../store/secureStorage';
 
-/**
- * Fix asar paths to point to unpacked location.
- * Native modules can't read from inside asar archives, so we need to
- * redirect paths from app.asar to app.asar.unpacked.
- */
-function fixAsarPath(filePath: string): string {
-  if (app.isPackaged && filePath.includes('app.asar')) {
-    return filePath.replace('app.asar', 'app.asar.unpacked');
-  }
-  return filePath;
+function fixAsarPath(filePath: string) {
+  return app.isPackaged ? filePath.replace('app.asar', 'app.asar.unpacked') : filePath;
 }
 
-type PorcupineInstance = {
-  frameLength: number;
-  sampleRate: number;
-  process: (pcm: Int16Array) => number;
-  release: () => void;
-};
+type Owner = Pick<WebContents, 'send' | 'once' | 'removeListener' | 'isDestroyed'>;
+let active: { owner?: Owner; close: () => Promise<void> } | undefined;
+let queue = Promise.resolve();
 
-type PvRecorderInstance = {
-  start: () => void;
-  stop: () => void;
-  read: () => Promise<Int16Array>;
-  release: () => void;
-};
+function serialize<T>(action: () => Promise<T>) {
+  const next = queue.then(action);
+  queue = next.then(() => {}, () => {});
+  return next;
+}
 
-let running = false;
-let stopping = false;
-let porcupine: PorcupineInstance | null = null;
-let recorder: PvRecorderInstance | null = null;
-let loopPromise: Promise<void> | null = null;
-let keywordLabels: string[] = [];
-let lastLevelSentAt = 0;
-
-function broadcastWake(keyword: string) {
+function broadcast(channel: string, data: object) {
   for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send('voicewake:detected', { keyword, at: new Date().toISOString() });
+    if (!win.webContents.isDestroyed()) win.webContents.send(channel, data);
   }
 }
 
-function broadcastLevel(level: number) {
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send('voicewake:level', { level, at: new Date().toISOString() });
-  }
-}
-
-function broadcastError(error: string) {
-  console.error('[VoiceWake] Error:', error);
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send('voicewake:error', { error, at: new Date().toISOString() });
-  }
-}
-
-function computeLevel(frame: Int16Array): number {
-  if (!frame.length) return 0;
+function computeLevel(frame: Int16Array) {
   let sum = 0;
-  for (let i = 0; i < frame.length; i += 1) {
-    const sample = frame[i];
-    sum += sample * sample;
-  }
-  const rms = Math.sqrt(sum / frame.length) / 32768;
-  return Math.min(1, rms * 2.2);
+  for (const sample of frame) sum += sample * sample;
+  return Math.min(1, Math.sqrt(sum / (frame.length || 1)) / 32768 * 2.2);
 }
 
-function resolveBuiltinKeywords(
-  triggers: string[],
-  builtin: Record<string, unknown>,
-  getBuiltinKeywordPath: (keyword: unknown) => string
-) {
-  const resolved: Array<{ keyword: string; label: string }> = [];
-  for (const trigger of triggers) {
-    const key = trigger.trim().toLowerCase();
-    const match = Object.keys(builtin).find((k) => k.toLowerCase() === key);
-    if (match) {
-      // Fix asar path for packaged app - native code can't read from inside asar
-      const keywordPath = fixAsarPath(getBuiltinKeywordPath(builtin[match]));
-      resolved.push({ keyword: keywordPath, label: match.toLowerCase() });
-    }
-  }
-  if (resolved.length === 0 && 'COMPUTER' in builtin) {
-    // Fix asar path for packaged app
-    const keywordPath = fixAsarPath(getBuiltinKeywordPath(builtin.COMPUTER));
-    resolved.push({ keyword: keywordPath, label: 'computer' });
-  }
-  return resolved;
+export async function voiceKeywords() {
+  const { BuiltinKeyword } = await import('@picovoice/porcupine-node');
+  return Object.values(BuiltinKeyword) as string[];
 }
 
-export async function startVoiceWakeService(): Promise<void> {
-  if (running || stopping) return;
-  if (process.platform !== 'win32') return;
-
+async function begin(owner?: Owner, words?: string[]) {
   const config = getVoiceWakeConfig();
-  if (!config.enabled) return;
+  if (process.platform !== 'win32' || (!owner && !config.enabled)) return [];
+  const { PvRecorder } = await import('@picovoice/pvrecorder-node');
+  let detector: import('@picovoice/porcupine-node').Porcupine | undefined;
+  let mic: InstanceType<typeof PvRecorder> | undefined;
+  const labels: string[] = [];
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let loop: Promise<void> | undefined;
+  const finish = () => { if (owner) void endVoiceTest(owner); };
+  async function close() {
+    stopped = true;
+    clearTimeout(timer);
+    owner?.removeListener('destroyed', finish);
+    owner?.removeListener('did-start-loading', finish);
+    try { mic?.stop(); } catch { /* recorder may not have started */ }
+    await loop;
+    try { mic?.release(); } finally { detector?.release(); }
+    if (!owner) broadcast('voicewake:level', {level:0, at:new Date().toISOString()});
+  }
 
-  const accessKey = (await getVoiceWakeAccessKey()) || process.env.PICOVOICE_ACCESS_KEY;
-  if (!accessKey) {
-    const msg = 'Access key missing. Set it in settings or PICOVOICE_ACCESS_KEY.';
-    console.warn('[VoiceWake]', msg);
-    broadcastError(msg);
-    return;
+  async function prepareDetector() {
+    const key = await getVoiceWakeAccessKey() || process.env.PICOVOICE_ACCESS_KEY;
+    if (!key && !owner) throw Error('A Picovoice key is required.');
+    if (key) {
+      const { Porcupine, BuiltinKeyword, getBuiltinKeywordPath } = await import('@picovoice/porcupine-node');
+      const requested = (words ?? config.triggers).map(word => word.trim().toLowerCase().replace(/_/g,' '));
+      const names = Object.values(BuiltinKeyword).filter(name => requested.includes(name));
+      if (!names.length && !owner) names.push(BuiltinKeyword.COMPUTER);
+      if (names.length) {
+        const paths = names.map(name => fixAsarPath(getBuiltinKeywordPath(name)));
+        const model = app.isPackaged ? process.resourcesPath + '/app.asar.unpacked/node_modules/@picovoice/porcupine-node/lib/common/porcupine_params.pv' : undefined;
+        detector = new Porcupine(key, paths, paths.map(() => 0.5), model);
+        labels.push(...names);
+      }
+    }
   }
 
   try {
-    console.log('[VoiceWake] Loading Picovoice modules...');
-    const porcupineModule = await import('@picovoice/porcupine-node');
-    console.log('[VoiceWake] Porcupine module loaded');
-    const pvRecorderModule = await import('@picovoice/pvrecorder-node');
-    console.log('[VoiceWake] PvRecorder module loaded');
-    const Porcupine = porcupineModule.Porcupine ?? porcupineModule.default?.Porcupine;
-    const BuiltinKeyword = porcupineModule.BuiltinKeyword ?? porcupineModule.default?.BuiltinKeyword;
-    const getBuiltinKeywordPath =
-      porcupineModule.getBuiltinKeywordPath ?? porcupineModule.default?.getBuiltinKeywordPath;
-    const PvRecorder = pvRecorderModule.PvRecorder ?? pvRecorderModule.default?.PvRecorder;
-
-    if (!Porcupine || !BuiltinKeyword || !getBuiltinKeywordPath || !PvRecorder) {
-      const msg = 'Porcupine modules not available after import.';
-      console.warn('[VoiceWake]', msg);
-      broadcastError(msg);
-      return;
+    // An empty test word list requests raw levels only. Never read credentials for it.
+    try {
+      if (!owner || words?.length) await prepareDetector();
+    } catch (error) {
+      if (!owner) throw error;
+      if (!owner.isDestroyed()) owner.send('voicewake:test-event', {
+        warning: 'Wake-word detection could not start. Check your Picovoice key. The microphone meter still works.',
+      });
     }
-    console.log('[VoiceWake] All Picovoice exports resolved');
-
-    console.log('[VoiceWake] Resolving keywords for triggers:', config.triggers);
-    const resolved = resolveBuiltinKeywords(config.triggers, BuiltinKeyword, getBuiltinKeywordPath as (keyword: unknown) => string);
-    keywordLabels = resolved.map((item) => item.label);
-    const keywords = resolved.map((item) => item.keyword);
-    const sensitivities = keywords.map(() => 0.5);
-    console.log('[VoiceWake] Resolved keywords:', keywords);
-
-    // Get model path, fixing asar path for packaged app
-    // The native library can't read from inside asar archives
-    let modelPath: string | undefined;
-    if (app.isPackaged) {
-      // In packaged mode, construct path to unpacked porcupine module
-      const unpackedBase = process.resourcesPath + '/app.asar.unpacked/node_modules/@picovoice/porcupine-node';
-      modelPath = `${unpackedBase}/lib/common/porcupine_params.pv`;
-      console.log('[VoiceWake] Using fixed model path:', modelPath);
-    }
-
-    console.log('[VoiceWake] Creating Porcupine instance...');
-    porcupine = new Porcupine(accessKey, keywords, sensitivities, modelPath);
-    console.log('[VoiceWake] Porcupine created successfully');
-    console.log('[VoiceWake] Creating PvRecorder with frameLength:', porcupine.frameLength);
-    recorder = new PvRecorder(porcupine.frameLength);
-    console.log('[VoiceWake] Starting recorder...');
+    if (owner?.isDestroyed()) throw Error('Settings closed');
+    const recorder = mic = new PvRecorder(detector?.frameLength ?? 512);
     recorder.start();
-    console.log('[VoiceWake] Voice wake service started successfully!');
-    running = true;
-    stopping = false;
-    lastLevelSentAt = 0;
-
-    loopPromise = (async () => {
-      while (running && !stopping && porcupine && recorder) {
+    active = {owner, close};
+    if (owner) {
+      let device = 'Windows default input';
+      try { device = recorder.getSelectedDevice() || device; } catch { /* Device name is optional. */ }
+      owner.send('voicewake:test-event', {device});
+      owner.once('destroyed', finish);
+      owner.once('did-start-loading', finish);
+      timer = setTimeout(finish, 60000);
+    }
+    loop = (async () => {
+      let last = 0;
+      while (!stopped) {
         const frame = await recorder.read();
-        const level = computeLevel(frame);
-        const now = Date.now();
-        if (now - lastLevelSentAt > 120) {
-          lastLevelSentAt = now;
-          broadcastLevel(level);
+        if (stopped) break;
+        let keyword: string | undefined;
+        try {
+          keyword = labels[detector?.process(frame) ?? -1];
+        } catch (error) {
+          if (!owner) throw error;
+          detector?.release();
+          detector = undefined;
+          if (!owner.isDestroyed()) owner.send('voicewake:test-event', {
+            warning: 'Wake-word detection stopped. The microphone meter is still running.',
+          });
         }
-        const keywordIndex = porcupine.process(frame);
-        if (keywordIndex >= 0 && keywordIndex < keywordLabels.length) {
-          const keyword = keywordLabels[keywordIndex] ?? 'wake';
-          console.log('[VoiceWake] Detected:', keyword);
-          broadcastWake(keyword);
+        const now = Date.now();
+        const at = new Date(now).toISOString();
+        if (owner) {
+          // A test never emits the normal dictation trigger, even with auto-submit enabled.
+          if (!owner.isDestroyed() && (keyword || now - last >= 65)) {
+            owner.send('voicewake:test-event', {level:computeLevel(frame), keyword});
+            last = now;
+          }
+        } else {
+          if (now - last >= 120) {
+            broadcast('voicewake:level', { level:computeLevel(frame), at });
+            last = now;
+          }
+          if (keyword) broadcast('voicewake:detected', { keyword, at });
         }
       }
-    })();
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    console.warn('[VoiceWake] Failed to start:', err);
-    broadcastError(`Failed to start: ${errMsg}`);
-    await stopVoiceWakeService();
+    })().catch(() => {
+      if (stopped) return;
+      if (owner) {
+        if (!owner.isDestroyed()) owner.send('voicewake:test-event', {error:'Microphone disconnected.'});
+        finish();
+      } else {
+        broadcast('voicewake:error', {error:'Microphone disconnected.', at:new Date().toISOString()});
+        void stopVoiceWakeService();
+      }
+    });
+    return labels;
+  } catch (error) {
+    await close();
+    throw error;
   }
 }
 
-export async function stopVoiceWakeService(): Promise<void> {
-  if (stopping) return;
-  stopping = true;
-  running = false;
+async function stop() {
+  const session = active;
+  active = undefined;
+  await session?.close();
+}
 
-  try {
-    if (recorder) {
-      recorder.stop();
-      recorder.release();
+async function resume() {
+  try { await begin(); }
+  catch {
+    broadcast('voicewake:error', {error:'Check microphone permissions and Picovoice key.', at:new Date().toISOString()});
+  }
+}
+
+export function startVoiceWakeService() {
+  return serialize(async () => { if (!active) await resume(); });
+}
+export function stopVoiceWakeService() {
+  return serialize(stop);
+}
+export function restartVoiceWakeService() {
+  return serialize(async () => {
+    if (active?.owner) return;
+    await stop();
+    await resume();
+  });
+}
+
+export function startVoiceTest(owner: Owner, words: string[]) {
+  return serialize(async () => {
+    if (active?.owner || process.platform !== 'win32') throw Error('Voice test unavailable.');
+    await stop();
+    try { return await begin(owner, words); }
+    catch {
+      await resume();
+      throw Error('Could not open the Windows default microphone.');
     }
-  } catch {
-    // ignore
-  } finally {
-    recorder = null;
-  }
-
-  try {
-    porcupine?.release();
-  } catch {
-    // ignore
-  } finally {
-    porcupine = null;
-  }
-
-  try {
-    await loopPromise;
-  } catch {
-    // ignore loop errors
-  } finally {
-    loopPromise = null;
-    stopping = false;
-    broadcastLevel(0);
-  }
+  });
 }
 
-export async function restartVoiceWakeService(): Promise<void> {
-  await stopVoiceWakeService();
-  await startVoiceWakeService();
+export function endVoiceTest(owner: Owner) {
+  return serialize(async () => {
+    if (active?.owner !== owner) return;
+    await stop();
+    if (!owner.isDestroyed()) owner.send('voicewake:test-event', {stopped:true});
+    await resume();
+  });
 }

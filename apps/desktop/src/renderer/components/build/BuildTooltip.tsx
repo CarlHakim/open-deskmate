@@ -9,6 +9,7 @@ type BuildTooltipProps = {
   align?: ComponentProps<typeof TooltipContent>['align'];
   sideOffset?: ComponentProps<typeof TooltipContent>['sideOffset'];
   className?: string;
+  disableHoverableContent?: boolean;
   onEscapeKeyDown?: ComponentProps<typeof TooltipContent>['onEscapeKeyDown'];
 };
 
@@ -19,11 +20,12 @@ export function BuildTooltip({
   align = 'center',
   sideOffset = 10,
   className,
+  disableHoverableContent,
   onEscapeKeyDown,
 }: BuildTooltipProps): ReactElement {
   const tooltipKey = typeof content === 'string' ? content : undefined;
   return (
-    <Tooltip key={tooltipKey}>
+    <Tooltip key={tooltipKey} disableHoverableContent={disableHoverableContent}>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent
         side={side}
@@ -31,6 +33,7 @@ export function BuildTooltip({
         sideOffset={sideOffset}
         collisionPadding={12}
         onEscapeKeyDown={onEscapeKeyDown}
+        data-build-tooltip-passive={disableHoverableContent || undefined}
         className={cn('max-w-xs whitespace-pre-line text-[11px] leading-relaxed', className)}
       >
         {content}

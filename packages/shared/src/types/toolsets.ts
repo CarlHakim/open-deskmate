@@ -347,7 +347,7 @@ export const DEFAULT_FORMAL_TOOL_CAPABILITIES: ToolCapability[] = [
   {
     name: 'desktop_artifacts',
     displayName: 'Desktop artifacts',
-    description: 'Use built-in desktop helpers for generated artifacts and local UI support.',
+    description: 'Use connected apps, app connectors, generated artifacts and desktop helpers.',
     category: 'desktop',
     risk: 'medium',
     toolNames: ['node-tools_*', 'canvas_*'],
@@ -436,6 +436,7 @@ export const DEFAULT_FORMAL_TOOL_CAPABILITIES: ToolCapability[] = [
   },
   {
     name: 'messaging_review',
+    toolNames: ['messaging_list_accounts', 'messaging_discover'],
     displayName: 'Messaging review',
     description: 'Read or draft user-visible messages through configured messaging surfaces.',
     category: 'messaging',
@@ -443,6 +444,7 @@ export const DEFAULT_FORMAL_TOOL_CAPABILITIES: ToolCapability[] = [
   },
   {
     name: 'messaging_send_guarded',
+    toolNames: ['messaging_execute', 'connector_send_message'],
     displayName: 'Guarded messaging send',
     description: 'Send messages only with explicit user intent and safe recipient handling.',
     category: 'messaging',
@@ -506,14 +508,15 @@ export const DEFAULT_FORMAL_TOOLSETS: FormalToolsetDefinition[] = [
   {
     id: 'messaging_safe',
     name: 'Messaging safe',
-    description: 'Messaging-oriented review and guarded send capability metadata.',
+    description: 'Discover connected messaging accounts and use allowed actions with verified destinations.',
+    runtime: { activation: 'built_in_mcp', mcpServerIds: ['node-tools'], requiresConfigRegenerationOnEnable: true },
     capabilityNames: ['chat_response', 'ask_user', 'messaging_review', 'messaging_send_guarded'],
     recommendedFor: 'Drafting or sending user-visible messages with explicit recipient and send intent.',
   },
   {
     id: 'desktop_full',
     name: 'Desktop full',
-    description: 'The existing full OpenDeskmate desktop stack: chat, research, workspace, browser, shell, and built-in desktop helpers.',
+    description: 'Chat, research, workspace, browser, shell and app connectors including email, documents, files and calendar.',
     capabilityNames: [
       'chat_response',
       'ask_user',
@@ -526,6 +529,8 @@ export const DEFAULT_FORMAL_TOOLSETS: FormalToolsetDefinition[] = [
       'shell_command',
       'browser_automation',
       'desktop_artifacts',
+      'messaging_review',
+      'messaging_send_guarded',
       'saved_prompt_context',
       'user_skill_context',
       'skill_management',

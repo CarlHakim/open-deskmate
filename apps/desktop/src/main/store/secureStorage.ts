@@ -1,3 +1,4 @@
+import { invalidateConnection } from '../services/app-connector-activity';
 import Store from 'electron-store';
 import { app } from 'electron';
 import * as crypto from 'crypto';
@@ -765,6 +766,7 @@ function getAppConnectorSecretAccount(connectorId: string): string {
  * Store app connector secret securely.
  */
 export async function storeAppConnectorSecret(connectorId: string, secret: string): Promise<void> {
+  invalidateConnection(connectorId);
   const account = getAppConnectorSecretAccount(connectorId);
   if (secret === '') {
     await deleteAppConnectorSecret(connectorId);
@@ -825,6 +827,7 @@ export async function getAppConnectorSecret(connectorId: string): Promise<string
  * Delete app connector secret.
  */
 export async function deleteAppConnectorSecret(connectorId: string): Promise<boolean> {
+  invalidateConnection(connectorId);
   const account = getAppConnectorSecretAccount(connectorId);
   const keytar = await getKeytar();
   let removed = false;

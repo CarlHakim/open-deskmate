@@ -25,7 +25,8 @@ export function BuildScopeDialog({ prompt, openEnded, agentId, workspace, onCanc
   const [extraEdits, setExtraEdits] = useState('');
   const [limitEdits, setLimitEdits] = useState(true);
   type FileDraft = BuildDeliverable & { additionalRules?: string };
-  const [files, setFiles] = useState<FileDraft[]>(() => inferBuildDeliverables(prompt));
+  const [files, setFiles] = useState<FileDraft[]>(() => inferBuildDeliverables(prompt).map(({ path, operation, contains, format, ...rest }) =>
+    ({ path, operation, contains, format, additionalRules: Object.keys(rest).length ? JSON.stringify(rest, null, 2) : '' })));
   const [validation, setValidation] = useState('');
   useEffect(() => {
     let active = true;
@@ -54,10 +55,10 @@ export function BuildScopeDialog({ prompt, openEnded, agentId, workspace, onCanc
       const format = file.format || (/\.json$/i.test(path) ? 'json' : /\.csv$/i.test(path) ? 'csv' : undefined);
       const extra: unknown = file.additionalRules?.trim() ? JSON.parse(file.additionalRules) : {};
       if (!extra || typeof extra !== 'object' || Array.isArray(extra)
-          || Object.keys(extra).some(key => !['format', 'role', 'jsonFields', 'csvHeaders', 'siblings', 'requiredChecks'].includes(key))) {
+          || Object.keys(extra).some(key => !['format', 'role', 'jsonFields', 'csvHeaders', 'siblings', 'facts', 'unique', 'documentTitle', 'sections', 'requiredChecks'].includes(key))) {
         throw new Error('Use only the supported additional file checks.');
       }
-      return { path, operation: file.operation, ...(format ? { format } : {}), ...extra,
+      return { path, operation: file.operation, ...(file.unique && {unique:true}), ...(format ? { format } : {}), ...extra,
         ...(file.contains ? { contains: file.contains } : {}) };
     });
       outputs = validateBuildDeliverables(outputs) ?? [];
@@ -141,12 +142,13 @@ export function BuildScopeDialog({ prompt, openEnded, agentId, workspace, onCanc
           <Input className="h-8" aria-label={'Required text ' + (index + 1)} placeholder="Text the file must contain (optional)"
             maxLength={1000} value={file.contains || ''} onChange={event => updateFile(index, { contains: event.target.value })} />
           <details className="text-xs"><summary className="cursor-pointer">Additional file checks</summary>
-            <label className="mt-2 block space-y-1">JSON rules for format, role, fields, CSV headers, sibling count or required project checks
+            <label className="mt-2 block space-y-1">JSON rules for format, role, fields, labeled facts, CSV headers, sibling count or project checks
               <Textarea aria-label={'Additional checks ' + (index + 1)} className="min-h-12 font-mono text-xs"
                 placeholder={'{"role":{"field":"kind","value":"summary"},"siblings":{"extension":".json","count":2}}'}
                 maxLength={4000} value={file.additionalRules || ''} onChange={event => updateFile(index, { additionalRules: event.target.value })} />
             </label>
             <p className="mt-1 text-muted-foreground">Adding requiredChecks authorizes Build to run those configured project checks in this workspace.</p>
+            <p className="mt-1 text-muted-foreground">Check a labeled fact against a fixed value with <code>{'{"facts":[{"label":"Version","expected":"1.2.3"}]}'}</code> or a workspace input with <code>{'{"facts":[{"label":"Version","source":{"path":"package.json","pointer":"/version"}}]}'}</code>. Use <code>documentTitle</code> and <code>sections</code> for Markdown headings.</p>
           </details>
         </div>)}
         <Button type="button" variant="outline" size="sm" disabled={files.length >= 32}

@@ -3,11 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 
-type Scope = { agentId?: string; buildBudgetScopeId?: string };
+type Scope = { agentId?: string; buildBudgetScopeId?: string; buildRequestId?: string };
 let sequence = 0;
 
 export function steeringDirectory(taskId: string, scope: Scope): string {
-  const key = createHash('sha256').update(JSON.stringify([scope.agentId, scope.buildBudgetScopeId ?? taskId, taskId])).digest('hex');
+  // The original request (including tasks saved by older installations) uses the legacy key.
+  const identity = [scope.agentId, scope.buildBudgetScopeId ?? taskId, taskId];
+  if (scope.buildRequestId) identity.push(scope.buildRequestId);
+  const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   return path.join(app.getPath('userData'), 'build-steering', key);
 }
 

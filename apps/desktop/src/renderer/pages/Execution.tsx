@@ -1,3 +1,15 @@
+import { queueAnswer } from '@/components/chat/rich/context';
+import { AnswerImage, RichMarkdown } from '@/components/chat/rich/RichMarkdown';
+import { AppConnectorActivityRow } from '../components/chat/AppConnectorActivityRow';
+import { appConnectorLabel } from '@shared/types/app-connectors';
+import ChatOutputRequest, { useChatOutputRequest } from '../components/chat/ChatOutputRequest';
+import DeliveryRequirements from '../components/chat/DeliveryRequirements';
+import { ChatTaskProgress } from '@/components/chat/ChatTaskProgress';
+import { AgentQuestionCard } from '@/components/tasks/AgentQuestionCard';
+import { useAgentQuestionForTask } from '@/stores/agentQuestionStore';
+import { getChatBlocker, getChatOutputArtifacts } from '@/lib/chat-task-results';
+import { currentConversationTurn, formatPlanStatusLabel, getConversationPlan, parsePlanItemsFromAssistantContent, type ParsedPlanItem } from '@/lib/conversation-plan';
+import type { ChatDelivery } from '@accomplish/shared';
 import { ActivityBubbleDisclosure } from '@/components/chat/ActivityBubbleControls';
 import { useActivityBubbleView } from '@/hooks/useActivityBubbleView';
 import { splitAssistantReasoningContent } from '@/lib/assistant-reasoning';
@@ -448,6 +460,12 @@ function getAgentPresence(toolName: string | null, toolInput: unknown, status?: 
     ? String((toolInput as { description?: unknown }).description || '').trim()
     : '';
   const normalized = toolName.toLowerCase();
+  if (normalized === 'todowrite' || normalized === 'todoread') {
+    return { state: 'Working', label: 'Updating task steps', icon: FileText };
+  }
+  if (normalized.includes('camera_snapshot') || normalized.includes('screenshot')) {
+    return { state: 'Working', label: 'Capturing a screenshot', icon: Image };
+  }
   if (normalized.includes('websearch') || normalized.includes('webfetch')) {
     return { state: 'Searching web', label: description || 'Searching web', detail: toolName, icon: Search };
   }
@@ -1292,66 +1310,9 @@ function SubagentBackgroundWorkCard({
   );
 }
 
-interface ParsedPlanItem {
-  id: string;
-  content: string;
-  status?: string;
-  priority?: string;
-}
-
 function getAssistantAnswerContent(content: string): string {
   const parts = splitAssistantReasoningContent(content);
   return parts.hasReasoning ? parts.answer : String(content || '');
-}
-
-function parsePlanItemsFromAssistantContent(content: string): ParsedPlanItem[] | null {
-  const raw = String(content || '').trim();
-  if (!raw) return null;
-
-  const candidates: string[] = [raw];
-  const fencedMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fencedMatch?.[1]) {
-    candidates.unshift(fencedMatch[1].trim());
-  }
-
-  for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate) as unknown;
-      const planArray = Array.isArray(parsed)
-        ? parsed
-        : (parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).plan))
-          ? ((parsed as Record<string, unknown>).plan as unknown[])
-          : null;
-      if (!planArray) continue;
-
-      const items: ParsedPlanItem[] = [];
-      for (let i = 0; i < planArray.length; i += 1) {
-        const entry = planArray[i];
-        if (!entry || typeof entry !== 'object') return null;
-        const record = entry as Record<string, unknown>;
-        const text = typeof record.content === 'string' ? record.content.trim() : '';
-        if (!text) return null;
-        items.push({
-          id: typeof record.id === 'string' && record.id.trim() ? record.id.trim() : String(i + 1),
-          content: text,
-          status: typeof record.status === 'string' ? record.status.trim().toLowerCase() : undefined,
-          priority: typeof record.priority === 'string' ? record.priority.trim().toLowerCase() : undefined,
-        });
-      }
-
-      return items.length > 0 ? items : null;
-    } catch {
-      // Try next candidate.
-    }
-  }
-
-  return null;
-}
-
-function formatPlanStatus(status?: string): string {
-  if (!status) return 'pending';
-  if (status === 'in_progress') return 'in progress';
-  return status.replace(/_/g, ' ');
 }
 
 function getPlanStatusBadgeClasses(status?: string): string {
@@ -1377,6 +1338,8 @@ interface FollowUpBarHandle {
   setValue: (text: string) => void;
   appendValue: (text: string) => void;
   focus: () => void;
+  reviewPrompt: (text: string) => void;
+  selectFiles: () => Promise<void>;
 }
 
 interface FollowUpBarProps {
@@ -1384,7 +1347,7 @@ interface FollowUpBarProps {
   hasSession: boolean;
   currentTaskStatus: string;
   promptsCount: number;
-  onSend: (message: string, files?: string[], workingFolder?: string | null, privacyMode?: 'normal' | 'incognito', usageProjectId?: string | null) => Promise<void>;
+  onSend: (message: string, files?: string[], workingFolder?: string | null, privacyMode?: 'normal' | 'incognito', usageProjectId?: string | null, chatDelivery?: ChatDelivery) => Promise<void>;
   onStop?: () => void;
   onOpenSavedPrompts: (mode: 'select' | 'manage') => void;
   onOpenProjectWork?: () => void;
@@ -1406,6 +1369,7 @@ const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
     { isLoading, hasSession, currentTaskStatus, promptsCount, onSend, onStop, onOpenSavedPrompts, onOpenProjectWork, onUsageProjectChange, onPlanNextJobs, planningJobs, taskId, agentId, usageProjectId, privacyMode = 'normal', onPrivacyModeChange, attachmentStore, slashCommands, translucentSurface = false },
     ref
   ) {
+    const [chatDelivery,setChatDelivery] = useChatOutputRequest(JSON.stringify([agentId, taskId, privacyMode]));
     const [followUp, setFollowUp] = useState(() => privacyMode === 'normal' ? readRegularChatDraft(taskId) : '');
     useEffect(() => {
       if (privacyMode === 'normal') forgetRegularChatDraft(taskId);
@@ -1436,6 +1400,14 @@ const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
         setFollowUp((current) => (current.trim() ? `${current.trim()}\n\n${insertion}` : insertion));
       },
       focus: () => {
+        inputRef.current?.focus();
+      },
+      reviewPrompt: (text: string) => {
+        setFollowUp(current => current.trim() ? current : text);
+        inputRef.current?.focus();
+      },
+      selectFiles: async () => {
+        await handleSelectFiles();
         inputRef.current?.focus();
       },
     }));
@@ -1588,7 +1560,8 @@ const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
       if (!followUp.trim()) return;
       const message = followUp.trim();
       const files = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
-      await onSend(message, files, workingFolder, privacyMode, selectedUsageProjectId);
+      await onSend(message, files, workingFolder, privacyMode, selectedUsageProjectId, ...(chatDelivery ? [chatDelivery] as const : []));
+      setChatDelivery(undefined);
       if (privacyMode !== 'incognito') {
         promptHistoryEntriesRef.current = addPromptHistoryEntry(
           CHAT_PROMPT_HISTORY_STORAGE_KEY,
@@ -1600,7 +1573,7 @@ const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
       setFollowUp('');
       clearAttachedFiles();
       setWorkingFolder(null);
-    }, [followUp, attachedFiles, workingFolder, onSend, privacyMode, selectedUsageProjectId, clearAttachedFiles, resetPromptHistoryNavigation]);
+    }, [followUp, chatDelivery, attachedFiles, workingFolder, onSend, privacyMode, selectedUsageProjectId, clearAttachedFiles, resetPromptHistoryNavigation]);
 
     const handleExecuteSlashCommand = useCallback(async (command: SlashCommandDefinition) => {
       await command.execute();
@@ -1795,7 +1768,7 @@ const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
               <CornerDownLeft className="h-4 w-4" />
               {hasSession || currentTaskStatus === 'interrupted' ? 'Send' : 'Start'}
             </Button>
-            {currentTaskStatus === 'running' && onStop && (
+            {(currentTaskStatus === 'running' || currentTaskStatus === 'waiting_permission') && onStop && (
               <Button
                 type="button"
                 variant="outline"
@@ -1838,7 +1811,8 @@ const FollowUpBar = forwardRef<FollowUpBarHandle, FollowUpBarProps>(
 {privacyMode === 'incognito' && <span className="text-xs font-medium text-amber-700">Incognito</span>}
           {(voiceEnabled || talkModeActive) && <span className="text-xs font-medium text-emerald-700" role="status">{talkModeActive ? 'Listening…' : 'Voice wake on'}</span>}
           <div className="inline-flex min-w-[280px] flex-1 items-center gap-1.5">
-          <ComposerOptions side="top" activeCount={Number(privacyMode === 'incognito') + Number(voiceEnabled || talkModeActive)}>
+          <ComposerOptions side="top" activeCount={Number(privacyMode === 'incognito') + Number(voiceEnabled || talkModeActive) + Number(!!chatDelivery)}>
+            <ChatOutputRequest key={JSON.stringify([agentId, taskId, privacyMode, chatDelivery?.id])} folder={workingFolder} value={chatDelivery} onChange={setChatDelivery} />
 <ContextInspector
               stats={contextStats}
               agentId={agentId}
@@ -2132,6 +2106,18 @@ export default function ExecutionPage() {
     setupDownloadStep,
   } = useTaskStore();
   const currentTask = loadedTask?.id === id ? loadedTask : null;
+  const agentQuestion = useAgentQuestionForTask(currentTask?.id);
+  const taskPermission = permissionRequest?.taskId === currentTask?.id ? permissionRequest : null;
+  const chatWorking = currentTask?.status === 'running' || currentTask?.status === 'waiting_permission';
+  const { prompt: activeChatPrompt, turn: currentChatTurn } = useMemo(
+    () => currentConversationTurn(currentTask?.messages ?? []),
+    [currentTask?.messages],
+  );
+  const chatPlan = useMemo(() => getConversationPlan(currentChatTurn), [currentChatTurn]);
+  const chatOutputs = useMemo(() => getChatOutputArtifacts(
+    currentTask?.messages ?? [], currentTask?.prompt ?? '', currentTask?.workingDirectory,
+    currentTask?.result?.buildDeliverableChecks,
+  ), [currentTask?.messages, currentTask?.prompt, currentTask?.workingDirectory, currentTask?.result?.buildDeliverableChecks]);
   const privacyMode = currentTask?.privacyMode ?? 'normal';
   const attachmentStore = useChatAttachmentStore(privacyMode === 'incognito');
   const addAttachedFiles = attachmentStore(state => state.addFiles);
@@ -2971,20 +2957,27 @@ export default function ExecutionPage() {
       loadTaskById(id);
       // Clear debug logs when switching tasks
       setDebugLogs([]);
+      setCurrentTool(null);
+      setCurrentToolInput(null);
     }
 
     // Handle individual task updates
     const unsubscribeTask = accomplish.onTaskUpdate((event) => {
       addTaskUpdate(event);
+      if (event.taskId !== id) return;
       if (event.type === 'message') {
         tryAttachSnapshotFromMessage(event.message);
       }
       // Track current tool from tool messages
       if (event.type === 'message' && event.message?.type === 'tool') {
         const toolName = event.message.toolName || event.message.content?.match(/Using tool: (\w+)/)?.[1];
-        if (toolName) {
-          setCurrentTool(toolName);
-          setCurrentToolInput(event.message.toolInput);
+        if (toolName && toolName !== 'tool_result') {
+          const execution = event.message.toolExecution;
+          setCurrentTool(!execution || execution.status === 'started' ? toolName : null);
+          setCurrentToolInput(!execution || execution.status === 'started' ? event.message.toolInput : null);
+        } else if (toolName === 'tool_result') {
+          setCurrentTool(null);
+          setCurrentToolInput(null);
         }
       }
       // Clear tool on completion
@@ -2998,6 +2991,7 @@ export default function ExecutionPage() {
     const unsubscribeTaskBatch = accomplish.onTaskUpdateBatch?.((event) => {
       if (event.messages?.length) {
         addTaskUpdateBatch(event);
+        if (event.taskId !== id) return;
         event.messages.forEach((message) => {
           tryAttachSnapshotFromMessage(message);
         });
@@ -3005,10 +2999,10 @@ export default function ExecutionPage() {
         const lastToolMsg = [...event.messages].reverse().find(m => m.type === 'tool');
         if (lastToolMsg) {
           const toolName = lastToolMsg.toolName || lastToolMsg.content?.match(/Using tool: (\w+)/)?.[1];
-          if (toolName) {
-            setCurrentTool(toolName);
-            setCurrentToolInput(lastToolMsg.toolInput);
-          }
+          const execution = lastToolMsg.toolExecution;
+          const pending = toolName && toolName !== 'tool_result' && (!execution || execution.status === 'started');
+          setCurrentTool(pending ? toolName : null);
+          setCurrentToolInput(pending ? lastToolMsg.toolInput : null);
         }
       }
     });
@@ -3119,7 +3113,8 @@ export default function ExecutionPage() {
   const isComplete = ['completed', 'failed', 'cancelled', 'interrupted'].includes(currentTask?.status ?? '');
   const sessionId = currentTask?.result?.sessionId || currentTask?.sessionId;
   const hasSession = typeof sessionId === 'string' && sessionId.startsWith('ses');
-  const canInlinePrompt = isComplete || currentTask?.status === 'running';
+  const chatBlocker = currentTask ? getChatBlocker(currentTask, hasSession, error) : null;
+  const canInlinePrompt = isComplete || chatWorking;
 
   const appendLocalTaskMessages = useCallback((taskId: string, newMessages: TaskMessage[]) => {
     if (!taskId || newMessages.length === 0) return;
@@ -3348,19 +3343,21 @@ export default function ExecutionPage() {
     files?: string[],
     folder?: string | null,
     mode: 'normal' | 'incognito' = privacyMode,
-    usageProjectId?: string | null
+    usageProjectId?: string | null,
+    chatDelivery?: ChatDelivery
   ) => {
     if (!currentTask) return;
     const nextUsageProjectId = usageProjectId !== undefined ? usageProjectId : currentTask.usageProjectId ?? null;
     const changedPrivacy = mode !== (currentTask.privacyMode ?? 'normal');
     if (!changedPrivacy && (hasSession || currentTask.status === 'interrupted')) {
-      await sendFollowUp(message, files, nextUsageProjectId);
+      await sendFollowUp(message, files, nextUsageProjectId, ...(chatDelivery ? [{chatDelivery, workingDirectory:folder ?? undefined}] as const : []));
     } else {
       const task = await startTask({
         prompt: message,
         taskId: changedPrivacy ? undefined : currentTask.id,
         agentId: currentTask.agentId,
         workingDirectory: folder ?? undefined,
+        ...(chatDelivery && {chatDelivery}),
         attachedFiles: files,
         privacyMode: mode,
         usageProjectId: nextUsageProjectId,
@@ -4091,8 +4088,8 @@ export default function ExecutionPage() {
     };
   }, [effectiveChatBackground]);
   const agentPresence = useMemo(
-    () => getAgentPresence(currentTool, currentToolInput, currentTask?.status, Boolean(permissionRequest)),
-    [currentTask?.status, currentTool, currentToolInput, permissionRequest]
+    () => getAgentPresence(currentTool, currentToolInput, currentTask?.status, Boolean(taskPermission)),
+    [currentTask?.status, currentTool, currentToolInput, taskPermission]
   );
   const agentToolActivitySteps = useMemo(
     () => getToolActivityStepsFromActivity(
@@ -4568,7 +4565,7 @@ export default function ExecutionPage() {
     },
   }), [currentTask?.messages, currentTask?.status, isLoading]);
 
-  if (error) {
+  if (error && !currentTask) {
     return (
       <div className="h-full flex items-center justify-center p-6">
         <Card className="max-w-md w-full p-6 text-center">
@@ -4603,7 +4600,8 @@ export default function ExecutionPage() {
         const index = findChatMessageIndex(id);
         if (index >= 0) messagesVirtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'auto' });
       }}>
-    <AnswerActionsProvider taskId={currentTask.id} messages={currentTask.messages} canDraft={isComplete && canInlinePrompt && !isLoading}
+    <AnswerActionsProvider agentId={taskAgentId} tools={{ completed: isComplete, outputs: currentTask.result?.buildDeliverableChecks, build: currentTask.privacyMode !== 'incognito' && isComplete
+      ? prompt => navigate('/build', { state: { answerTransfer: queueAnswer(prompt) } }) : undefined }} taskId={currentTask.id} messages={currentTask.messages} canDraft={isComplete && canInlinePrompt && !isLoading}
       incognito={currentTask.privacyMode === 'incognito'} mode="chat" onDraft={guidance.onChoose}>
     <GuidanceContext.Provider value={guidance}>
     <div
@@ -4612,10 +4610,14 @@ export default function ExecutionPage() {
     >
       <div className="shrink-0 px-3 py-2 sm:px-6">
         <TaskJourney key={currentTask.id} taskId={currentTask.id} status={currentTask.status} messages={currentTask.messages} activity={currentTask.activity} agent={taskAgent}
+          waitingForAnswer={Boolean(agentQuestion)}
           onOpenMessage={id => {
             const index = findChatMessageIndex(id);
             if (index >= 0) messagesVirtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'auto' });
           }} />
+        <ChatTaskProgress key={`${currentTask.id}:${activeChatPrompt?.id ?? ''}`}
+          activity={chatWorking && !agentQuestion ? agentPresence : undefined} working={chatWorking}
+          plan={chatPlan} artifacts={chatOutputs} />
       </div>
       {currentTask?.id && subagentRuns.length > 0 ? (
         <div
@@ -4963,12 +4965,8 @@ export default function ExecutionPage() {
               const isLastAssistantMessage =
                 message.type === 'assistant' && isLastMessage;
               const isLastAssistantForContinue = index === lastVisibleAssistantIndex;
-              // Show continue button on last assistant message when:
-              // - Task was interrupted (user can always continue)
-              // - Task completed AND the message indicates agent is waiting for user action
-              const showContinue = isLastAssistantForContinue && !!hasSession &&
-                (currentTask.status === 'interrupted' ||
-                 (currentTask.status === 'completed' && isWaitingForUser(getAssistantAnswerContent(message.content))));
+              const showContinue = isLastAssistantForContinue && hasSession && currentTask.status === 'completed'
+                && isWaitingForUser(getAssistantAnswerContent(message.content));
               const relayedSubagentMeta = getRelayedSubagentCompletionMeta(message);
               const relayedSubagentAgent = relayedSubagentMeta
                 ? agentById.get(relayedSubagentMeta.childAgentId)
@@ -5026,7 +5024,7 @@ export default function ExecutionPage() {
               if (isNearBottomRef.current && !isAutoFollowSuppressed()) scheduleScrollToBottom('auto');
             }}
             context={{
-              showThinking: activityVisibility !== 'never' && currentTask.status === 'running' && !permissionRequest,
+              showThinking: activityVisibility !== 'never' && currentTask.status === 'running' && !taskPermission && !agentQuestion,
               indicator: {
                 presence: agentPresence,
                 activitySteps: agentToolActivitySteps,
@@ -5139,6 +5137,38 @@ export default function ExecutionPage() {
       </AnimatePresence>
 
       {/* Follow-up input */}
+      {agentQuestion && <AgentQuestionCard key={agentQuestion.id} request={agentQuestion} className="mx-3 mb-2 sm:mx-6" />}
+      {chatBlocker && <div className="shrink-0 border-t border-border/70 bg-card/85 px-4 py-1.5">
+        <div className="focus-content-width mx-auto flex max-w-5xl min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <div role="alert" className="max-h-24 min-w-0 flex-1 overflow-auto break-words">
+            {chatBlocker.reason}
+            {chatBlocker.action === 'files' && <ul className="ml-4 list-disc">
+              {chatBlocker.missingFiles.map(path => <li key={path}>{path}</li>)}
+            </ul>}
+          </div>
+          <Button type="button" size="sm" variant="outline" className="h-7" disabled={isLoading} onClick={() => {
+            if (chatBlocker.action === 'retry-outputs') {
+              void sendFollowUp('Continue with the verified outputs for this request.', undefined, undefined, { resumeChatDelivery: true });
+            } else if (chatBlocker.action === 'continue') {
+              void handleContinue();
+            } else if (chatBlocker.action === 'files') {
+              void followUpBarRef.current?.selectFiles().catch(error => useTaskStore.setState({
+                error: error instanceof Error ? error.message : 'Could not select files.',
+              }));
+            } else {
+              followUpBarRef.current?.reviewPrompt(activeChatPrompt?.content ?? currentTask.prompt);
+            }
+          }}>
+            {{ 'retry-outputs': 'Retry verified outputs', continue: 'Continue', files: 'Choose files', review: 'Review prompt' }[chatBlocker.action]}
+          </Button>
+        </div>
+      </div>}
+      {currentTask.chatDelivery && (currentTask.result?.buildDeliverableChecks?.length || currentTask.result?.answerSchemaCheck) ? (
+        <div className="max-h-40 overflow-auto rounded-md border p-2 text-xs" aria-label="Verified outputs">
+          {currentTask.result.buildDeliverableChecks?.map(check => <DeliveryRequirements key={check.path} check={check} />)}
+          {currentTask.result.answerSchemaCheck && <p>JSON answer · {currentTask.result.answerSchemaCheck.detail}</p>}
+        </div>
+      ) : null}
       {privacyMode === 'incognito' && (
         <Button type="button" className="self-start" size="sm" variant="ghost"
           onClick={() => navigate(regularChatPath(originTaskId))}>
@@ -5149,7 +5179,7 @@ export default function ExecutionPage() {
         <FollowUpBar
           key={currentTask.id}
           ref={followUpBarRef}
-          isLoading={isLoading}
+          isLoading={isLoading || Boolean(agentQuestion) || currentTask.status === 'waiting_permission'}
           hasSession={!!hasSession}
           currentTaskStatus={currentTask.status}
           promptsCount={promptPickerCount}
@@ -5671,7 +5701,7 @@ export default function ExecutionPage() {
               </div>
             ) : null}
 
-            <AnswerActionsProvider taskId={subagentDetailTask?.id || ''} messages={subagentDetailTask?.messages || []}
+            <AnswerActionsProvider agentId={subagentDetailTask?.agentId} taskId={subagentDetailTask?.id || ''} messages={subagentDetailTask?.messages || []}
               canDraft={Boolean(subagentDetailTask) && !subagentDetailSending && !subagentDetailMutating && !subagentDetailLoading}
               incognito={subagentDetailTask?.privacyMode === 'incognito' || subagentDetailRun?.inheritedContext?.privacyMode === 'incognito'} mode="chat"
               onDraft={prompt => setSubagentDetailPrompt(current => current.trim() ? `${current}\n\n${prompt}` : prompt)}>
@@ -6199,6 +6229,7 @@ const MessageBubble = memo(function MessageBubble({ message, hideReasoning = fal
   const imageDragRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
   const isUser = message.type === 'user';
   const isTool = message.type === 'tool';
+  const appAction = isTool && appConnectorLabel(message.toolName,message.toolInput);
   const isSystem = message.type === 'system';
   const isAssistant = message.type === 'assistant';
   const relayedSubagentMeta = getRelayedSubagentCompletionMeta(message);
@@ -6576,7 +6607,7 @@ const MessageBubble = memo(function MessageBubble({ message, hideReasoning = fal
             title={title || 'Open image preview'}
             onClick={() => openImagePreview(rawSrc, label, imageGallery)}
           >
-            <img
+            <AnswerImage inButton
               src={rawSrc}
               alt={label}
               className="block max-h-80 max-w-full object-contain"
@@ -6587,7 +6618,7 @@ const MessageBubble = memo(function MessageBubble({ message, hideReasoning = fal
         </span>
       );
     },
-    pre: isAssistant ? InteractiveAnswerPre : undefined,
+    ...(isAssistant ? { pre: InteractiveAnswerPre } : {}),
     code: ({ children, className }) => {
       const rawCode = textFromMarkdownChildren(children).trim();
       if (!className && isDocumentHref(rawCode)) {
@@ -6665,7 +6696,7 @@ const MessageBubble = memo(function MessageBubble({ message, hideReasoning = fal
                     <span className="absolute inset-0 flex items-center justify-center bg-muted/60 text-muted-foreground">
                       <Image className="h-4 w-4" />
                     </span>
-                    <img
+                    <AnswerImage inButton
                       src={image.url}
                       alt={image.label}
                       className="absolute inset-0 h-full w-full object-cover transition-transform duration-150 group-hover/image:scale-105"
@@ -6834,7 +6865,7 @@ const MessageBubble = memo(function MessageBubble({ message, hideReasoning = fal
                   >
                     <span className="relative flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-[9px] uppercase">
                       <span aria-hidden="true">{site.host[0] || '?'}</span>
-                      <img
+                      <AnswerImage inButton
                         src={site.faviconUrl}
                         alt=""
                         className="absolute h-4 w-4 rounded-full"
@@ -7160,7 +7191,7 @@ const MessageBubble = memo(function MessageBubble({ message, hideReasoning = fal
                 <div className="mt-1.5 flex items-center gap-1.5 text-[10px]">
                   <span className="rounded border border-border/60 bg-background px-1 py-0.5 text-muted-foreground">#{item.id}</span>
                   <span className={cn('rounded px-1 py-0.5', getPlanStatusBadgeClasses(item.status))}>
-                    {formatPlanStatus(item.status)}
+                    {formatPlanStatusLabel(item.status)}
                   </span>
                   {item.priority ? (
                     <span className={cn('rounded px-1 py-0.5', getPlanPriorityBadgeClasses(item.priority))}>
@@ -7175,9 +7206,9 @@ const MessageBubble = memo(function MessageBubble({ message, hideReasoning = fal
       </div>
     ) : (
       <div ref={contentRef} className={proseClasses}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={createMarkdownComponents(linkPreviews?.imageLinks)}>
+        <RichMarkdown components={createMarkdownComponents(linkPreviews?.imageLinks)}>
           {normalizeMarkdownTables(content)}
-        </ReactMarkdown>
+        </RichMarkdown>
       </div>
     )
   );
@@ -7274,9 +7305,9 @@ const MessageBubble = memo(function MessageBubble({ message, hideReasoning = fal
               const streamedPreviews = extractAssistantLinkPreviews(streamedText);
               return (
                 <div ref={contentRef} className={proseClasses}>
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={createMarkdownComponents(streamedPreviews.imageLinks)}>
+                  <RichMarkdown components={createMarkdownComponents(streamedPreviews.imageLinks)} streaming>
                     {normalizeMarkdownTables(streamedText)}
-                  </ReactMarkdown>
+                  </RichMarkdown>
                 </div>
               );
             }}
@@ -7325,7 +7356,7 @@ const MessageBubble = memo(function MessageBubble({ message, hideReasoning = fal
           style={isAssistant && !assistantHasReasoning ? assistantAccentStyle : undefined}
         >
         {/* Tool messages: show only label and loading animation */}
-        {isTool ? (
+        {appAction ? <AppConnectorActivityRow label={appAction} message={message} /> : isTool ? (
           <>
             <div className="flex items-center gap-2 text-sm text-muted-foreground font-medium">
               {ToolIcon ? <ToolIcon className="h-4 w-4" /> : <Wrench className="h-4 w-4" />}
@@ -7589,7 +7620,7 @@ const MessageBubble = memo(function MessageBubble({ message, hideReasoning = fal
                   <span className="absolute inset-0 flex items-center justify-center text-muted-foreground">
                     <Image className="h-3.5 w-3.5" />
                   </span>
-                  <img
+                  <AnswerImage inButton
                     src={image.url}
                     alt=""
                     className="absolute inset-0 h-full w-full object-cover"

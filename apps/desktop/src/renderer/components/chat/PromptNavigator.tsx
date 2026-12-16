@@ -270,10 +270,10 @@ function PromptNavigator({
     >
       <div
         className={cn(
-          'relative h-[58vh] min-h-[160px] max-h-[420px] w-8'
+          'relative h-[58vh] min-h-[160px] max-h-[420px]', buildTone ? 'w-4' : 'w-8'
         )}
       >
-        {open ? <div className="absolute right-7 top-0 h-full w-3" aria-hidden="true" /> : null}
+        {open ? <div className={cn('absolute top-0 h-full w-3', buildTone ? 'right-3' : 'right-7')} aria-hidden="true" /> : null}
         {railEntries.map((entry, index) => {
           const active = entry.id === activeEntryId;
           const pinnedDecision = entry.kind === 'decision' && entry.pinned === true;
@@ -285,7 +285,7 @@ function PromptNavigator({
             <button
               key={entry.id}
               type="button"
-              className="absolute right-0 flex h-3 w-8 -translate-y-1/2 items-center justify-end"
+              className="absolute right-0 flex h-3 w-full -translate-y-1/2 items-center justify-end"
               style={{ top: `${top}%` }}
               title={entry.fullText || entry.preview}
               aria-label={`Jump to ${meta.label.toLowerCase()}: ${entry.preview}`}
@@ -299,6 +299,7 @@ function PromptNavigator({
                     : pinnedDecision
                       ? 'w-5 bg-rose-500/85 shadow-[0_0_8px_rgba(244,63,94,0.35)] hover:w-7 hover:bg-rose-500'
                       : 'w-4 hover:w-6 hover:bg-foreground/70',
+                  buildTone && (active ? 'w-4' : 'w-2.5 hover:w-4'),
                   entry.kind !== 'prompt' && !active && !pinnedDecision && 'bg-primary/45'
                 )}
               />
@@ -311,6 +312,7 @@ function PromptNavigator({
         <div
           className={cn(
             'absolute right-9 top-1/2 w-72 -translate-y-1/2 overflow-hidden rounded-2xl border border-border/70 bg-popover/95 text-popover-foreground shadow-2xl backdrop-blur-md',
+            buildTone && 'right-5',
             buildLightTone && 'border-teal-300/80 bg-teal-50/95 text-teal-950 shadow-teal-700/15',
             buildDarkTone && 'border-primary/50 bg-[#0f2428]/95 text-card-foreground shadow-primary/20'
           )}

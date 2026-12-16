@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID, createHash } from 'crypto';
 import { shell } from 'electron';
+import { credentialVersion } from './app-connector-activity';
 import type { AppConnectorExtensionId } from '@accomplish/shared';
 import { listAppConnectorExtensionDefinitions, resolveAppConnectorExtensionConfig, getAppConnectorRuntimeKey } from '../store/appConnectorExtensions';
 import { getGatewayConfig } from '../store/gatewayConfig';
@@ -17,6 +18,8 @@ type OAuthRedirectMode = 'auto' | 'desktop' | 'loopback' | 'public';
 type OAuthFlowStatus = 'pending' | 'completed' | 'error';
 
 interface OAuthFlowRecord {
+  configUpdatedAt: string;
+  credentialVersion: number;
   id: string;
   state: string;
   connectorId: AppConnectorExtensionId;
@@ -153,7 +156,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, { ...init, signal: controller.signal, redirect: 'error' });
   } finally {
     clearTimeout(timer);
   }
@@ -197,7 +200,7 @@ function getDefaultScopes(connectorId: AppConnectorExtensionId): string[] {
     return ['openid', 'profile', 'offline_access', 'User.Read', 'Mail.ReadWrite', 'Mail.Send', 'Calendars.ReadWrite'];
   }
   if (connectorId === 'slack') {
-    return ['chat:write', 'channels:read', 'channels:history', 'groups:history', 'im:history'];
+    return ['chat:write', 'channels:read'];
   }
   if (connectorId === 'notion') {
     return hinted;
@@ -397,6 +400,8 @@ async function tokenRequest(
   const isForm = body instanceof URLSearchParams;
   const response = await fetch(tokenUrl, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(20000),
     headers: {
       ...(isForm ? { 'Content-Type': 'application/x-www-form-urlencoded' } : { 'Content-Type': 'application/json' }),
       ...headers,
@@ -405,10 +410,7 @@ async function tokenRequest(
   });
   const json = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const detail = typeof json === 'object' && json
-      ? JSON.stringify(json)
-      : String(json || response.statusText);
-    throw new Error(`OAuth token exchange failed (${response.status}): ${detail}`);
+    throw new Error(`OAuth token exchange failed (${response.status}). Verify the client credentials and callback address.`);
   }
   if (!json || typeof json !== 'object') {
     throw new Error('OAuth token exchange returned invalid response.');
@@ -487,7 +489,7 @@ function buildAuthorizeUrl(flow: OAuthFlowRecord): string {
   authorize.searchParams.set('client_id', flow.clientId);
   authorize.searchParams.set('redirect_uri', flow.redirectUri);
   authorize.searchParams.set('state', flow.state);
-  if (flow.scopes.length > 0) {
+  if (flow.scopes.length > 0 && flow.provider !== 'notion') {
     if (flow.provider === 'slack') {
       authorize.searchParams.set('scope', flow.scopes.join(','));
     } else {
@@ -619,8 +621,7 @@ async function revokeGoogleToken(token: string): Promise<void> {
     }
   );
   if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    throw new Error(`Google revoke failed (${response.status})${body ? `: ${body}` : ''}`);
+    throw new Error(`Google revoke failed (${response.status}).`);
   }
 }
 
@@ -637,8 +638,7 @@ async function revokeSlackToken(token: string): Promise<void> {
   );
   const data = await response.json().catch(() => ({} as Record<string, unknown>));
   if (!response.ok || data.ok === false) {
-    const detail = normalizeText(data.error, 512) || response.statusText;
-    throw new Error(`Slack revoke failed (${response.status}): ${detail}`);
+    throw new Error(`Slack revoke failed (${response.status}).`);
   }
 }
 
@@ -664,25 +664,7 @@ async function revokeNotionToken(secret: StoredOAuthSecret): Promise<void> {
     }
   );
   if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    throw new Error(`Notion revoke failed (${response.status})${body ? `: ${body}` : ''}`);
-  }
-}
-
-async function revokeMicrosoftSessions(accessToken: string): Promise<void> {
-  const response = await fetchWithTimeout(
-    'https://graph.microsoft.com/v1.0/me/revokeSignInSessions',
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-    }
-  );
-  if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    throw new Error(`Microsoft revokeSignInSessions failed (${response.status})${body ? `: ${body}` : ''}`);
+    throw new Error(`Notion revoke failed (${response.status}).`);
   }
 }
 
@@ -699,8 +681,7 @@ async function revokeDropboxToken(accessToken: string): Promise<void> {
     }
   );
   if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    throw new Error(`Dropbox token revoke failed (${response.status})${body ? `: ${body}` : ''}`);
+    throw new Error(`Dropbox token revoke failed (${response.status}).`);
   }
 }
 
@@ -717,8 +698,7 @@ async function revokeCanvaToken(accessToken: string): Promise<void> {
     }
   );
   if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    throw new Error(`Canva token revoke failed (${response.status})${body ? `: ${body}` : ''}`);
+    throw new Error(`Canva token revoke failed (${response.status}).`);
   }
 }
 
@@ -733,6 +713,7 @@ export async function startAppConnectorOAuthFlow(
     enabledOnly: false,
   });
   const metadata = config.metadata || {};
+  if (input.instanceId && input.instanceId !== config.instanceId) throw new Error('Unknown connector instance.');
   const runtimeKey = getAppConnectorRuntimeKey(connectorId, config.instanceId);
   const provider = inferProvider(connectorId, metadata);
   const clientId = normalizeText(input.clientId || metadata.oauth_client_id, 512);
@@ -750,7 +731,16 @@ export async function startAppConnectorOAuthFlow(
   const redirectUri = await resolveOAuthRedirectUri(metadata, input.redirectMode, input.redirectUri);
 
   const { authorizeUrl, tokenUrl } = getProviderEndpoints(provider, metadata);
+  for (const address of [authorizeUrl, tokenUrl]) {
+    const url = new URL(address);
+    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+    if (url.username || url.password || (url.protocol !== 'https:' && !(local && url.protocol === 'http:'))) {
+      throw new Error('OAuth endpoints must use HTTPS or a local loopback address.');
+    }
+  }
   const flow: OAuthFlowRecord = {
+    configUpdatedAt: config.updatedAt,
+    credentialVersion: credentialVersion(runtimeKey),
     id: randomUUID(),
     state: randomBytes(24).toString('base64url'),
     connectorId,
@@ -831,7 +821,13 @@ export async function handleAppConnectorOAuthCallback(url: string): Promise<AppC
   }
 
   try {
+    flowIdByState.delete(state);
     const token = await exchangeOAuthCode(flow, code);
+    const current = resolveAppConnectorExtensionConfig({ id: flow.connectorId, instanceId: flow.instanceId });
+    if (current.instanceId !== flow.instanceId || current.updatedAt !== flow.configUpdatedAt
+        || credentialVersion(flow.runtimeKey) !== flow.credentialVersion) {
+      throw new Error('This connector changed during sign-in. Please reconnect.');
+    }
     const expiresAt = token.expiresIn
       ? toIso(nowMs() + (Math.max(0, token.expiresIn) * 1000))
       : undefined;
@@ -877,6 +873,7 @@ export async function disconnectAppConnectorOAuth(
     instanceId: input.instanceId,
     enabledOnly: false,
   });
+  if (input.instanceId && input.instanceId !== config.instanceId) throw new Error('Unknown connector instance.');
   const runtimeKey = getAppConnectorRuntimeKey(connectorId, config.instanceId);
   const remoteRevoke = input.remoteRevoke !== false;
   const rawSecret = await getAppConnectorSecret(runtimeKey);
@@ -912,11 +909,8 @@ export async function disconnectAppConnectorOAuth(
         revokeSupported = true;
         await revokeNotionToken(secret);
       } else if (provider === 'microsoft') {
-        revokeSupported = true;
-        if (!secret.accessToken) {
-          throw new Error('Microsoft access token not found.');
-        }
-        await revokeMicrosoftSessions(secret.accessToken);
+        // Microsoft Graph revokeSignInSessions affects unrelated applications and browser sessions.
+        revokeError = 'To revoke provider access, remove this app’s consent in your Microsoft account.';
       } else if (provider === 'dropbox') {
         revokeSupported = true;
         if (!secret.accessToken) {
@@ -943,7 +937,9 @@ export async function disconnectAppConnectorOAuth(
   if (localCleared) {
     detail = 'OAuth token cleared from local secure storage.';
   }
-  if (remoteRevoke && provider) {
+  if (remoteRevoke && provider === 'microsoft') {
+    detail += ' ' + revokeError;
+  } else if (remoteRevoke && provider) {
     detail = revokeError
       ? `Remote revoke failed (${provider}): ${revokeError} Local token ${localCleared ? 'cleared' : 'was already empty'}.`
       : `Remote revoke completed (${provider}). Local token ${localCleared ? 'cleared' : 'was already empty'}.`;

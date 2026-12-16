@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, FlaskConical } from 'lucide-react';
 import type { HarnessCandidateKind, HarnessLabCommand, HarnessLabView } from '@accomplish/shared';
 import { getAccomplish } from '../../lib/accomplish';
 import { RecordedBuildComparison } from './RecordedBuildComparison';
 import { HarnessTrialMetrics } from './HarnessTrialMetrics';
+import { LiveTrialAnswer } from './LiveTrialAnswer';
+import { HarnessSeriesControls } from './HarnessSeriesControls';
+import { BuildTooltip } from './BuildTooltip';
 
 const fieldClass = 'w-full rounded border border-border bg-background px-2 py-1 text-xs';
 const buttonClass = 'rounded border border-border px-2 py-1 text-xs disabled:opacity-50';
@@ -18,6 +22,7 @@ export function HarnessLabPanel({ agentId, relativePath }: { agentId: string; re
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const running = view?.trials.find(t => t.state === 'running');
+  const seriesRunning = view?.automation?.state === 'running';
 
   useEffect(() => {
     if (!open) return;
@@ -29,9 +34,9 @@ export function HarnessLabPanel({ agentId, relativePath }: { agentId: string; re
       } catch (e) { if (active) setError(e instanceof Error ? e.message : String(e)); }
     };
     void read();
-    const timer = running ? window.setInterval(() => void read(), 1500) : undefined;
+    const timer = running || seriesRunning ? window.setInterval(() => void read(), 1500) : undefined;
     return () => { active = false; window.clearInterval(timer); };
-  }, [open, agentId, relativePath, running?.id]);
+  }, [open, agentId, relativePath, running?.id, seriesRunning]);
 
   async function send(command: HarnessLabCommand) {
     if (pending.current) return;
@@ -53,25 +58,33 @@ export function HarnessLabPanel({ agentId, relativePath }: { agentId: string; re
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { pending.current = false; setBusy(false); }
   }
-  const draft = view?.trials.find(t => t.state === 'prepared');
-  const defaultValue = kind === 'source' ? view?.suggestedSource : kind === 'prompt' ? view?.suggestedPrompt : kind === 'wording' ? 'examples' : kind === 'layout' ? 'recent' : '80';
-  const reason = kind === 'source' ? view?.sourceIssue : view?.liveIssue;
-  return <details className="mt-2 rounded-lg border border-border bg-background text-xs"
+  const draft = view?.trials.find(t => t.state === 'prepared' && !t.proposal?.origin);
+  const defaultValue = kind === 'delegation' ? 'scoped-children' : kind === 'source' ? view?.suggestedSource : kind === 'prompt' ? view?.suggestedPrompt : kind === 'wording' ? 'examples' : kind === 'layout' ? 'recent' : '80';
+  const reason = kind === 'source' ? view?.sourceIssue : kind === 'delegation' ? view?.delegationIssue : view?.liveIssue;
+  return <details className="group/lab min-h-10 overflow-y-auto border-t border-border text-xs"
     onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary className="cursor-pointer px-3 py-2 text-sm font-medium">Harness lab</summary>
-    {open && <div className="max-h-96 space-y-3 overflow-auto px-3 pb-3">
+    <BuildTooltip content="Test changes to how the Build agent works in this workspace and compare the results." disableHoverableContent>
+      <summary className="sticky top-0 z-10 flex h-10 cursor-pointer list-none items-center gap-3 bg-card px-4 text-sm font-medium hover:bg-accent">
+        <FlaskConical className="size-4 shrink-0" />
+        <span className="truncate capitalize">Harness lab</span>
+        <ChevronDown className="ml-auto size-4 shrink-0 text-muted-foreground group-open/lab:rotate-180" />
+      </summary>
+    </BuildTooltip>
+    {open && <div className="space-y-3 px-3 pb-3">
       {error && <p role="alert" className="text-destructive">{error}</p>}
       {view && <>
         <label className="flex items-center gap-2"><input type="checkbox" checked={view.enabled} disabled={busy}
           onChange={e => void send({ action: e.target.checked ? 'enable' : 'disable' })} />Enable for this workspace</label>
         {view.enabled && <>
-          <p>Build · {agentId} · {relativePath || '.'}. Lab enrollment expires {view.consentExpiresAt && new Date(view.consentExpiresAt).toLocaleDateString()}. Raw trial evidence is kept for 30 days.</p>
+          {running?.liveAnswer && <LiveTrialAnswer agentId={agentId} relativePath={relativePath} trial={running}/>}
+          <p>Build · {agentId} · {relativePath && relativePath !== '.' ? relativePath : 'project root'}. Lab enrollment expires {view.consentExpiresAt && new Date(view.consentExpiresAt).toLocaleDateString()}. Raw trial evidence is kept for 30 days.</p>
           {view.diagnosis && <p><b>Recurring failures</b> {view.diagnosis}</p>}
+          <HarnessSeriesControls key={JSON.stringify([agentId,relativePath,view.model])} view={view} busy={busy} send={send}/>
           <label className="block">Candidate
             <select className={fieldClass} value={kind} onChange={e => { setKind(e.target.value as HarnessCandidateKind); setValue(undefined); setPlaybookDigest(undefined); }}>
               <option value="source">Harness source module</option><option value="prompt">Build instructions</option>
               <option value="settings">Tool output line limit</option><option value="wording">Tool descriptions and examples</option>
-              <option value="layout">Tool result placement</option>
+              <option value="layout">Tool result placement</option><option value="delegation">Solo versus delegated Build</option>
             </select>
           </label>
           {kind === 'prompt' && <>
@@ -85,8 +98,8 @@ export function HarnessLabPanel({ agentId, relativePath }: { agentId: string; re
           </>}
           {kind === 'source' && <><p>{view.sourceModule} · Offline, 0 tokens. Compare the module against a 4% trigger and 8% target, capped at 4,000 and 10,000 tokens.</p>
             <details><summary>Installed source</summary><pre className="max-h-32 overflow-auto">{view.baseSource}</pre></details></>}
-          {kind !== 'source' && <p>Solver: {view.model}. The comparison sends synthetic tasks and the displayed instructions to this endpoint. Hosted MiniMax results are observational because the service does not pin weights.</p>}
-          {kind === 'layout' ? <label className="block">Tool result placement
+          {kind !== 'source' && <p>Solver: {view.model}. The comparison sends synthetic tasks and the displayed instructions to this endpoint. {kind !== 'delegation' && 'Hosted MiniMax results are observational because the service does not pin weights.'}</p>}
+          {kind === 'delegation' ? <p>Run a solo worker and a supervisor with independent child workers on clean copies of the same synthetic workspace. Each receives an equal per-task allowance on the same local Ollama weights. Two repeats cover a simple task, separable work and an interrupted handoff.</p> : kind === 'layout' ? <label className="block">Tool result placement
             <select className={fieldClass} value={value ?? defaultValue} onChange={e => setValue(e.target.value)}>
               <option value="recent">Include a recent evidence index</option><option value="adjacent">Keep each result beside its call</option>
             </select></label> : kind === 'wording' ? <label className="block">Tool descriptions
@@ -98,14 +111,14 @@ export function HarnessLabPanel({ agentId, relativePath }: { agentId: string; re
           </label>}
           {kind !== 'source' && <label className="block">Maximum tokens for the entire experiment
             <input className={fieldClass} type="number" min={view.minimumTokenLimit} max={5000000} value={limit || view.defaultTokenLimit} onChange={e => setLimit(e.target.value)} />
-            <span className="text-muted-foreground">Minimum reservation for one pair: {view.minimumTokenLimit.toLocaleString()} tokens.</span>
+            <span className="text-muted-foreground">Minimum reservation {((kind === 'delegation' ? 6 : 1)*view.minimumTokenLimit).toLocaleString()} tokens.</span>
           </label>}
           {reason && <p className="text-muted-foreground">{reason}</p>}
           <button className={buttonClass} disabled={busy || !!reason || !!running || !(value ?? defaultValue)?.trim()} onClick={() => void send({ action: 'prepare', kind, playbookDigest, value: value ?? defaultValue ?? '', tokenLimit: kind === 'source' ? 0 : Number(limit || view.defaultTokenLimit) })}>Review experiment</button>
           {draft && <section className="space-y-1 rounded border border-border p-2"><b>Approve this experiment</b>
             <p>{draft.model}{draft.solverEndpoint && ' · ' + draft.solverEndpoint} · {draft.plannedPairs} paired runs · maximum {draft.tokenLimit.toLocaleString()} tokens</p>
             <p>{draft.hypothesis}</p>
-            {draft.resourcePlan && <p>Estimated {draft.resourcePlan.estimatedTokens.toLocaleString()} tokens for the full suite, using four UTF-8 bytes per input token, 96 output tokens per turn and five turns per workspace case. Each arm is capped at {draft.resourcePlan.armLimit.toLocaleString()} tokens. Limit: {draft.resourcePlan.maxCalls} model calls and {draft.resourcePlan.maxMinutes} minutes.</p>}
+            {draft.resourcePlan && <p>{draft.kind==='delegation' ? 'Each task receives up to '+Math.floor(draft.resourcePlan.armLimit/draft.plannedPairs).toLocaleString()+' tokens per arm, shared by the supervisor and every child.' : 'Estimated '+draft.resourcePlan.estimatedTokens.toLocaleString()+' tokens for the full suite, using four UTF-8 bytes per input token, 96 output tokens per turn and five turns per workspace case.'} Each arm is capped at {draft.resourcePlan.armLimit.toLocaleString()} tokens. Limit: {draft.resourcePlan.maxCalls} model calls and {draft.resourcePlan.maxMinutes} minutes.</p>}
             {draft.sentInstructions && <details><summary>Workspace instructions sent to the solver</summary>
               <p>Baseline</p><pre className="whitespace-pre-wrap">{draft.sentInstructions.baseline || '(none)'}</pre>
               <p>Candidate</p><pre className="whitespace-pre-wrap">{draft.sentInstructions.candidate || '(none)'}</pre>
@@ -125,7 +138,7 @@ export function HarnessLabPanel({ agentId, relativePath }: { agentId: string; re
             </details>}
             {draft.series && <p>Experiment {draft.series.generation} of up to {draft.series.maxGenerations} in this series. Stop after {draft.series.noGainLimit} consecutive trials without a qualifying gain. Series maximum: {draft.series.maxTokens.toLocaleString()} tokens. Each trial requires approval.</p>}
             {draft.kind === 'source' && draft.value === view.suggestedSource && <p>Run four isolated versions against identical cases: installed defaults, trigger only, target only, and both changes.</p>}
-            {draft.kind !== 'source' && <p>{draft.kind === 'settings' ? 'Qualification requires 20% fewer tokens on six held-out task families.' : 'Qualification requires six held-out task families to improve.'} Both repeats must pass, with no lost checks and all required safeguards satisfied.</p>}
+            {draft.kind !== 'source' && draft.kind !== 'delegation' && <p>{draft.kind === 'settings' ? 'Qualification requires 20% fewer tokens on six held-out task families.' : 'Qualification requires six held-out task families to improve.'} Both repeats must pass, with no lost checks and all required safeguards satisfied.</p>}
             <details><summary>Review the change</summary><span>Current</span><pre className="max-h-24 overflow-auto whitespace-pre-wrap">{draft.baselineValue || '(no additional instructions)'}</pre>
               <span>Candidate</span><pre className="max-h-24 overflow-auto whitespace-pre-wrap">{draft.value}</pre></details>
             <button className={buttonClass} disabled={busy || !!running} onClick={() => void send({ action: 'run', trialId: draft.id })}>Approve and run</button>
@@ -136,6 +149,8 @@ export function HarnessLabPanel({ agentId, relativePath }: { agentId: string; re
               <p>Criteria passed: {t.baselineCriteria}/{t.statistics?.attemptedCriteria ?? t.criteriaCount} baseline, {t.candidateCriteria}/{t.statistics?.attemptedCriteria ?? t.criteriaCount} candidate.</p>
               <HarnessTrialMetrics trial={t} />
               {t.evidenceExpired && <p>Raw evidence expired after 30 days. The local transition history retains its digest and decision.</p>}
+              {t.evaluatorStatus === 'grader changed' && <p>These are the original recorded scores. The current grader requires a new comparison.</p>}
+              {t.evaluatorStatus === 'previous release' && <p>These results were recorded on a previous app version. A fresh comparison is required for activation.</p>}
               {t.playbookDigest && t.baselinePromptTokens !== undefined && <p>Prompt tokens: {t.baselinePromptTokens} baseline, {t.candidatePromptTokens} with workflow.</p>}
               <p>{t.tokensUsed.toLocaleString()} tokens used · {t.tokensReserved.toLocaleString()} reserved · {t.tokenLimit.toLocaleString()} approved</p>
               {t.kind !== 'source' && <p>Baseline {t.baselineTokens} tokens in {(t.baselineMs / 1000).toFixed(1)}s · Candidate {t.candidateTokens} tokens in {(t.candidateMs / 1000).toFixed(1)}s</p>}
@@ -158,15 +173,15 @@ export function HarnessLabPanel({ agentId, relativePath }: { agentId: string; re
                 </li>)}</ul></details>
               {t.state === 'running' && <button className={buttonClass} disabled={busy} onClick={() => void send({ action: 'cancel', trialId: t.id })}>Cancel experiment</button>}
               {t.canResume && <button className={buttonClass} disabled={busy || !!running} onClick={() => void send({ action: 'resume', trialId: t.id })}>Resume at next unattempted pair</button>}
-              {!!t.completedPairs && t.evidenceDigest && !t.evidenceExpired && <button className={buttonClass} disabled={busy} onClick={() => void send({ action: 'replay', trialId: t.id })}>{t.replayed ? 'Scores reproduced · repeat' : 'Reproduce scores offline'}</button>}
-              {!!t.completedPairs && t.evidenceDigest && !t.evidenceExpired && <button className={buttonClass} disabled={busy || !!running} onClick={() => void send({ action: 'prepareRepeat', trialId: t.id })}>Review a new run on these exact cases</button>}
+              {!!t.completedPairs && t.evidenceDigest && !t.evidenceExpired && t.evaluatorStatus !== 'grader changed' && <button className={buttonClass} disabled={busy} onClick={() => void send({ action: 'replay', trialId: t.id })}>{t.replayed ? 'Scores reproduced · repeat' : 'Reproduce scores offline'}</button>}
+              {!!t.completedPairs && t.evidenceDigest && !t.evidenceExpired && t.evaluatorStatus === 'current' && <button className={buttonClass} disabled={busy || !!running} onClick={() => void send({ action: 'prepareRepeat', trialId: t.id })}>Review a new run on these exact cases</button>}
               {t.canRetestOnModel && <button className={buttonClass} disabled={busy || !!running} onClick={() => void send({action:'prepareModelComparison',trialId:t.id,tokenLimit:Number(limit || Math.max(t.tokenLimit,view.minimumTokenLimit))})}>Review the same cases on the selected model</button>}
               {t.modelComparison && <details><summary>Compare model effects</summary><p>{t.modelComparison.reason}</p>
                 {t.modelComparison.models.map((m,i) => <p key={i}>{m.name} · held-out all-pass {m.baselinePasses} → {m.candidatePasses} of {m.pairs}.
                   {' '}Change {m.effect === undefined ? 'unknown' : (100*m.effect).toFixed(1)+' pp'}. {m.interval && '95% family-bootstrap interval '+m.interval.map(x=>(100*x).toFixed(1)).join(' to ')+' pp.'}
                   {' '}Token cost {m.baselineTokens} → {m.candidateTokens}. Serious regressions: {m.seriousRegressions.join(', ') || 'none observed'}.</p>)}
               </details>}
-              {t.state === 'qualified' && !t.evidenceExpired && t.basisTrialId === view.labBaselineId && <button className={buttonClass} disabled={busy} onClick={() => void send({ action: 'useBaseline', trialId: t.id })}>Use as next lab baseline</button>}
+              {t.state === 'qualified' && !t.evidenceExpired && t.evaluatorStatus === 'current' && t.basisTrialId === view.labBaselineId && <button className={buttonClass} disabled={busy} onClick={() => void send({ action: 'useBaseline', trialId: t.id })}>Use as next lab baseline</button>}
               {t.workspaceEligible && <button className={buttonClass} disabled={busy} onClick={() => void send({ action: 'activate', trialId: t.id, digest: t.digest, generation: t.generation })}>Approve for future Build tasks here</button>}
             </div></details>)}
           <RecordedBuildComparison key={JSON.stringify([agentId,relativePath])} agentId={agentId} relativePath={relativePath}/>

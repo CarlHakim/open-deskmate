@@ -1,3 +1,4 @@
+import { TitleTooltips } from './components/ui/TitleTooltips';
 'use client';
 
 import { ExperiencePreferencesSync } from './components/chat/ExperienceSettings';
@@ -9,6 +10,8 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { getAccomplish, isRunningInElectron } from './lib/accomplish';
 import { analytics } from './lib/analytics';
+import { AGENT_QUESTION_REQUEST_PREFIX, type PermissionRequest } from '@accomplish/shared';
+import { useAgentQuestionStore } from './stores/agentQuestionStore';
 
 // Pages
 import HomePage from './pages/Home';
@@ -122,23 +125,39 @@ export default function App() {
     const accomplish = getAccomplish();
     let disposed = false;
 
-    const unsubscribePermission = accomplish.onPermissionRequest((request) => {
-      setPermissionRequest(request);
+    const closedDuringLoad = new Set<string>();
+    let loadingRequests = true;
+    const isAgentQuestion = (request: PermissionRequest) => request.type === 'question' && request.id.startsWith(AGENT_QUESTION_REQUEST_PREFIX);
+    const unsubscribePermission = accomplish.onPermissionRequest(request => {
+      if (isAgentQuestion(request)) useAgentQuestionStore.getState().show(request);
+      else setPermissionRequest(request);
+    });
+    const unsubscribeClosed = accomplish.onAgentQuestionClosed?.(requestId => {
+      if (loadingRequests) closedDuringLoad.add(requestId);
+      useAgentQuestionStore.getState().close(requestId);
     });
 
     void accomplish.getPendingPermissionRequests()
       .then((requests) => {
-        if (!disposed && requests[0]) {
-          setPermissionRequest(requests[0]);
+        if (disposed) return;
+        const questions = useAgentQuestionStore.getState();
+        for (const request of requests) {
+          if (isAgentQuestion(request) && !closedDuringLoad.has(request.id) && !questions.byTask.has(request.taskId)) {
+            questions.show(request);
+          }
         }
+        const permission = requests.find(request => !isAgentQuestion(request));
+        if (permission) setPermissionRequest(permission);
       })
       .catch((err) => {
         console.warn('Failed to load pending permission requests:', err);
-      });
+      })
+      .finally(() => { loadingRequests = false; closedDuringLoad.clear(); });
 
     return () => {
       disposed = true;
       unsubscribePermission();
+      unsubscribeClosed?.();
     };
   }, [setPermissionRequest]);
 
@@ -186,6 +205,7 @@ export default function App() {
   return (
     <MotionConfig reducedMotion={experienceMode === 'calm' ? 'always' : 'user'}>
     <div className="flex h-screen overflow-hidden bg-background" data-focus-scene={focusScene && supportsFocusScene(location.pathname) ? 'active' : undefined}>
+      <TitleTooltips />
       <FocusSceneLifecycle />
       <ExperiencePreferencesSync />
       <PermissionRequestModal
@@ -198,7 +218,7 @@ export default function App() {
       <div className="contents" data-focus-secondary="navigation"><Sidebar /></div>
       <main className="min-w-0 flex-1 overflow-hidden flex flex-col">
         <div className="shrink-0">
-          <GlobalUsageBanner />
+          <GlobalUsageBanner buildMode={location.pathname === '/build'} />
         </div>
         <div className="flex-1 min-h-0 overflow-hidden">
           <Suspense fallback={<PageLoading />}>

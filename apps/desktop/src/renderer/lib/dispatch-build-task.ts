@@ -31,7 +31,7 @@ export function dispatchBuildTask(api: BuildTaskDispatch, run: BuildRun): Promis
   const resume = paused ? (paused.sessionId ? { sessionId: paused.sessionId, taskId: paused.id } : undefined) : run.resume;
   if (resume) {
     return api.resumeSession(resume.sessionId, run.prompt, resume.taskId, paused ? undefined : run.attachedFiles,
-      undefined, run.usageProjectId, options);
+      undefined, run.usageProjectId, { ...options, newBuildRequest: !paused });
   }
   // A preflight pause can happen before the CLI creates any conversation to continue.
   return api.startTask({ ...options, prompt: paused?.prompt || run.prompt, agentId: run.agentId,

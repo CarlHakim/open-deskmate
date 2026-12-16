@@ -5,7 +5,7 @@ import { spawnSubagent } from '@main/services/subagents/subagent-spawn';
 import { assignedAttachments, rankSpecialists, measureSpecialistRouting } from '@main/services/subagents/subagent-assignment';
 
 const state = vi.hoisted(() => ({ agents: [] as AgentProfile[], tasks: [] as Task[], runs: [] as SubagentRunRecord[],
-  start: vi.fn(), budget: 1000 }));
+  start: vi.fn(), budget: 1000, mode: "fixed" }));
 vi.mock('@main/store/agents', () => ({ getAgent: (id: string) => state.agents.find(agent => agent.id === id), listAgents: () => state.agents }));
 vi.mock('@main/store/taskHistory', () => ({ getTask: (id: string, agentId?: string) => state.tasks.find(task => task.id === id && (!agentId || agentId === task.agentId)) }));
 vi.mock('@main/store/appSettings', () => ({ getOllamaConfig: () => undefined }));
@@ -20,14 +20,15 @@ vi.mock('@main/store/gatewaySessions', () => ({ getGatewaySessionByTaskId: () =>
 vi.mock('@main/store/taskModelOverrides', () => ({ setTaskModelOverride: vi.fn() }));
 vi.mock('@main/store/tokenUsage', () => ({ getTaskCost: () => ({ costUsd: 0 }) }));
 vi.mock('@main/services/agent-context', () => ({ resolveSelectedModelForAgent: () => undefined }));
-vi.mock('@main/services/toolsets', () => ({
+vi.mock('@main/services/toolsets', async (importOriginal) => ({
+  filterToolsetIdsForOllamaToolMode: (await importOriginal<typeof import('@main/services/toolsets')>()).filterToolsetIdsForOllamaToolMode,
   resolveRuntimeToolsetIds: ({agentToolsetIds}: AgentProfile & {agentToolsetIds: string[]}) => agentToolsetIds,
   mergeToolsetIds: (...sets: string[][]) => [...new Set(sets.flat())],
   resolveToolDiscoveryRuntimeMetadata: ({requestedToolsetIds}: {requestedToolsetIds: string[]}) => ({
     enabledToolsetIds: requestedToolsetIds, availableToolsetIds: requestedToolsetIds, mode: 'full',
   }),
 }));
-vi.mock('@main/services/build-mode/token-budget', () => ({ getBuildTokenBudget: () => ({ remaining: state.budget }) }));
+vi.mock('@main/services/build-mode/token-budget', () => ({ getBuildTokenBudget: () => ({ remaining: state.budget, policy: { mode: state.mode, maximum: 2000 }, used: 1000, reserved: 0 }) }));
 vi.mock('@main/services/build-mode/file-service', () => ({ resolveAgentWorkspaceRoot: () => process.cwd() }));
 vi.mock('@main/services/subagents/subagent-build-handoff', () => ({ captureSubagentBuildHandoffBaseline: () => undefined }));
 vi.mock('@main/services/subagents/subagent-supervisor', () => ({ appendSubagentProgressEvent: vi.fn() }));
@@ -41,6 +42,7 @@ const agent = (id: string, roleName: string, toolsetIds: AgentProfile['toolsetId
 beforeEach(() => {
   state.runs = [];
   state.budget = 1000;
+  state.mode = 'fixed';
   state.agents = [agent('manager', 'Coordinator', ['chat_safe']), agent('writer', 'Writer', ['coding']), agent('stats', 'Statistician', ['coding']), agent('forbidden', 'Statistician', ['research'])];
   state.agents[0].subagentAllowedAgentIds = ['manager','writer','stats'];
   state.tasks = [{ id: 'parent', status: 'running', agentId: 'manager', messages: [], prompt: '', createdAt: '',
@@ -57,6 +59,53 @@ it('keeps simple tasks and unready serial work in the parent and spends no token
   expect(state.start).not.toHaveBeenCalled();
   expect(state.runs).toHaveLength(0);
 });
+it('uses Desktop Full for coding and picks a qualified alternative without granting extra tools', async () => {
+  state.tasks[0].buildMode = true;
+  state.agents[2].toolsetIds = ['desktop_full', 'custom'];
+  const result = await spawnSubagent({ task: 'Review code and docs', assignment: {
+    shape: 'independent', specialistRole: 'Writer', requiredToolsets: ['coding', 'research'],
+  } }, parent);
+  expect(result).toMatchObject({ status: 'accepted', targetAgentId: 'stats' });
+  expect(state.agents[2].toolsetIds).toEqual(['desktop_full', 'custom']);
+  // Desktop Full now includes the guarded messaging capabilities, but not runtime or custom MCP access.
+  expect(rankSpecialists({ shape: 'independent', requiredToolsets: ['messaging_safe'] }, 'Review',
+    [{ id: 'stats', name: 'Stats', tools: ['desktop_full'] }], 'manager').id).toBe('stats');
+  expect(rankSpecialists({ shape: 'independent', requiredToolsets: ['messaging_safe'] }, 'Review',
+    [{ id: 'stats', name: 'Stats', tools: ['coding'] }], 'manager').id).toBeUndefined();
+  for (const required of ['build_runtime', 'custom'] as const) {
+    expect(rankSpecialists({ shape: 'independent', requiredToolsets: [required] }, 'Review',
+      [{ id: 'stats', name: 'Stats', tools: ['desktop_full'] }], 'manager').id).toBeUndefined();
+  }
+});
+
+it('does not pass Desktop Full coding access to a local helper with tools off', async () => {
+  state.agents[0].toolsetIds = ['desktop_full'];
+  state.agents[2].toolsetIds = ['desktop_full'];
+  const result = await spawnSubagent({ task: 'Review code', targetAgentId: 'stats',
+    model: { provider: 'ollama', model: 'local' },
+    assignment: { shape: 'independent', requiredToolsets: ['coding'] } }, parent);
+  expect(result).toMatchObject({ status: 'forbidden', toolsetMismatch: true });
+  expect(state.start).not.toHaveBeenCalled();
+});
+
+it('keeps explicit selections and explains a real mismatch without starting a child', async () => {
+  const result = await spawnSubagent({ task: 'Review code', targetAgentId: 'manager',
+    assignment: { shape: 'independent', requiredToolsets: ['coding'] } }, parent);
+  expect(result).toMatchObject({ status: 'forbidden', toolsetMismatch: true,
+    error: expect.stringContaining('coding. Do not repeat') });
+  expect(state.start).not.toHaveBeenCalled();
+});
+
+it('suggests direct work only when authorized and independent of child isolation or prerequisites', async () => {
+  state.agents[0].subagentAllowedAgentIds = ['absent'];
+  state.agents[0].toolsetIds = ['desktop_full'];
+  const request = { task: 'Review code', assignment: { shape: 'independent' as const, requiredToolsets: ['coding' as const] } };
+  expect(await spawnSubagent(request, parent)).toMatchObject({ status: 'direct', toolsetMismatch: true });
+  expect((await spawnSubagent({ ...request, isolation: 'worktree' }, parent)).status).toBe('forbidden');
+  expect((await spawnSubagent({ ...request, dependsOnRunIds: ['pending'] }, parent)).status).toBe('forbidden');
+  expect(state.start).not.toHaveBeenCalled();
+});
+
 it('routes to the allowed specialist and sends the selected attachment and relevant sibling evidence only', async () => {
   state.runs = ['relevant', 'irrelevant'].map(id => ({
     runId: id, parentTaskId: 'parent', resultBundle: { summary: id + '-memo' }, status: 'done',
@@ -98,5 +147,14 @@ it('reports equal fits, breaks ties reproducibly, and respects concurrent parent
   state.tasks.push({ ...state.tasks[0], id: child.childTaskId, agentId: 'writer', parentTaskId: 'parent' });
   state.agents[1].subagentMaxDepth = 5;
   expect((await spawnSubagent(request, { parentTaskId: child.childTaskId, parentAgentId: 'writer' })).status).toBe('forbidden');
+  expect(state.start).toHaveBeenCalledOnce();
+});
+
+it.each(['auto','unlimited','warn'])('lets eligible helpers use the parent %s policy at zero remaining', async mode => {
+  state.tasks[0].buildMode = true;
+  state.mode = mode;
+  state.budget = 0;
+  const result = await spawnSubagent({ task: 'Review code', assignment: { shape: 'independent', requiredToolsets: ['coding'] } }, parent);
+  expect(result.status).toBe('accepted');
   expect(state.start).toHaveBeenCalledOnce();
 });

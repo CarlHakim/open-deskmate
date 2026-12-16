@@ -74,7 +74,7 @@ async function createUpgradeSeedProvider(sandbox) {
     E2E_MOCK_TASK_EVENTS: '0',
     OPENDESKMATE_WINDOWS_FORCE_PTY: '1', OPENDESKMATE_WINDOWS_FORCE_NO_PTY: '0',
     OPENCODE_TEST_HOME: runtime, XDG_CACHE_HOME: join(runtime, 'cache'), XDG_STATE_HOME: join(runtime, 'state'),
-    // v1.15.11 checks the default XDG database for migration even when OPENCODE_DB is set.
+    // Keep both generations of the installed CLI inside the disposable test profile.
     XDG_CONFIG_HOME: join(runtime, 'config'), XDG_DATA_HOME: join(runtime, 'data'), OPENCODE_DB: join(runtime, 'data', 'opencode', 'opencode.db'),
     OPENCODE_DISABLE_MODELS_FETCH: 'true', OPENCODE_DISABLE_DEFAULT_PLUGINS: 'true', OPENCODE_DISABLE_AUTOUPDATE: 'true',
     OPENCODE_DISABLE_PROJECT_CONFIG: 'true', OPENCODE_DISABLE_CLAUDE_CODE: 'true', OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
@@ -92,11 +92,16 @@ async function createUpgradeSeedProvider(sandbox) {
       assert.equal(childEnv.XDG_DATA_HOME, env.XDG_DATA_HOME);
       const cli = join(dirname(executable), 'resources', 'app.asar.unpacked', 'node_modules', 'opencode-ai', 'bin', 'opencode.exe');
       // Let the installed CLI run its own migrations outside the chat PTY, with all providers disabled.
-      const { stdout } = await exec(cli, ['db', 'SELECT count(*) AS saved_sessions FROM session', '--format', 'json'], {
-        cwd: runtime, env: { ...childEnv, OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: [] }) },
-        windowsHide: true, timeout: 60000,
-      });
-      assert.deepEqual(JSON.parse(stdout), [{ saved_sessions: 0 }], 'The seed database must start without saved conversations');
+      const options = { cwd: runtime, env: { ...childEnv, OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: [] }) },
+        windowsHide: true, timeout: 60000 };
+      const { stdout: version } = await exec(cli, ['--version'], options);
+      if (/\bv?2\./.test(version)) {
+        const { stdout } = await exec(cli, ['session', 'list', '--standalone', '--format', 'json'], options);
+        assert.deepEqual(JSON.parse(stdout), [], 'The seed database must start without saved conversations');
+      } else {
+        const { stdout } = await exec(cli, ['db', 'SELECT count(*) AS saved_sessions FROM session', '--format', 'json'], options);
+        assert.deepEqual(JSON.parse(stdout), [{ saved_sessions: 0 }]);
+      }
       assert((await stat(env.OPENCODE_DB)).isFile(), 'The packaged CLI must initialize the database used by the app');
     },
     async seedReleaseConversation({ page, workspace, prompt: userPrompt, waitForCompletedTask }) {

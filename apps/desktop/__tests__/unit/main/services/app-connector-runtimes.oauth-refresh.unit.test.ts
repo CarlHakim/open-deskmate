@@ -93,6 +93,32 @@ describe('app-connector-runtimes OAuth refresh behavior', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('coalesces overlapping refreshes for one account', async () => {
+    setOAuthSecret();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(makeJsonResponse(200, { access_token: 'fresh_access_token', expires_in: 3600 }))
+      .mockImplementation(async () => makeJsonResponse(200, {user:{}}));
+    vi.stubGlobal('fetch', fetchMock);
+    const results = await Promise.all([testAppConnectorRuntime('google-drive'), testAppConnectorRuntime('google-drive')]);
+    expect(results.every(result => result.ok)).toBe(true);
+    expect(storeAppConnectorSecret).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not restore disconnected credentials when a pending refresh finishes', async () => {
+    setOAuthSecret();
+    const fetchMock = vi.fn(async () => {
+      state.secretValue = null;
+      return makeJsonResponse(200, { access_token: 'late_access_token', expires_in: 3600 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await testAppConnectorRuntime('google-drive');
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain('Account changed');
+    expect(storeAppConnectorSecret).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('fails when refresh token is revoked/invalid', async () => {
     setOAuthSecret({
       refreshToken: 'revoked_refresh_token',

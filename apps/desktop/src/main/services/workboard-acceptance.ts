@@ -1,6 +1,7 @@
+import { currentExternalProof, refreshExternalProof } from './workboard-external-evidence';
 import { createHash, randomUUID } from 'crypto';
 import type { UsageProjectWorkItem, WorkboardBuildTestResult, WorkItemAcceptanceCriterion, WorkItemEvidence } from '@accomplish/shared';
-import { getBuildTaskSession, listWorkboardBuildTestResults } from '../store/buildTaskHistory';
+import { getBuildTaskSession, listWorkboardBuildTestResults, workboardBuildWorkspaces } from '../store/buildTaskHistory';
 import { cleanWorkspaceRevision } from './build-mode/workspace-revision';
 
 type Criterion = WorkItemAcceptanceCriterion;
@@ -8,11 +9,11 @@ const version = (review: UsageProjectWorkItem) => createHash('sha256').update(JS
 function binding(criterion: Criterion): string {
   const evidence = criterion.evidence;
   const identity = evidence?.kind === 'build-test' ? [evidence.sessionId, evidence.runId, evidence.workspaceRevision]
-    : evidence?.kind === 'workboard' ? [evidence.itemId, evidence.reviewVersion] : evidence?.url;
+    : evidence?.kind === 'workboard' ? [evidence.itemId, evidence.reviewVersion] : evidence ? [evidence.url, evidence.verifiedVersion] : undefined;
   return createHash('sha256').update(JSON.stringify([criterion.id, criterion.text, evidence?.kind, identity, criterion.requiredReviewers ?? 1])).digest('hex');
 }
 
-function parseEvidence(value: unknown, getResults: () => WorkboardBuildTestResult[], previous?: WorkItemEvidence): WorkItemEvidence | undefined {
+function parseEvidence(project: string, value: unknown, getResults: () => WorkboardBuildTestResult[], previous?: WorkItemEvidence): WorkItemEvidence | undefined {
   if (value == null) return undefined;
   if (typeof value !== 'object' || !('kind' in value)) throw new Error('Choose a test result or review item.');
   if (value.kind === 'build-test') {
@@ -33,7 +34,22 @@ function parseEvidence(value: unknown, getResults: () => WorkboardBuildTestResul
   if (url.length > 2048 || !/^https?:\/\//i.test(url) || !URL.canParse(url)) {
     throw new Error('Enter an http or https link to the test result or review.');
   }
-  return { kind: value.kind, url };
+  return { kind: value.kind, url, verifiedVersion: currentExternalProof(project, value.kind, url) };
+}
+
+export async function refreshWorkboardEvidence(projectId: string, criteria?: Criterion[]) {
+  if (!Array.isArray(criteria) || criteria.length > 100) return;
+  const links = new Map<string, { kind: 'test' | 'review'; url: string }>();
+  for (const criterion of criteria) {
+    const evidence = criterion?.evidence;
+    if (evidence?.kind === 'test' || evidence?.kind === 'review') links.set(evidence.kind + evidence.url, evidence);
+  }
+  if (!links.size) return;
+  const roots = workboardBuildWorkspaces(projectId);
+  const external = [...links.values()];
+  for (let i = 0; i < external.length; i += 3) {
+    await Promise.all(external.slice(i, i + 3).map(e => refreshExternalProof(projectId, e.kind, e.url, roots)));
+  }
 }
 
 export function parseAcceptanceCriteria(value: unknown, projectId: string, previous: Criterion[] = [], workspaceUser = false, items: UsageProjectWorkItem[] = []): Criterion[] {
@@ -52,7 +68,7 @@ export function parseAcceptanceCriteria(value: unknown, projectId: string, previ
     ids.add(id);
     const prior = previous.find(row => row.id === id);
     const current: Criterion = { id, text: criterion.text.trim(),
-      evidence: parseEvidence('evidence' in criterion ? criterion.evidence : undefined, getResults, prior?.evidence) };
+      evidence: parseEvidence(projectId, 'evidence' in criterion ? criterion.evidence : undefined, getResults, prior?.evidence) };
     if (current.evidence?.kind === 'workboard') {
       const evidence = current.evidence;
       const review = items.find(row => row.id === evidence.itemId && row.usageProjectId === projectId);
@@ -110,6 +126,10 @@ export function validateAcceptanceEvidence(item: UsageProjectWorkItem, items: Us
     const reviews = criterion.reviews?.filter(review => review.evidenceHash === binding(criterion)) ?? [];
     if (reviews.length !== (criterion.requiredReviewers ?? 1) || reviews.some(review => review.verdict !== 'pass')) {
       throw new Error('Record matching passing reviews for “' + criterion.text + '” before completing this item.');
+    }
+    if ((evidence.kind === 'test' || evidence.kind === 'review') && (!evidence.verifiedVersion ||
+        currentExternalProof(item.usageProjectId, evidence.kind, evidence.url) !== evidence.verifiedVersion)) {
+      throw new Error('Verify a successful GitHub Actions run or approved pull request for the clean current Build workspace revision, then review this criterion again.');
     }
   }
 }

@@ -25,7 +25,7 @@ afterEach(async () => {
   await rm(sandbox, { recursive: true, force: true });
 });
 
-it('initializes the same empty database the installed CLI checks before its next launch', async () => {
+it.runIf(process.platform === 'win32')('initializes the same empty database the installed CLI checks before its next launch', async () => {
   const modules = path.join(sandbox, 'resources', 'app.asar.unpacked', 'node_modules');
   await mkdir(modules, { recursive: true });
   await symlink(path.dirname(require.resolve('opencode-ai/package.json')), path.join(modules, 'opencode-ai'),
@@ -36,10 +36,15 @@ it('initializes the same empty database the installed CLI checks before its next
   };
   await fixture.prepareRuntime(path.join(sandbox, 'OpenDeskmate.exe'), env);
   const cli = path.join(modules, 'opencode-ai', 'bin', 'opencode.exe');
-  const result = await promisify(execFile)(cli, ['db', 'SELECT count(*) AS turns FROM message', '--format', 'json'],
+  const result = await promisify(execFile)(cli, ['session', 'list', '--standalone', '--format', 'json'],
     { env, cwd: sandbox, windowsHide: true, timeout: 30000 });
   expect(result.stderr).not.toMatch(/database migration/i);
-  expect(JSON.parse(result.stdout)).toEqual([{ turns: 0 }]);
+  expect(JSON.parse(result.stdout)).toEqual([]);
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(env.OPENCODE_DB, { readOnly: true });
+  try {
+    expect(db.prepare('SELECT count(*) AS turns FROM session_message').get()?.turns).toBe(0);
+  } finally { db.close(); }
 }, 60000);
 
 it('tolerates a proxy client resetting its CONNECT socket while the 403 is being written', () => {

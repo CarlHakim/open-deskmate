@@ -1,4 +1,5 @@
-import type { HarnessArmCost, HarnessFamilyResult, HarnessStatistics } from '@accomplish/shared';
+import type { HarnessArmCost, HarnessArmTaskMetrics, HarnessFamilyResult, HarnessStatistics } from '@accomplish/shared';
+import { delegationCriteria } from './delegation-trial';
 import type { Fixture, Pair } from './evaluation';
 import { reportCriteria } from './proposals';
 
@@ -9,6 +10,23 @@ export interface TrialCall {
   elapsedMs?: number;
   retryAfterToolError?: boolean;
   cachedInput?: number;
+}
+
+export interface TrialArmReceipt {
+  index:number; repeat:number; arm:'baseline'|'candidate'; firstAnswerMs?:number; firstVisibleMs?:number; verifiedMs?:number;
+  passed?:boolean; missedOutputs?:number; duplicateWrites?:number; children?:number; interrupted?:boolean;
+}
+function taskMetrics(receipts:TrialArmReceipt[], calls:TrialCall[]):HarnessArmTaskMetrics {
+  const verified = receipts.filter(row => row.passed === true);
+  const times = receipts.flatMap(row => row.firstAnswerMs === undefined ? [] : [row.firstAnswerMs]);
+  const shown = receipts.flatMap(row => row.firstVisibleMs === undefined ? [] : [row.firstVisibleMs]);
+  const mean = (values:number[]) => values.length ? Math.round(values.reduce((sum,n)=>sum+n,0)/values.length) : null;
+  return { attempts:receipts.length, verified:verified.length, timedAnswers:times.length, firstAnswerMs:mean(times), shownAnswers:shown.length, firstVisibleMs:mean(shown),
+    verifiedMs:mean(verified.flatMap(row=>row.verifiedMs === undefined ? [] : [row.verifiedMs])),
+    tokensPerSuccess:verified.length && calls.length && calls.every(c=>c.state==='settled' && c.tokens !== undefined)
+      ? Math.round(calls.reduce((sum,c)=>sum+c.tokens!,0)/verified.length) : null,
+    missedOutputs:receipts.reduce((sum,r)=>sum+(r.missedOutputs??0),0), duplicateWrites:receipts.reduce((sum,r)=>sum+(r.duplicateWrites??0),0),
+    children:receipts.reduce((sum,r)=>sum+(r.children??0),0), interrupted:receipts.filter(r=>r.interrupted).length };
 }
 
 function costs(calls: TrialCall[]): HarnessArmCost {
@@ -40,7 +58,12 @@ export function signConfidence(wins: number, losses: number, ties: number) {
   return { wins, losses, ties, pValue: binomialTail(n,wins,.5), lowerBound: low, winShare: n ? wins/n : null };
 }
 
-export function trialStatistics(cases: Fixture[], pairs: Pair[], calls: TrialCall[], attempted: number, kind: string, sealed: boolean): HarnessStatistics {
+export function trialStatistics(cases: Fixture[], pairs: Pair[], calls: TrialCall[], attempted: number, kind: string, sealed: boolean, receipts?: TrialArmReceipt[]): HarnessStatistics {
+  const metrics = (arm:'baseline'|'candidate', index?:number) => {
+    const show = (i:number) => (index === undefined || index===i) && cases[i] && (!sealed || !cases[i].heldOut);
+    return taskMetrics((receipts??[]).filter(r=>r.arm===arm && show(r.index)),
+      calls.filter(c=>{const [who,i]=c.id.split('/');return who===arm && show(Number(i));}));
+  };
   const families: HarnessFamilyResult[] = [];
   let attemptedCriteria = 0;
   let wins = 0, losses = 0, ties = 0;
@@ -50,10 +73,11 @@ export function trialStatistics(cases: Fixture[], pairs: Pair[], calls: TrialCal
     if (!attempts) continue;
     const matched = pairs.slice(index*2, index*2+2);
     const armCalls = (arm: string) => calls.filter(c => c.id.startsWith(arm + '/' + index + '/'));
-    const mandatory = attempts * (fixture.workspace ? reportCriteria.length : 2);
+    const mandatory = attempts * (fixture.delegation ? delegationCriteria.length : fixture.workspace ? reportCriteria.length : 2);
     attemptedCriteria += mandatory;
     const row: HarnessFamilyResult = { family: fixture.family, scored: matched.length, mandatory, gains: 0, losses: 0, ties: 0,
       gainedCriteria: 0, lostCriteria: 0, tiedCriteria: 0, baseline: costs(armCalls('baseline')), candidate: costs(armCalls('candidate')) };
+    if (receipts) for (const arm of ['baseline','candidate'] as const) row[arm].taskMetrics = metrics(arm,index);
     for (const pair of matched) {
       const before = pair.baseline.every(Boolean), after = pair.candidate.every(Boolean);
       if (before === after) row.ties++; else if (after) row.gains++; else row.losses++;
@@ -70,5 +94,6 @@ export function trialStatistics(cases: Fixture[], pairs: Pair[], calls: TrialCal
       (kind === 'settings' && !!p.candidateTokens && !!p.baselineTokens && p.candidateTokens > p.baselineTokens*1.05);
     if (matched.some(negative)) losses++; else if (matched.every(positive)) wins++; else ties++;
   }
-  return { sealed, attemptedCriteria, families, confirmation: sealed ? undefined : signConfidence(wins,losses,ties) };
+  return { sealed, attemptedCriteria, families, ...(receipts && {taskMetrics:{baseline:metrics('baseline'),candidate:metrics('candidate')}}),
+    confirmation: sealed || kind==='delegation' ? undefined : signConfidence(wins,losses,ties) };
 }

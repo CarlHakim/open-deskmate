@@ -366,6 +366,7 @@ describe('Home Page Integration', () => {
 
       // Simulate saving API key
       const saveButton = screen.getByRole('button', { name: /save api key/i });
+      mockHasAnyApiKey.mockResolvedValue(true);
       fireEvent.click(saveButton);
 
       // Assert - Task should be started after key is saved

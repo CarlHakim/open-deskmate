@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ChevronDown, Pin, Plus, X } from 'lucide-react';
+import { ArrowLeft, ChevronDown, LayoutGrid, Pin, Plus, X } from 'lucide-react';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import { Button } from '../ui/button';
 import { useSavedPromptsStore } from '../../stores/savedPromptsStore';
@@ -110,13 +110,18 @@ function ScopedShelf({ mode, projectId, disabled = false, incognito = false, com
   const fieldClass = 'w-full rounded-md border border-input bg-background p-2 text-sm text-foreground placeholder:text-muted-foreground';
   const pinClass = 'max-w-[10rem] shrink-0 truncate rounded-full border border-border bg-background px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
   const overflowPins = pinned.slice(fitCount);
-  return <div role="region" aria-label={`${mode === 'chat' ? 'Chat' : 'Build'} action shelf`} className={compact ? 'relative min-w-[144px] flex-1 overflow-hidden' : 'relative w-full min-w-0 max-w-full overflow-hidden py-1'}>
+  return <div role="region" aria-label={`${mode === 'chat' ? 'Chat' : 'Build'} action shelf`} className={compact ? 'relative min-w-[144px] flex-1 overflow-hidden build-action-shelf' : 'relative w-full min-w-0 max-w-full overflow-hidden py-1'}>
     <div ref={pinMeasurements} aria-hidden="true" className="pointer-events-none invisible absolute flex h-0 w-max overflow-hidden">{pinned.map(action => <span key={action.id} className={pinClass}>{action.title}</span>)}</div>
     <Popover modal open={open} onOpenChange={value => { if (!lock.current) setOpen(value); }}>
       <PopoverAnchor asChild><div ref={shelfRow} className="flex w-full min-w-0 flex-nowrap items-center gap-1.5">
         {pinned.slice(0, fitCount).map(action => <button key={action.id} type="button" disabled={disabled} title={action.title} onClick={() => choose(action)} className={pinClass}>{action.title}</button>)}
         <button ref={overflowButton} type="button" disabled={disabled} aria-label="More pinned actions" aria-expanded={open && popupView === 'overflow'} aria-haspopup="dialog" title={`${overflowPins.length} more pinned actions`} tabIndex={overflowPins.length ? 0 : -1} aria-hidden={!overflowPins.length} onClick={() => { setPopupView('overflow'); setSelected(null); setCreating(false); setNotice(''); setOpen(true); }} className={`inline-flex h-8 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-background text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${overflowPins.length ? '' : 'invisible pointer-events-none'}`}><ChevronDown aria-hidden="true" className="h-4 w-4" /></button>
-        <button ref={allButton} type="button" disabled={disabled} aria-label="All actions" aria-expanded={open && popupView === 'library'} aria-haspopup="dialog" title="Open the action library and pinning settings" onClick={() => { setPopupView('library'); setSelected(null); setCreating(false); setQuery(''); setNotice(''); setOpen(true); }} className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border bg-background px-2.5 text-xs font-medium text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">All actions</button>
+        <button ref={allButton} type="button" disabled={disabled} aria-label="All actions" aria-expanded={open && popupView === 'library'} aria-haspopup="dialog" title="Open the action library and pinning settings" onClick={() => { setPopupView('library'); setSelected(null); setCreating(false); setQuery(''); setNotice(''); setOpen(true); }} className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border bg-background px-2.5 text-xs font-medium text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+          {mode === 'build' && compact ? <>
+            <LayoutGrid aria-hidden="true" className="build-library-icon hidden size-4" />
+            <span className="build-library-label">All actions</span>
+          </> : 'All actions'}
+        </button>
       </div></PopoverAnchor>
       <PopoverContent side={side} align="start" collisionPadding={16} aria-label={popupView === 'overflow' ? 'More pinned actions' : 'Action shelf'} onCloseAutoFocus={event => {
         event.preventDefault();

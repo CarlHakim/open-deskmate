@@ -1,3 +1,4 @@
+import { tooltipSurface } from '@/components/ui/tooltip';
 import ContextInspector from "@/components/chat/ContextInspector";
 import { BuildTokenBudgetControl } from "./BuildTokenBudgetControl";
 import ActionShelf from "@/components/chat/ActionShelf";
@@ -36,6 +37,7 @@ export function BuildPresetFieldHelp({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <div
+          data-app-tooltip-trigger=""
           onMouseEnter={() => setOpen(true)}
           onMouseLeave={() => setOpen(false)}
           onFocusCapture={() => setOpen(true)}
@@ -44,7 +46,7 @@ export function BuildPresetFieldHelp({
           {children}
         </div>
       </PopoverTrigger>
-      <PopoverContent className="max-w-xs text-xs leading-relaxed text-foreground" align="start">
+      <PopoverContent className={tooltipSurface + " pointer-events-none z-[90] max-w-xs"} align="start" onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => event.preventDefault()}>
         <div className="space-y-1">
           <div className="font-medium text-foreground">
             {helpTitle}
@@ -141,6 +143,7 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
   const [selectedSlashIndex, setSelectedSlashIndex] = useState(0);
   const [savedPromptFlash, setSavedPromptFlash] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [shortHint, setShortHint] = useState(false);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const inputRowRef = useRef<HTMLDivElement>(null);
@@ -152,11 +155,13 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
       const input = textareaRef.current;
       if (!input) return;
       const scrollTop = input.scrollTop;
+      // An empty hint must not grow the prompt when the operator is narrow.
+      setShortHint(input.clientWidth > 0 && input.clientWidth < 246);
       input.style.height = 'auto';
       const maxHeight = expandedRef.current ? Math.min(360, window.innerHeight * 0.4) : 136;
       const height = expandedRef.current
         ? maxHeight
-        : Math.min(maxHeight, Math.max(32, input.scrollHeight));
+        : input.value ? Math.min(maxHeight, Math.max(32, input.scrollHeight)) : 32;
       input.style.height = `${height}px`;
       input.scrollTop = scrollTop;
     });
@@ -420,7 +425,9 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
               }
             }
           }}
-            placeholder={aiBusy && onSteer ? 'Send a correction to this task…' : 'Describe what to build or change…'}
+            placeholder={aiBusy && onSteer
+              ? (shortHint ? 'Correct task…' : 'Send a correction to this task…')
+              : (shortHint ? 'Build or change…' : 'Describe what to build or change…')}
             className="min-h-8 resize-none overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-sm leading-5 shadow-none field-sizing-fixed focus-visible:ring-0 dark:bg-transparent"
           />
           <InlineSlashCommandMenu commands={filteredSlashCommands} selectedIndex={selectedSlashIndex} placement="top" onSelect={(command, index) => { setSelectedSlashIndex(index); void handleExecuteSlashCommand(command); }} />
@@ -473,7 +480,7 @@ export const BuildPromptComposer = memo(function BuildPromptComposer({
             }}
             onManage={() => onOpenSavedPrompts('manage')}
           />
-          <ContextWindowIndicator compact stats={contextStats} className="min-w-0 max-w-[43%]" />
+          <ContextWindowIndicator compact stats={contextStats} className="shrink-0 whitespace-nowrap" />
           {draftTokenLimit !== undefined && onDraftTokenLimitChange && (
             <BuildTokenBudgetControl key={budgetScopeId ?? 'new'} scopeId={budgetScopeId} running={aiBusy}
               draftLimit={draftTokenLimit} onDraftLimitChange={onDraftTokenLimitChange}

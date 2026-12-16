@@ -1,4 +1,5 @@
 import http from 'http';
+import { bounded } from './messaging-transport';
 import crypto from 'crypto';
 import type { GatewayConnectorExtensionConfig } from '@accomplish/shared';
 import {
@@ -21,6 +22,7 @@ type BridgePeerKind = 'dm' | 'group' | 'channel';
 
 type QueuedBridgeEvent = {
   id: string;
+  replyToId?: string;
   cursor: string;
   createdAt: string;
   peerId: string;
@@ -1143,11 +1145,85 @@ async function resolveLineInstanceFromWebhook(
   return { instance: matched, ambiguous: false };
 }
 
+function bridgeRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function bridgeMessageId(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+  if (typeof value !== 'string') return undefined;
+  const id = value.trim();
+  return id && id.length <= 512 && !/[\x00-\x1f\x7f]/.test(id) ? id : undefined;
+}
+
+// Only forward the provider's parent ID. Never take quoted text from webhook payloads.
+function bridgeReplyToId(provider: string, event: Record<string, unknown>): string | undefined {
+  const data = bridgeRecord(event.data);
+  const message = bridgeRecord(event.message ?? data.message);
+  const body = bridgeRecord(event.body);
+  const object = bridgeRecord(event.object);
+  for (const fields of [event, data, message, body, object]) {
+    let reference = fields.replyToId ?? fields.reply_to_id ?? fields.quotedMessageId ?? fields.replyToEventId;
+    if (provider === 'whatsapp') {
+      reference ??= bridgeRecord(fields.context).id;
+    } else if (provider === 'signal') {
+      const envelope = bridgeRecord(fields.envelope);
+      const quote = bridgeRecord(bridgeRecord(envelope.dataMessage ?? fields.dataMessage).quote);
+      reference ??= quote.id ?? quote.timestamp;
+    } else if (provider === 'bluebubbles' || provider === 'imessage') {
+      reference ??= fields.threadOriginatorGuid ?? fields.replyToGuid;
+    } else if (provider === 'nextcloud-talk') {
+      reference ??= bridgeRecord(fields.parent).id ?? fields.replyTo;
+    } else if (provider === 'nostr' && Array.isArray(fields.tags)) {
+      reference ??= fields.tags.find(tag => Array.isArray(tag) && tag[0] === 'e' && tag[3] === 'reply')?.[1];
+    } else if (provider === 'zalo' || provider === 'zalouser') {
+      reference ??= fields.reply_to_msg_id;
+    }
+    // A malformed explicit reference must not fall back to a different recent send.
+    if (reference != null) return bridgeMessageId(reference) ?? '';
+  }
+  return undefined;
+}
+
+async function bridgeReceiptId(response: Response, provider: string): Promise<string | undefined> {
+  let payload: Record<string, unknown>;
+  try {
+    payload = bridgeRecord(JSON.parse((await bounded(response, MAX_REQUEST_BODY_BYTES)).toString('utf8')));
+  } catch {
+    // Successful workers can return an empty or non-JSON acknowledgement. Never resend for a missing ID.
+    return undefined;
+  }
+  const data = bridgeRecord(payload.data);
+  const ocs = bridgeRecord(payload.ocs);
+  if (
+    payload.ok === false ||
+    payload.success === false ||
+    (payload.error && payload.error !== '0') ||
+    bridgeRecord(ocs.meta).status === 'failure'
+  ) {
+    throw new Error('The messaging provider declined the send.');
+  }
+  if (provider === 'line' && Array.isArray(payload.sentMessages)) {
+    return bridgeMessageId(bridgeRecord(payload.sentMessages.at(-1)).id);
+  }
+  if (provider === 'whatsapp' && Array.isArray(payload.messages)) {
+    return bridgeMessageId(bridgeRecord(payload.messages.at(-1)).id);
+  }
+  if (provider === 'signal' && payload.timestamp != null) return bridgeMessageId(payload.timestamp);
+  if (provider === 'nextcloud-talk' && ocs.data) return bridgeMessageId(bridgeRecord(ocs.data).id);
+  return bridgeMessageId(payload.messageId ?? payload.message_id ?? payload.msg_id ?? payload.guid ??
+    payload.eventId ?? data.messageId ?? data.message_id ?? data.msg_id ?? data.guid ?? data.eventId ??
+    data.id ?? payload.id);
+}
+
 async function pushLineMessage(
   lineChannelAccessToken: string,
   to: string,
   text: string
-): Promise<void> {
+): Promise<string | undefined> {
+  let messageId: string | undefined;
   const chunks = splitLineText(text);
   for (let index = 0; index < chunks.length; index += LINE_PUSH_BATCH_SIZE) {
     const batch = chunks.slice(index, index + LINE_PUSH_BATCH_SIZE).map((chunk) => ({
@@ -1169,7 +1245,9 @@ async function pushLineMessage(
       const detail = await response.text().catch(() => response.statusText);
       throw new Error(`LINE push failed: ${detail || response.statusText}`);
     }
+    messageId = await bridgeReceiptId(response, 'line');
   }
+  return messageId;
 }
 
 function normalizeWhatsAppWebhookSignature(value: string | string[] | undefined): string {
@@ -1267,7 +1345,8 @@ async function sendWhatsAppMessage(
   instance: WhatsAppResolvedInstance,
   to: string,
   text: string
-): Promise<void> {
+): Promise<string | undefined> {
+  let messageId: string | undefined;
   const chunks = splitWhatsAppText(text);
   for (const chunk of chunks) {
     const response = await fetch(
@@ -1293,7 +1372,9 @@ async function sendWhatsAppMessage(
       const detail = await response.text().catch(() => response.statusText);
       throw new Error(`WhatsApp send failed: ${detail || response.statusText}`);
     }
+    messageId = await bridgeReceiptId(response, 'whatsapp');
   }
+  return messageId;
 }
 
 async function validateWhatsAppHealth(instance: WhatsAppResolvedInstance): Promise<void> {
@@ -1337,7 +1418,8 @@ async function sendSignalMessage(
   instance: SignalResolvedInstance,
   recipient: string,
   text: string
-): Promise<void> {
+): Promise<string | undefined> {
+  let messageId: string | undefined;
   const chunks = splitLineText(text);
   for (const chunk of chunks) {
     const response = await fetch(buildSignalProviderUrl(instance, instance.signalSendEndpoint), {
@@ -1353,7 +1435,9 @@ async function sendSignalMessage(
       const detail = await response.text().catch(() => response.statusText);
       throw new Error(`Signal send failed: ${detail || response.statusText}`);
     }
+    messageId = await bridgeReceiptId(response, 'signal');
   }
+  return messageId;
 }
 
 async function validateSignalHealth(instance: SignalResolvedInstance): Promise<void> {
@@ -1502,7 +1586,8 @@ async function sendBlueBubblesMessage(
   instance: BlueBubblesResolvedInstance,
   recipient: string,
   text: string
-): Promise<void> {
+): Promise<string | undefined> {
+  let messageId: string | undefined;
   const chunks = splitLineText(text);
   for (const chunk of chunks) {
     const body: Record<string, unknown> = {
@@ -1521,7 +1606,9 @@ async function sendBlueBubblesMessage(
       const detail = await response.text().catch(() => response.statusText);
       throw new Error(`BlueBubbles send failed: ${detail || response.statusText}`);
     }
+    messageId = await bridgeReceiptId(response, 'bluebubbles');
   }
+  return messageId;
 }
 
 async function validateBlueBubblesHealth(instance: BlueBubblesResolvedInstance): Promise<void> {
@@ -1724,7 +1811,8 @@ async function sendIMessage(
   instance: IMessageResolvedInstance,
   recipient: string,
   text: string
-): Promise<void> {
+): Promise<string | undefined> {
+  let messageId: string | undefined;
   const chunks = splitLineText(text);
   for (const chunk of chunks) {
     const body: Record<string, unknown> = {
@@ -1743,7 +1831,9 @@ async function sendIMessage(
       const detail = await response.text().catch(() => response.statusText);
       throw new Error(`iMessage send failed: ${detail || response.statusText}`);
     }
+    messageId = await bridgeReceiptId(response, 'imessage');
   }
+  return messageId;
 }
 
 async function validateIMessageHealth(instance: IMessageResolvedInstance): Promise<void> {
@@ -1862,7 +1952,8 @@ async function sendNextcloudTalkMessage(
   instance: NextcloudTalkResolvedInstance,
   recipient: string,
   text: string
-): Promise<void> {
+): Promise<string | undefined> {
+  let messageId: string | undefined;
   const chunks = splitLineText(text);
   const endpoint = fillEndpointTemplate(instance.nextcloudSendEndpointTemplate, recipient);
   for (const chunk of chunks) {
@@ -1878,7 +1969,9 @@ async function sendNextcloudTalkMessage(
       const detail = await response.text().catch(() => response.statusText);
       throw new Error(`Nextcloud Talk send failed: ${detail || response.statusText}`);
     }
+    messageId = await bridgeReceiptId(response, 'nextcloud-talk');
   }
+  return messageId;
 }
 
 async function validateNextcloudTalkHealth(instance: NextcloudTalkResolvedInstance): Promise<void> {
@@ -2077,7 +2170,8 @@ async function sendNostrMessage(
   instance: NostrResolvedInstance,
   recipient: string,
   text: string
-): Promise<void> {
+): Promise<string | undefined> {
+  let messageId: string | undefined;
   const chunks = splitLineText(text);
   for (const chunk of chunks) {
     const payload: Record<string, string> = {
@@ -2096,7 +2190,9 @@ async function sendNostrMessage(
       const detail = await response.text().catch(() => response.statusText);
       throw new Error(`Nostr send failed: ${detail || response.statusText}`);
     }
+    messageId = await bridgeReceiptId(response, 'nostr');
   }
+  return messageId;
 }
 
 async function validateNostrHealth(instance: NostrResolvedInstance): Promise<void> {
@@ -2307,7 +2403,8 @@ async function sendTlonMessage(
   instance: TlonResolvedInstance,
   recipient: string,
   text: string
-): Promise<void> {
+): Promise<string | undefined> {
+  let messageId: string | undefined;
   const chunks = splitLineText(text);
   for (const chunk of chunks) {
     const payload: Record<string, string> = {
@@ -2326,7 +2423,9 @@ async function sendTlonMessage(
       const detail = await response.text().catch(() => response.statusText);
       throw new Error(`Tlon send failed: ${detail || response.statusText}`);
     }
+    messageId = await bridgeReceiptId(response, 'tlon');
   }
+  return messageId;
 }
 
 async function validateTlonHealth(instance: TlonResolvedInstance): Promise<void> {
@@ -2437,7 +2536,8 @@ async function sendZaloMessage(
   instance: ZaloResolvedInstance,
   recipient: string,
   text: string
-): Promise<void> {
+): Promise<string | undefined> {
+  let messageId: string | undefined;
   const chunks = splitLineText(text);
   for (const chunk of chunks) {
     const payload: Record<string, string> = {
@@ -2456,7 +2556,9 @@ async function sendZaloMessage(
       const detail = await response.text().catch(() => response.statusText);
       throw new Error(`Zalo send failed: ${detail || response.statusText}`);
     }
+    messageId = await bridgeReceiptId(response, 'zalo');
   }
+  return messageId;
 }
 
 async function validateZaloHealth(instance: ZaloResolvedInstance): Promise<void> {
@@ -2567,7 +2669,8 @@ async function sendZaloUserMessage(
   instance: ZaloUserResolvedInstance,
   recipient: string,
   text: string
-): Promise<void> {
+): Promise<string | undefined> {
+  let messageId: string | undefined;
   const chunks = splitLineText(text);
   for (const chunk of chunks) {
     const payload: Record<string, string> = {
@@ -2586,7 +2689,9 @@ async function sendZaloUserMessage(
       const detail = await response.text().catch(() => response.statusText);
       throw new Error(`ZaloUser send failed: ${detail || response.statusText}`);
     }
+    messageId = await bridgeReceiptId(response, 'zalouser');
   }
+  return messageId;
 }
 
 async function validateZaloUserHealth(instance: ZaloUserResolvedInstance): Promise<void> {
@@ -3299,8 +3404,8 @@ async function handleBridgeSend(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
     try {
-      await pushLineMessage(resolved.instance.lineChannelAccessToken, peerId, text);
-      sendJson(res, 200, { ok: true, connector: 'line', peerId });
+      const messageId = await pushLineMessage(resolved.instance.lineChannelAccessToken, peerId, text);
+      sendJson(res, 200, { ok: true, connector: 'line', peerId, messageId });
       return;
     } catch (error) {
       sendJson(res, 502, {
@@ -3327,8 +3432,8 @@ async function handleBridgeSend(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
     try {
-      await sendWhatsAppMessage(resolved.instance, peerId, text);
-      sendJson(res, 200, { ok: true, connector: 'whatsapp', peerId });
+      const messageId = await sendWhatsAppMessage(resolved.instance, peerId, text);
+      sendJson(res, 200, { ok: true, connector: 'whatsapp', peerId, messageId });
       return;
     } catch (error) {
       sendJson(res, 502, {
@@ -3359,8 +3464,8 @@ async function handleBridgeSend(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
     try {
-      await sendSignalMessage(resolved.instance, peerId, text);
-      sendJson(res, 200, { ok: true, connector: 'signal', peerId });
+      const messageId = await sendSignalMessage(resolved.instance, peerId, text);
+      sendJson(res, 200, { ok: true, connector: 'signal', peerId, messageId });
       return;
     } catch (error) {
       sendJson(res, 502, {
@@ -3391,8 +3496,8 @@ async function handleBridgeSend(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
     try {
-      await sendBlueBubblesMessage(resolved.instance, peerId, text);
-      sendJson(res, 200, { ok: true, connector: 'bluebubbles', peerId });
+      const messageId = await sendBlueBubblesMessage(resolved.instance, peerId, text);
+      sendJson(res, 200, { ok: true, connector: 'bluebubbles', peerId, messageId });
       return;
     } catch (error) {
       sendJson(res, 502, {
@@ -3423,8 +3528,8 @@ async function handleBridgeSend(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
     try {
-      await sendIMessage(resolved.instance, peerId, text);
-      sendJson(res, 200, { ok: true, connector: 'imessage', peerId });
+      const messageId = await sendIMessage(resolved.instance, peerId, text);
+      sendJson(res, 200, { ok: true, connector: 'imessage', peerId, messageId });
       return;
     } catch (error) {
       sendJson(res, 502, {
@@ -3456,8 +3561,8 @@ async function handleBridgeSend(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
     try {
-      await sendNextcloudTalkMessage(resolved.instance, peerId, text);
-      sendJson(res, 200, { ok: true, connector: 'nextcloud-talk', peerId });
+      const messageId = await sendNextcloudTalkMessage(resolved.instance, peerId, text);
+      sendJson(res, 200, { ok: true, connector: 'nextcloud-talk', peerId, messageId });
       return;
     } catch (error) {
       sendJson(res, 502, {
@@ -3488,8 +3593,8 @@ async function handleBridgeSend(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
     try {
-      await sendNostrMessage(resolved.instance, peerId, text);
-      sendJson(res, 200, { ok: true, connector: 'nostr', peerId });
+      const messageId = await sendNostrMessage(resolved.instance, peerId, text);
+      sendJson(res, 200, { ok: true, connector: 'nostr', peerId, messageId });
       return;
     } catch (error) {
       sendJson(res, 502, {
@@ -3520,8 +3625,8 @@ async function handleBridgeSend(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
     try {
-      await sendTlonMessage(resolved.instance, peerId, text);
-      sendJson(res, 200, { ok: true, connector: 'tlon', peerId });
+      const messageId = await sendTlonMessage(resolved.instance, peerId, text);
+      sendJson(res, 200, { ok: true, connector: 'tlon', peerId, messageId });
       return;
     } catch (error) {
       sendJson(res, 502, {
@@ -3552,8 +3657,8 @@ async function handleBridgeSend(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
     try {
-      await sendZaloMessage(resolved.instance, peerId, text);
-      sendJson(res, 200, { ok: true, connector: 'zalo', peerId });
+      const messageId = await sendZaloMessage(resolved.instance, peerId, text);
+      sendJson(res, 200, { ok: true, connector: 'zalo', peerId, messageId });
       return;
     } catch (error) {
       sendJson(res, 502, {
@@ -3584,8 +3689,8 @@ async function handleBridgeSend(req: http.IncomingMessage, res: http.ServerRespo
       return;
     }
     try {
-      await sendZaloUserMessage(resolved.instance, peerId, text);
-      sendJson(res, 200, { ok: true, connector: 'zalouser', peerId });
+      const messageId = await sendZaloUserMessage(resolved.instance, peerId, text);
+      sendJson(res, 200, { ok: true, connector: 'zalouser', peerId, messageId });
       return;
     } catch (error) {
       sendJson(res, 502, {
@@ -3657,6 +3762,7 @@ async function handleLineWebhook(req: http.IncomingMessage, res: http.ServerResp
     const authorId = normalizeToken(String(peer.userId ?? peer.peerId)) || 'user';
     enqueueBridgeEvent(resolved.instance.runtimeKey, {
       id: eventId,
+      replyToId: bridgeReplyToId('line', event),
       createdAt: createdAtIso,
       peerId: peer.peerId,
       peerKind: peer.peerKind,
@@ -3794,6 +3900,7 @@ async function handleWhatsAppWebhook(req: http.IncomingMessage, res: http.Server
           : Date.now();
         enqueueBridgeEvent(resolved.instance.runtimeKey, {
           id: eventId,
+          replyToId: bridgeReplyToId('whatsapp', message),
           createdAt: new Date(timestampMs).toISOString(),
           peerId: from,
           peerKind: 'dm',
@@ -3911,6 +4018,7 @@ async function handleSignalWebhook(req: http.IncomingMessage, res: http.ServerRe
     if (!rememberBridgeEventId(resolved.instance.runtimeKey, parsedEvent.eventId)) continue;
     enqueueBridgeEvent(resolved.instance.runtimeKey, {
       id: parsedEvent.eventId,
+      replyToId: bridgeReplyToId('signal', event),
       createdAt: new Date(parsedEvent.timestampMs).toISOString(),
       peerId: parsedEvent.from,
       peerKind: 'dm',
@@ -4025,6 +4133,7 @@ async function handleBlueBubblesWebhook(req: http.IncomingMessage, res: http.Ser
     if (!rememberBridgeEventId(resolved.instance.runtimeKey, parsed.eventId)) continue;
     enqueueBridgeEvent(resolved.instance.runtimeKey, {
       id: parsed.eventId,
+      replyToId: bridgeReplyToId('bluebubbles', event),
       createdAt: new Date(parsed.timestampMs).toISOString(),
       peerId: parsed.peerId,
       peerKind: parsed.peerKind,
@@ -4141,6 +4250,7 @@ async function handleIMessageWebhook(req: http.IncomingMessage, res: http.Server
     if (!rememberBridgeEventId(resolved.instance.runtimeKey, parsed.eventId)) continue;
     enqueueBridgeEvent(resolved.instance.runtimeKey, {
       id: parsed.eventId,
+      replyToId: bridgeReplyToId('imessage', event),
       createdAt: new Date(parsed.timestampMs).toISOString(),
       peerId: parsed.peerId,
       peerKind: parsed.peerKind,
@@ -4257,6 +4367,7 @@ async function handleNextcloudTalkWebhook(req: http.IncomingMessage, res: http.S
     if (!rememberBridgeEventId(resolved.instance.runtimeKey, parsed.eventId)) continue;
     enqueueBridgeEvent(resolved.instance.runtimeKey, {
       id: parsed.eventId,
+      replyToId: bridgeReplyToId('nextcloud-talk', event),
       createdAt: new Date(parsed.timestampMs).toISOString(),
       peerId: parsed.peerId,
       peerKind: parsed.peerKind,
@@ -4373,6 +4484,7 @@ async function handleNostrWebhook(req: http.IncomingMessage, res: http.ServerRes
     if (!rememberBridgeEventId(resolved.instance.runtimeKey, parsed.eventId)) continue;
     enqueueBridgeEvent(resolved.instance.runtimeKey, {
       id: parsed.eventId,
+      replyToId: bridgeReplyToId('nostr', event),
       createdAt: new Date(parsed.timestampMs).toISOString(),
       peerId: parsed.peerId,
       peerKind: parsed.peerKind,
@@ -4489,6 +4601,7 @@ async function handleTlonWebhook(req: http.IncomingMessage, res: http.ServerResp
     if (!rememberBridgeEventId(resolved.instance.runtimeKey, parsed.eventId)) continue;
     enqueueBridgeEvent(resolved.instance.runtimeKey, {
       id: parsed.eventId,
+      replyToId: bridgeReplyToId('tlon', event),
       createdAt: new Date(parsed.timestampMs).toISOString(),
       peerId: parsed.peerId,
       peerKind: parsed.peerKind,
@@ -4605,6 +4718,7 @@ async function handleZaloWebhook(req: http.IncomingMessage, res: http.ServerResp
     if (!rememberBridgeEventId(resolved.instance.runtimeKey, parsed.eventId)) continue;
     enqueueBridgeEvent(resolved.instance.runtimeKey, {
       id: parsed.eventId,
+      replyToId: bridgeReplyToId('zalo', event),
       createdAt: new Date(parsed.timestampMs).toISOString(),
       peerId: parsed.peerId,
       peerKind: parsed.peerKind,
@@ -4721,6 +4835,7 @@ async function handleZaloUserWebhook(req: http.IncomingMessage, res: http.Server
     if (!rememberBridgeEventId(resolved.instance.runtimeKey, parsed.eventId)) continue;
     enqueueBridgeEvent(resolved.instance.runtimeKey, {
       id: parsed.eventId,
+      replyToId: bridgeReplyToId('zalouser', event),
       createdAt: new Date(parsed.timestampMs).toISOString(),
       peerId: parsed.peerId,
       peerKind: parsed.peerKind,

@@ -1,16 +1,24 @@
+import { projectTaskHarness } from './task-harness-config';
+import { nativeAnswerImages } from './answer-images';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'events';
 import { app } from 'electron';
 import fs from 'fs';
 import type * as pty from 'node-pty';
+import { subscriptionRun } from './subscriptions';
+import { isPlan } from './runner-storage';
 import { privateSessionDirectory, privateSessionEnvironment } from '../runtime/private-session';
 import { getWorkspaceCheckpointDirectory, sharedWorkspaceCheckpoint } from '../services/build-mode/workspace-checkpoint';
 import { getBuildTokenBudgetEnv } from '../services/build-mode/token-budget';
 import { pendingBuildCorrections, steeringDirectory } from '../services/build-mode/steering';
 import { StreamParser } from './stream-parser';
 import { killProcessTree } from '../utils/kill-process-tree';
-import { isObservationTool, observedToolOutcome } from './tool-outcome';
+import { isBuildQualityCheckTool, isBuildUiTest, isObservationTool, observedToolOutcome, qualityObligations } from './tool-outcome';
+import { outstandingCheckGuidance, recordUiTest, recoveryGuidance, runtimeEffects, runtimeRecoveryGuidance, uiTestGoals, wasBuildActionInspected } from './build-action-recovery';
+import { bindBuildRecoverySession, buildRecoveryGuardReady, isRecoveryDiagnosticCommand, isRecoveryShellTool, loadBuildRecoveryState,
+  pendingBuildCheckRecheck, pendingQualityChecks, recordQualityChecks, recordBuildShellOutcome, wasBuildActionHeld } from './build-action-recovery';
 import { readLastChatReply, type ExportedMessage } from './last-chat-reply';
+import { isGeneralBuildAction, recordFailedBuildAction } from './build-action-recovery';
 import {
   getOpenCodeCliPath,
   isOpenCodeBundled,
@@ -18,14 +26,14 @@ import {
 } from './cli-path';
 import { getAllApiKeys, getApiKey } from '../store/secureStorage';
 import { getDebugMode } from '../store/appSettings';
-import { generateOpenCodeConfig, ACCOMPLISH_AGENT_NAME } from './config-generator';
+import { generateOpenCodeConfig } from './config-generator';
 import { getExtendedNodePath } from '../utils/system-path';
 import { getBundledNodePaths, logBundledNodeInfo } from '../utils/bundled-node';
 import path from 'path';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'child_process';
 import { detectTaskComplexity, detectTaskNeedsBrowser, getRuntimeSpeedMode } from '../services/task-intent';
 import { resolveSelectedModelForTask } from '../services/agent-context';
-import { resolveBuildHarnessForTask } from '../services/harness-lab/task-version';
+import { resolveBuildHarnessForTask, observeAppVisit } from '../services/harness-lab/task-version';
 import { issueToolScope } from '../runtime/task-tool-scope';
 import type {
   TaskConfig,
@@ -214,6 +222,9 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   private readonly reportedSteps = new Set<string>();
   private sawAssistantText: boolean = false;
   private lostToolEvent = false;
+  private readonly unresolvedChecks = new Map<string, { revision: number; ended?: number }>();
+  private lastBuildEdit?: string;
+  private checkRevision = 0;
   private exportedAction = false;
   private sawAssistantTextAfterLastToolFinish: boolean = false;
   private completeTimer: NodeJS.Timeout | null = null;
@@ -223,8 +234,9 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   private toolLoopGuard = new ToolLoopGuard();
   private toolLoopGuardTriggered: boolean = false;
   private seenToolLoopInvocationIds = new Set<string>();
-  private pendingToolCalls = new Map<string, { name: string; input: unknown }>();
+  private pendingToolCalls = new Map<string, { id: string; alias?: string; name: string; input: unknown; checkRevision: number }>();
   /** Temp file holding the prompt (to avoid shell escaping issues on Windows) */
+  private runnerDatabase?: string;
   private promptFilePath: string | null = null;
   private get verboseStreamLogs(): boolean {
     return this.currentConfig?.privacyMode !== 'incognito' && (process.env.OPENDESKMATE_VERBOSE_STREAM === '1' || getDebugMode());
@@ -244,7 +256,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   /**
    * Start a new task with OpenCode CLI
    */
-  async startTask(config: TaskConfig, recoveringUnreportedTurn = false): Promise<Task> {
+  async startTask(config: TaskConfig, recoveringUnreportedTurn = false, inheritedChecks?: readonly string[]): Promise<Task> {
     // Check if adapter has been disposed
     if (this.isDisposed) {
       throw new Error('Adapter has been disposed and cannot start new tasks');
@@ -262,7 +274,11 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       throw new OpenCodeCliNotFoundError();
     }
 
+    this.runnerDatabase = undefined;
     const taskId = config.taskId || this.generateTaskId();
+    // A same-adapter recovery follows process exit, which clears the task ID.
+    // A new task has its own adapter and starts without inherited checks.
+    const pendingChecks = inheritedChecks ?? (recoveringUnreportedTurn ? [...this.unresolvedChecks.keys()] : []);
     this.buildSteeringDirectory = config.buildMode ? steeringDirectory(taskId, config) : undefined;
     const queued = this.buildSteeringDirectory ? pendingBuildCorrections(this.buildSteeringDirectory) : [];
     if (queued.length) {
@@ -279,12 +295,19 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     this.hasParsedMessages = false;
     this.streamParser.reset();
     this.hasCompleted = false;
+    if (this.completeTimer) clearTimeout(this.completeTimer);
+    this.completeTimer = null;
+    this.pendingComplete = null;
     this.lastStepFinishReason = null;
     this.replySource = 'stream';
     this.reportedSteps.clear();
     this.sawAssistantTextAfterLastToolFinish = false;
     this.sawAssistantText = false;
     this.lostToolEvent = false;
+    this.lastBuildEdit = undefined;
+    this.unresolvedChecks.clear();
+    this.checkRevision = 0;
+    for (const kind of pendingChecks) this.unresolvedChecks.set(kind, { revision: 0, ended: this.currentTaskStartedAtMs });
     this.exportedAction = false;
     this.wasInterrupted = false;
     this.toolLoopGuard = new ToolLoopGuard();
@@ -310,8 +333,10 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     // Generate OpenCode config file with MCP settings and agent
     console.log('[OpenCode CLI] Generating OpenCode config with MCP settings and agent...');
     const workspaceHarness = await resolveBuildHarnessForTask(taskId, config);
+    const allowUserQuestions = config.allowUserQuestions === true && !config.parentTaskId && !config.hiddenFromHistory;
     const configPath = await generateOpenCodeConfig({
       bindTaskTools: true,
+      allowUserQuestions,
       workspaceHarness,
       privateDirectory: config.privacyMode === 'incognito' ? privateSessionDirectory(taskId) : undefined,
       agentId: config.agentId,
@@ -332,33 +357,44 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     const cliArgs = await this.buildCliArgs(config);
 
     // Get the bundled CLI path
-    const { command, args: baseArgs } = getOpenCodeCliPath();
+    const baseEnv = await this.buildEnvironment(config);
+    const subscription = await subscriptionRun(cliArgs, baseEnv, !!config.buildMode, config.privacyMode === 'incognito');
+    const { command, args: baseArgs } = subscription ?? getOpenCodeCliPath();
     const startMsg = `Starting: ${command} ${[...baseArgs, ...cliArgs].join(' ')}`;
     console.log('[OpenCode CLI]', startMsg);
     this.emit('debug', { type: 'info', message: startMsg });
 
     // Build environment with API keys
-    const env = await this.buildEnvironment(config);
+    const env = subscription?.env ?? baseEnv;
+    this.runnerDatabase = env.OPENCODE_DB || (env.XDG_DATA_HOME ? path.join(env.XDG_DATA_HOME, 'opencode', 'opencode.db') : undefined);
+    env.OPENCODE_DISABLE_PROJECT_CONFIG = 'true';
+    env.OPENCODE_DISABLE_AUTOUPDATE = 'true';
     assertStarting();
-    this.toolScope = issueToolScope({ taskId, agentId: config.agentId || 'main', build: !!config.buildMode, workspace: config.buildWorkspaceRelativePath || '.' });
+    this.toolScope = issueToolScope({ taskId, agentId: config.agentId || 'main', build: !!config.buildMode,
+      workingDirectory: config.workingDirectory, workspace: config.buildWorkspaceRelativePath || '.', incognito: config.privacyMode === 'incognito', allowUserQuestions });
     env.OPENDESKMATE_TOOL_SCOPE = this.toolScope.token;
     delete env.OPENDESKMATE_BUILD_SCOPE_FILE;
+    delete env.OPENDESKMATE_BUILD_RECOVERY_FROM_SESSION;
     env.OPENDESKMATE_BUILD_REQUEST = config.buildMode ? '1' : '0';
-    env.OPENDESKMATE_EVIDENCE_LAYOUT = workspaceHarness?.evidenceLayout ?? 'adjacent';
+    env.OPENDESKMATE_QUALITY_RECEIPTS = config.buildMode && config.privacyMode !== 'incognito' ? '1' : '0';
+    env.OPENDESKMATE_EVIDENCE_LAYOUT = projectTaskHarness(!!config.buildMode, workspaceHarness).layout;
     if (config.buildMode) {
       Object.assign(env, await getBuildTokenBudgetEnv(config.buildBudgetScopeId || taskId));
+      env.OPENDESKMATE_REQUIRE_ACTION_RECOVERY = '1';
       env.OPENDESKMATE_BUILD_STEERING_DIR = this.buildSteeringDirectory;
+      if (!config.sessionId && config.buildRecoveryFromSessionId) {
+        env.OPENDESKMATE_BUILD_RECOVERY_FROM_SESSION = config.buildRecoveryFromSessionId;
+      }
       env.OPENDESKMATE_BUILD_STEERING_INCLUDED = JSON.stringify(queued.map(record => record.id));
       const modelFlag = cliArgs.indexOf('--model');
       env.OPENDESKMATE_BUILD_BUDGET_PROVIDER = modelFlag >= 0 ? cliArgs[modelFlag + 1]?.split('/')[0] : '';
       env.OPENCODE_EXPERIMENTAL_NATIVE_LLM = 'false';
-      // OpenCode continues after a failed plugin import. Keep providers disabled
-      // until the transport's config hook installs the reservation check.
+      // Only the v2 plugin can register the guarded agent.
       const inlineConfig = env.OPENCODE_CONFIG_CONTENT ? JSON.parse(env.OPENCODE_CONFIG_CONTENT) : {};
       if (Array.isArray(inlineConfig.enabled_providers) && !inlineConfig.enabled_providers.includes(env.OPENDESKMATE_BUILD_BUDGET_PROVIDER)) {
         throw new Error('The selected Build provider is disabled in the active OpenCode configuration.');
       }
-      env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...inlineConfig, enabled_providers: ['opendeskmate-budget-guard-pending'] });
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...inlineConfig, enabled_providers: [env.OPENDESKMATE_BUILD_BUDGET_PROVIDER] });
       if (config.buildBaselineId) {
         env.OPENDESKMATE_BUILD_BASELINE_ID = config.buildBaselineId;
         env.OPENDESKMATE_BUILD_CHECKPOINT_DIR = getWorkspaceCheckpointDirectory(config.buildBaselineId);
@@ -947,30 +983,31 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       env.ACCOMPLISH_BUILD_WORKSPACE_RELATIVE = config.buildWorkspaceRelativePath || '.';
     }
 
-    // Load all API keys
-    const apiKeys = await getAllApiKeys();
+    // Subscription routing strips key variables. Avoid loading the key store at all.
+    const selectedModel = resolveSelectedModelForTask(config?.taskId, config?.agentId);
+    const subscription = isPlan(selectedModel?.provider ?? '');
+    const apiKeys = subscription ? undefined : await getAllApiKeys();
 
-    if (apiKeys.anthropic) {
+    if (apiKeys?.anthropic) {
       env.ANTHROPIC_API_KEY = apiKeys.anthropic;
       console.log('[OpenCode CLI] Using Anthropic API key from settings');
     }
-    if (apiKeys.openai) {
+    if (apiKeys?.openai) {
       env.OPENAI_API_KEY = apiKeys.openai;
       console.log('[OpenCode CLI] Using OpenAI API key from settings');
     }
-    if (apiKeys.google) {
+    if (apiKeys?.google) {
       env.GOOGLE_GENERATIVE_AI_API_KEY = apiKeys.google;
       console.log('[OpenCode CLI] Using Google API key from settings');
     }
-    if (apiKeys.xai) {
+    if (apiKeys?.xai) {
       env.XAI_API_KEY = apiKeys.xai;
       console.log('[OpenCode CLI] Using xAI API key from settings');
     }
 
     // Set Ollama host if configured
-    const selectedModel = resolveSelectedModelForTask(config?.taskId, config?.agentId);
     if (
-      selectedModel?.provider &&
+      !subscription && selectedModel?.provider &&
       selectedModel.provider !== 'anthropic' &&
       selectedModel.provider !== 'openai' &&
       selectedModel.provider !== 'google' &&
@@ -1084,7 +1121,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     }
 
     // Use the Accomplish agent for browser automation guidance
-    args.push('--agent', ACCOMPLISH_AGENT_NAME);
+    args.push('--standalone', '--agent', 'odm-guarded');
 
     // Attach files via CLI --file flag instead of inlining content into the
     // prompt. This avoids the Windows command-line length limit (~32K chars)
@@ -1134,13 +1171,29 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     });
   }
 
-  private rememberSessionId(message: OpenCodeMessage): void {
+  private rememberSessionId(message: OpenCodeMessage): boolean {
     const sessionId =
       (message as { sessionID?: unknown }).sessionID ??
       (message as { part?: { sessionID?: unknown } }).part?.sessionID;
-    if (typeof sessionId === 'string' && sessionId.trim()) {
-      this.currentSessionId = sessionId.trim();
+    if (typeof sessionId !== 'string' || !sessionId.trim()) return true;
+    const nativeSession = sessionId.trim();
+    const previous = !this.requestedSessionId && this.currentConfig?.buildMode && this.currentConfig.buildRecoveryFromSessionId;
+    if (previous) {
+      if (this.currentSessionId) return this.currentSessionId === nativeSession;
+      if (this.hasCompleted) return false;
+      try {
+        if (!this.buildSteeringDirectory) throw new Error('Missing Build task directory');
+        bindBuildRecoverySession(this.buildSteeringDirectory, previous, nativeSession);
+      } catch {
+        this.hasCompleted = true;
+        this.emit('complete', { status: 'interrupted', sessionId: previous,
+          error: 'Build could not transfer the saved action receipts to the replacement runner. Reopen this task before continuing.' });
+        this.killActiveProcessForGuard();
+        return false;
+      }
     }
+    this.currentSessionId = nativeSession;
+    return true;
   }
 
   private handleMessage(message: OpenCodeMessage): void {
@@ -1151,22 +1204,27 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       console.log('[OpenCode Adapter] Handling message type:', message.type);
     }
 
-    this.rememberSessionId(message);
+    if (!this.rememberSessionId(message)) return;
 
     switch (message.type) {
       // Step start event
       case 'step_start':
-        if (typeof message.part.sessionID === 'string' && message.part.sessionID.trim()) {
-          this.currentSessionId = message.part.sessionID;
-        }
         this.emit('progress', { stage: 'init', message: 'Task started' });
         break;
 
-      // Text content event
-      case 'text':
+      // Some providers deliver a standalone file part, or just an attachment
+      // on an empty assistant text part. Only accepted rasters count as output.
+      case 'file':
+      case 'text': {
+        if (message.type === 'file' && message.role && message.role !== 'assistant') break;
+        const content = message.type === 'text' ? message.part.text : '';
+        const imageOnly = !content.trim() && nativeAnswerImages(
+          message.type === 'file' ? [message.part] : message.part.attachments
+        ).length > 0;
+        if (message.type === 'file' && !imageOnly) break;
         this.emit('message', message);
 
-        if (message.part.text.trim()) {
+        if (content.trim() || imageOnly) {
           this.sawAssistantText = true;
           if (this.lastStepFinishReason === 'tool_use' || this.lastStepFinishReason === 'tool-calls') {
             this.sawAssistantTextAfterLastToolFinish = true;
@@ -1174,15 +1232,17 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
           const taskMessage: TaskMessage = {
             id: this.generateMessageId(),
             type: 'assistant',
-            content: message.part.text,
+            content: content.trim() ? content : 'Image attached.',
             timestamp: new Date().toISOString(),
           };
           this.messages.push(taskMessage);
         }
         break;
+      }
 
       // Tool call event
       case 'tool_call':
+        if (this.currentConfig?.buildMode && this.seenToolLoopInvocationIds.has(message.part.id)) break;
         this.sawAssistantText = false;
         const toolName = message.part.tool || 'unknown';
         const toolInput = message.part.input;
@@ -1209,18 +1269,28 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
 
       // Tool use event - combined tool call and result from OpenCode CLI
       case 'tool_use':
-        this.sawAssistantText = false;
         const toolUseMessage = message as import('@accomplish/shared').OpenCodeToolUseMessage;
         const toolUseName = toolUseMessage.part.tool || 'unknown';
-        const toolUseInput = toolUseMessage.part.state?.input;
-        const toolUseOutput = toolUseMessage.part.state?.output || '';
-        const toolUseStatus = toolUseMessage.part.state.status;
         const invocation = toolUseMessage.part.callID || toolUseMessage.part.id;
+        const alreadyFinished = this.seenToolLoopInvocationIds.has(invocation) || this.seenToolLoopInvocationIds.has(toolUseMessage.part.id);
+        if (!alreadyFinished || !this.currentConfig?.buildMode) this.sawAssistantText = false;
+        const pending = this.pendingToolCalls.get(invocation) ?? this.pendingToolCalls.get(toolUseMessage.part.id);
+        const toolUseInput = toolUseMessage.part.state?.input ?? pending?.input;
+        const toolUseStatus = toolUseMessage.part.state.status;
+        // Native error frames can carry the diagnostic under state.error instead of output.
+        const nativeError = (toolUseMessage.part.state as { error?: unknown }).error;
+        const buildToolError = this.currentConfig?.buildMode
+          && toolUseStatus === 'error' && typeof nativeError === 'string' ? nativeError : '';
+        const toolUseOutput = toolUseMessage.part.state.output || buildToolError;
         if (toolUseStatus === 'running' || toolUseStatus === 'pending') {
-          if (this.pendingToolCalls.has(invocation)) break;
-          this.trackToolStart(invocation, toolUseName, toolUseInput);
+          if (alreadyFinished) break;
+          this.trackToolStart(invocation, toolUseName, toolUseInput, toolUseMessage.part.id);
+          if (pending) break;
         } else {
-          this.pendingToolCalls.delete(invocation);
+          if (pending) {
+            this.pendingToolCalls.delete(pending.id);
+            if (pending.alias) this.pendingToolCalls.delete(pending.alias);
+          }
         }
 
         // For models that don't emit text messages (like Gemini), emit the tool description
@@ -1244,7 +1314,10 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         }
 
         // Forward to handlers.ts for message processing (screenshots, etc.)
-        this.emit('message', message);
+        const forwardedTool = buildToolError && !toolUseMessage.part.state.output
+          ? { ...toolUseMessage, part: { ...toolUseMessage.part, state: { ...toolUseMessage.part.state, input: toolUseInput, output: buildToolError } } }
+          : toolUseMessage;
+        this.emit('message', forwardedTool);
 
         if (this.verboseStreamLogs) {
           console.log('[OpenCode Adapter] Tool use:', toolUseName, 'status:', toolUseStatus);
@@ -1260,13 +1333,17 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         // If status is completed or error, also emit tool-result
         if (toolUseStatus === 'completed' || toolUseStatus === 'error') {
           this.emit('tool-result', toolUseOutput);
-          const outcome = observedToolOutcome(toolUseMessage.part.state, toolUseName);
+          const outcome = observedToolOutcome({...toolUseMessage.part.state, input:toolUseInput}, toolUseName);
           this.recordToolLoopGuard(
             toolUseName,
             toolUseInput,
             outcome.status === 'error',
             toolUseMessage.part.callID || toolUseMessage.part.id,
-            toolUseOutput
+            toolUseOutput,
+            outcome.exitCode,
+            toolUseMessage.part.id,
+            pending?.checkRevision,
+            toolUseMessage.part.time ?? (toolUseMessage.part.state as {time?: {start:number;end?:number}}).time
           );
         }
 
@@ -1278,18 +1355,26 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
 
       // Tool result event
       case 'tool_result':
+        if (this.currentConfig?.buildMode && this.seenToolLoopInvocationIds.has(message.part.toolCallID)) break;
         this.sawAssistantText = false;
         const toolOutput = message.part.output || '';
         if (this.verboseStreamLogs) {
           console.log('[OpenCode Adapter] Tool result received, length:', toolOutput.length);
         }
-        // Forward tool result to message pipeline for UI display.
+        const completedCall = this.pendingToolCalls.get(message.part.toolCallID);
+        const resultOutcome = completedCall && observedToolOutcome({ status: message.part.isError ? 'error' : 'completed',
+          input: completedCall.input, output: toolOutput }, completedCall.name);
+        if (resultOutcome?.failure) message = { ...message, part: { ...message.part, isError: true } };
         this.emit('message', message);
         this.emit('tool-result', toolOutput);
-        const completedCall = this.pendingToolCalls.get(message.part.toolCallID);
         if (completedCall) {
-          this.pendingToolCalls.delete(message.part.toolCallID);
-          this.recordToolLoopGuard(completedCall.name, completedCall.input, message.part.isError, message.part.toolCallID, toolOutput);
+          this.pendingToolCalls.delete(completedCall.id);
+          if (completedCall.alias) this.pendingToolCalls.delete(completedCall.alias);
+          this.recordToolLoopGuard(completedCall.name, completedCall.input, message.part.isError, completedCall.id, toolOutput, undefined, completedCall.alias,
+            completedCall.checkRevision);
+        } else if (this.currentConfig?.buildMode && !this.seenToolLoopInvocationIds.has(message.part.toolCallID)) {
+          // A result without a corresponding call cannot establish which action ran.
+          this.lostToolEvent = true;
         }
         break;
 
@@ -1323,6 +1408,11 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         if (this.hasCompleted) break;
         const problem = message.error as string | { data?: { message?: string }; message?: string; name?: string };
         const detail = typeof problem === 'string' ? problem : problem?.data?.message || problem?.message || problem?.name || 'Model request failed.';
+        if (this.currentConfig?.buildMode && /Agent not found:.*odm-guarded/i.test(detail)) {
+          this.hasCompleted = true;
+          this.emit('complete', { status: 'interrupted', error: 'The Build shell recovery guard did not load. Restart OpenDeskMate.', buildNoRequestsDispatched: true });
+          return;
+        }
         const pauseAt = detail.indexOf('Build paused before sending a model request.');
         const budgetPause = this.currentConfig?.buildMode && pauseAt >= 0;
         this.hasCompleted = true;
@@ -1395,14 +1485,17 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       }
 
       const cwd = this.currentConfig?.workingDirectory || app.getPath('temp');
+      if (this.runnerDatabase) env.OPENCODE_DB = this.runnerDatabase;
       const databasePath = env.OPENCODE_DB
         ? path.resolve(cwd, env.OPENCODE_DB)
         : path.join(env.XDG_DATA_HOME || path.join(app.getPath('home'), '.local', 'share'), 'opencode', 'opencode.db');
-      let messages = this.currentConfig?.buildMode ? undefined : readLastChatReply(databasePath, sessionId, this.currentTaskStartedAtMs);
+      // Build transcripts can include screenshots larger than the export pipe.
+      // Fetch the final reply for this invocation before exporting the session.
+      let messages = readLastChatReply(databasePath, sessionId, this.currentTaskStartedAtMs);
       const source = messages ? 'session-database' : 'session-export';
       if (!messages) {
         const { command, args: baseArgs } = getOpenCodeCliPath();
-        const exportArgs = [...baseArgs, 'export', sessionId];
+        const exportArgs = [...baseArgs, 'session', 'export', sessionId, '--standalone'];
         const result = spawnSync(command, exportArgs, {
           encoding: 'utf-8',
           env,
@@ -1439,7 +1532,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         const createdAt = exportedMessage.info.time?.created;
         if (createdAt !== undefined && createdAt < this.currentTaskStartedAtMs) continue;
         const parts = Array.isArray(exportedMessage.parts) ? exportedMessage.parts : [];
-        if (parts.some(part => part.type === 'tool' && !isObservationTool(part.tool ?? ''))) this.exportedAction = true;
+        if (parts.some(part => part.type === 'tool' && !isObservationTool(part.tool ?? '', part.state?.input))) this.exportedAction = true;
         const finish = [...parts].reverse().find((part) => part.type === 'step-finish');
         if (finish?.reason !== 'stop' && finish?.reason !== 'end_turn') {
           continue;
@@ -1503,16 +1596,20 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     this.clearInterruptForceKillTimer();
     let recoveryConfig: TaskConfig | null = null;
     const sessionId = this.currentSessionId || this.requestedSessionId;
-    const continueCorrection = code === 0 && !this.wasInterrupted && !this.hasCompleted && !this.lostToolEvent && !this.pendingToolCalls.size && sessionId
+    const finishedTurn = code === 0 && !this.lostToolEvent && !this.pendingToolCalls.size
+      && (this.pendingComplete?.status === 'success' || this.lastStepFinishReason === 'stop' || this.lastStepFinishReason === 'end_turn');
+    const recoveryHold = !this.hasCompleted && !this.wasInterrupted
+      ? this.pendingShellRecovery(code === 0 && !this.lostToolEvent && !this.pendingToolCalls.size) : undefined;
+    const continueCorrection = finishedTurn && !this.wasInterrupted && !this.hasCompleted && sessionId
+      && !recoveryHold
       && this.currentConfig?.buildMode && this.buildSteeringDirectory
-      && (this.pendingComplete?.status === 'success' || this.lastStepFinishReason === 'stop' || this.lastStepFinishReason === 'end_turn')
       && pendingBuildCorrections(this.buildSteeringDirectory).length > 0;
     if (continueCorrection && this.currentConfig && sessionId) {
       if (this.completeTimer) clearTimeout(this.completeTimer);
       this.completeTimer = null;
       this.pendingComplete = null;
       recoveryConfig = { ...this.currentConfig, sessionId, attachedFiles: undefined, prompt: 'Continue with the queued correction above.' };
-    } else if (this.pendingComplete?.status === 'success' && this.buildSteeringDirectory
+    } else if (!recoveryHold && this.pendingComplete?.status === 'success' && this.buildSteeringDirectory
       && pendingBuildCorrections(this.buildSteeringDirectory).length) {
       if (this.completeTimer) clearTimeout(this.completeTimer);
       this.completeTimer = null;
@@ -1544,15 +1641,18 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
           status: 'interrupted',
           sessionId: this.currentSessionId || undefined,
         });
+      } else if (recoveryHold) {
+        this.hasCompleted = true;
+        this.emit('complete', recoveryHold);
       } else if (this.lastStepFinishReason === 'tool_use' || this.lastStepFinishReason === 'tool-calls') {
         if (this.sawAssistantTextAfterLastToolFinish || this.recoverFinalAssistantMessageFromExport()) {
           this.emit('complete', this.confirmSuccessfulTurn({
             status: 'success',
             sessionId: this.currentSessionId || this.requestedSessionId || undefined,
           }));
-        } else {
-          this.emit('error', new Error('OpenCode CLI exited after a tool call without a final assistant response'));
-        }
+        } else if (code === 0 && this.canContinueAfterTool(sessionId)) {
+          this.emit('complete', this.missingBuildReply(sessionId));
+        } else this.emit('error', new Error('OpenCode CLI exited after a tool call without a final assistant response'));
       } else if (code === 0) {
         if (!this.sawAssistantText) {
           this.recoverFinalAssistantMessageFromExport();
@@ -1562,6 +1662,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
             status: 'success',
             sessionId: this.currentSessionId || this.requestedSessionId || undefined,
           }));
+        } else if (this.canContinueAfterTool(sessionId)) {
+          this.emit('complete', this.missingBuildReply(sessionId));
         } else if (this.exportedAction || (this.currentConfig?.buildMode && this.currentConfig.buildBaselineId && this.currentConfig.sessionId)) {
           this.emit('complete', { status: 'interrupted', sessionId: this.currentSessionId || undefined,
             error: 'The runner exited without confirming the outcome of prior actions. Inspect the project before resuming the saved task.' });
@@ -1570,7 +1672,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
           // assistant turn starts. The prepared system context includes the app's
           // saved conversation. Keep it, the prompt, attachments and workspace;
           // remove only the broken runner session. A fresh run cannot retry again.
-          recoveryConfig = { ...this.currentConfig, sessionId: undefined };
+          recoveryConfig = { ...this.currentConfig, sessionId: undefined,
+            ...(this.currentConfig.buildMode && { buildRecoveryFromSessionId: this.currentConfig.sessionId }) };
         } else {
           this.emit('error', new Error('The agent exited without a reply. Please retry your prompt.'));
         }
@@ -1599,14 +1702,62 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     }
   }
 
+  private pendingShellRecovery(modelFinished = false): TaskResult | undefined {
+    const sessionId = this.currentSessionId || this.requestedSessionId || this.currentConfig?.buildRecoveryFromSessionId;
+    if (!this.currentConfig?.buildMode || !this.buildSteeringDirectory || !sessionId) return;
+    try {
+      const state = loadBuildRecoveryState(this.buildSteeringDirectory, sessionId);
+      const repair = (kind: string, ids: string[]) => modelFinished && !this.wasInterrupted ? {
+        buildCheckRepair: true as const,
+        buildRepairKey: createHash('sha256').update(JSON.stringify([kind, [...ids].sort(), this.lastBuildEdit])).digest('hex'),
+        ...(this.unresolvedChecks.size > 0 && { buildPendingChecks: [...this.unresolvedChecks.keys()] }),
+      } : {};
+      if (state.ambiguous.length) {
+        const runtimeOnly = runtimeEffects(this.buildSteeringDirectory, sessionId, state.ambiguous).length === state.ambiguous.length;
+        return { status: 'interrupted', sessionId, ...repair('effects', state.ambiguous),
+          error: runtimeOnly ? runtimeRecoveryGuidance : recoveryGuidance(state) };
+      }
+      if (state.failedChecks.length) {
+        const reviewId = pendingBuildCheckRecheck(this.buildSteeringDirectory, sessionId);
+        return { status: 'interrupted', sessionId, ...repair('project', state.failedChecks), ...(reviewId && { buildRecoveryReview: { id: reviewId, kind: 'failed-check' as const } }),
+          error: 'A project check failed. It still needs a successful run after the repair before Build can finish.' };
+      }
+      if (this.currentConfig.privacyMode !== 'incognito') {
+        const missing = pendingQualityChecks(this.buildSteeringDirectory, sessionId);
+        if (missing.length) return { status:'interrupted', sessionId, ...repair('checks', missing), error:outstandingCheckGuidance(this.buildSteeringDirectory, sessionId, missing) };
+      }
+      if (this.unresolvedChecks.size) {
+        const missing = [...this.unresolvedChecks.keys()];
+        return { status: 'interrupted', sessionId, ...repair('checks', missing),
+          error: 'A requested Build check has no passing result. ' + outstandingCheckGuidance(this.buildSteeringDirectory, sessionId, missing) };
+      }
+    } catch {
+      return { status: 'interrupted', sessionId, error: 'Build could not verify the saved action receipts. Inspect the project before continuing.' };
+    }
+  }
+
+  private canContinueAfterTool(sessionId: string | null | undefined): sessionId is string {
+    return !!(sessionId && this.currentConfig?.buildMode && !this.wasInterrupted && !this.lostToolEvent
+      && !this.pendingToolCalls.size && this.seenToolLoopInvocationIds.size);
+  }
+
+  private missingBuildReply(sessionId: string): TaskResult {
+    return { status: 'interrupted', sessionId, buildCheckRepair: true, buildRepairKey: 'missing-final-reply',
+      error: 'The runner ended after a tool result. Use the existing results to finish the original request and give the user your final answer.' };
+  }
+
   private confirmSuccessfulTurn(result: TaskResult): TaskResult {
     if (result.status !== 'success') return result;
     if (this.lostToolEvent || this.pendingToolCalls.size) return { ...result, status: 'interrupted',
       error: 'The runner did not confirm every tool outcome. Inspect the previous actions before resuming.' };
+    const recoveryHold = this.pendingShellRecovery(true);
+    if (recoveryHold) return recoveryHold;
+    if (this.unresolvedChecks.size) return { ...result, status:'interrupted', error:'A requested Build check has no passing result. Repair it and rerun the same check to verify completion.' };
     if (this.sawAssistantText || this.recoverFinalAssistantMessageFromExport()) {
       if (!this.currentConfig || this.currentConfig.privacyMode === 'incognito') return result;
       return { ...result, replyReceipt: { source: this.replySource, cliVersion: getBundledOpenCodeVersion() || undefined } };
     }
+    if (this.canContinueAfterTool(result.sessionId)) return this.missingBuildReply(result.sessionId);
     return { ...result, status: 'interrupted', error: 'The agent stopped without a final assistant reply.' };
   }
 
@@ -1631,7 +1782,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       if (this.hasCompleted) return;
       // The final response may already have been in flight when the user sent
       // a correction. Continue the same session once its CLI process exits.
-      if (result.status === 'success' && !this.wasInterrupted && this.buildSteeringDirectory
+      if (result.status === 'success' && !this.wasInterrupted && !this.pendingShellRecovery() && this.buildSteeringDirectory
         && pendingBuildCorrections(this.buildSteeringDirectory).length) return;
       const verified = this.confirmSuccessfulTurn(result);
       this.hasCompleted = true;
@@ -1692,19 +1843,107 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     this.interruptForceKillTimer.unref?.();
   }
 
-  private trackToolStart(id: string, name: string, input: unknown): void {
-    this.pendingToolCalls.set(id, { name, input });
+  private trackToolStart(id: string, name: string, input: unknown, alias?: string): void {
+    if (!id) { this.lostToolEvent = true; return; }
+    const previous = this.pendingToolCalls.get(id) ?? (alias ? this.pendingToolCalls.get(alias) : undefined);
+    if (previous && !alias) return;
+    const call = { id, name, input: input ?? previous?.input, alias: alias === id ? undefined : alias,
+      checkRevision: previous?.checkRevision ?? this.checkRevision };
+    if (call.alias) this.pendingToolCalls.set(call.alias, call);
+    this.pendingToolCalls.set(id, call);
     if (this.pendingToolCalls.size > 256) {
       this.lostToolEvent = true;
       this.pendingToolCalls.delete(this.pendingToolCalls.keys().next().value!);
     }
   }
 
-  private recordToolLoopGuard(toolName: string, input: unknown, isError = false, invocationId?: string, output?: string): void {
-    if (this.toolLoopGuardTriggered || this.hasCompleted || this.pendingComplete) return;
+  private recordCheckOutcome(failed: string[], passed: string[], atStart?: number, time?: {start:number;end?:number}) {
+    // Some CLI versions send just a terminal result. Use native timing when
+    // available. Without a start event, only credit serial, ordered results.
+    const admitted = atStart ?? (this.pendingToolCalls.size ? -1 : this.checkRevision);
+    if (failed.length) {
+      const revision = ++this.checkRevision;
+      for (const kind of failed) this.unresolvedChecks.set(kind, {revision, ended:time?.end});
+    }
+    for (const kind of passed) {
+      const prior = this.unresolvedChecks.get(kind);
+      if (prior && prior.revision <= admitted &&
+        (atStart !== undefined || !time?.start || !prior.ended || time.start > prior.ended)) this.unresolvedChecks.delete(kind);
+    }
+  }
+
+  private recordToolLoopGuard(toolName: string, input: unknown, isError = false, invocationId?: string, output?: string, exitCode?: number, partId?: string,
+    checkRevision?: number, time?: {start:number;end?:number}): void {
+    if (this.toolLoopGuardTriggered || this.hasCompleted || (this.pendingComplete && this.pendingComplete.status !== 'success')) return;
+    const first = !(invocationId && this.seenToolLoopInvocationIds.has(invocationId)) && !(partId && this.seenToolLoopInvocationIds.has(partId));
+    if (invocationId) this.seenToolLoopInvocationIds.add(invocationId);
+    if (partId) this.seenToolLoopInvocationIds.add(partId);
+    if (first && this.currentTaskId && this.currentConfig?.buildMode && /browser|navigate|webfetch/i.test(toolName)) {
+      void observeAppVisit(this.currentTaskId, this.currentConfig, input);
+    }
     if (isPollingWaitTool(toolName)) return;
+    // A check can have the same name after real repair work. Different completed
+    // edits give the model another recovery opportunity. Repeating an edit
+    // produces the same key regardless of invocation ID or terminal timing.
+    if (first && this.currentConfig?.buildMode && !isError && input && typeof input === 'object'
+        && ['edit','write','apply_patch'].includes(toolName)) {
+      const {filePath, oldString, newString, replaceAll, content, patchText} = input as Record<string, unknown>;
+      this.lastBuildEdit = createHash('sha256').update(JSON.stringify([toolName, filePath, oldString, newString, replaceAll, content, patchText])).digest('hex');
+    }
+    const shell = this.currentConfig?.buildMode && isRecoveryShellTool(toolName);
+    const quality = this.currentConfig?.buildMode && isBuildQualityCheckTool(toolName);
     let heldBeforeWrite = false;
-    if (isError && invocationId && ['edit', 'write', 'apply_patch'].includes(toolName) && this.currentConfig?.buildBaselineId) {
+    if ((isError || quality) && this.currentConfig?.buildMode && this.currentSessionId && invocationId) {
+      try { heldBeforeWrite = wasBuildActionHeld(this.buildSteeringDirectory, this.currentSessionId, invocationId); }
+      catch { /* Without a verified refusal, handle the tool as an executed action. */ }
+    }
+    if (first && quality && !heldBeforeWrite) {
+      const { failed, passed } = qualityObligations(input, output, isError);
+      this.recordCheckOutcome(failed, passed, checkRevision, time);
+      if (this.buildSteeringDirectory && this.currentSessionId && invocationId && this.currentConfig?.privacyMode !== 'incognito') {
+        try { recordQualityChecks(this.buildSteeringDirectory, this.currentSessionId, invocationId, failed, passed); }
+        catch { this.lostToolEvent = true; }
+      }
+    }
+    if (first && this.currentConfig?.buildMode && isBuildUiTest(toolName) && !heldBeforeWrite) {
+      const goals = uiTestGoals(input,output,isError);
+      this.recordCheckOutcome(isError ? goals : [], isError ? [] : goals, checkRevision, time);
+      if (this.buildSteeringDirectory && this.currentSessionId && invocationId) {
+        try { recordUiTest(this.buildSteeringDirectory,this.currentSessionId,invocationId,input,output,isError,this.currentConfig.privacyMode !== 'incognito'); }
+        catch { this.lostToolEvent = true; }
+      }
+      if (isError) this.emit('progress', {stage:'tool-recovery', message:'The preview check failed. The agent can inspect the failed step and try a correction.'});
+    }
+    if (shell) {
+      // The desktop and pre-dispatch hook share the same task- and call-bound receipts.
+      // A repeated event can carry more evidence (for instance the native process exit code).
+      const sessionId = this.currentSessionId;
+      try {
+        if (!heldBeforeWrite && sessionId && invocationId) {
+          recordBuildShellOutcome(this.buildSteeringDirectory, sessionId, invocationId, toolName, input,
+            { status: isError ? 'error' : 'completed', exitCode });
+        }
+        if (!heldBeforeWrite && isError) {
+          if (!isRecoveryDiagnosticCommand(input) && (!sessionId || !invocationId ||
+              !buildRecoveryGuardReady(this.buildSteeringDirectory, sessionId, invocationId) || (first && !this.pendingShellRecovery()
+                && !(this.buildSteeringDirectory && wasBuildActionInspected(this.buildSteeringDirectory, sessionId, invocationId))))) {
+            throw new Error('Shell protection was unavailable.');
+          }
+          if (first) this.emit('progress', { stage: 'tool-recovery', message: isRecoveryDiagnosticCommand(input)
+            ? 'The diagnostic returned an error. Build can inspect its output and continue.'
+            : 'A shell command failed. Build is inspecting the result before attempting further work.' });
+        }
+      } catch {
+        this.hasCompleted = true;
+        this.emit('complete', this.pendingShellRecovery() ?? { status: 'interrupted', sessionId: sessionId || undefined,
+          error: 'Build paused because it could not verify the failed shell action or its replay protection. Part of the action may already have taken effect.' });
+        this.killActiveProcessForGuard();
+        return;
+      }
+    }
+    if (!first) return;
+    if (heldBeforeWrite) this.emit('progress', { stage: 'tool-recovery', message: output?.slice(0,1000) || 'Build held this operation before execution. The agent can inspect the original result.' });
+    if (!heldBeforeWrite && isError && invocationId && ['edit', 'write', 'apply_patch'].includes(toolName) && this.currentConfig?.buildBaselineId) {
       try {
         const file = path.join(getWorkspaceCheckpointDirectory(this.currentConfig.buildBaselineId), 'held-edits',
           createHash('sha256').update(invocationId).digest('hex') + '.json');
@@ -1715,19 +1954,26 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         }
       } catch { /* Missing proof cannot establish that an edit was held before execution. */ }
     }
-    if (isError && this.currentConfig?.buildMode && !heldBeforeWrite && !isObservationTool(toolName)) {
-      const error = 'Build paused after a failed ' + toolName + ' action. Inspect its result and the project before retrying because part of the action may already have taken effect.';
-      this.hasCompleted = true;
-      this.emit('complete', { status: 'interrupted', sessionId: this.currentSessionId || undefined, error });
-      this.killActiveProcessForGuard();
-      return;
+    if (isError && this.currentConfig?.buildMode && !heldBeforeWrite && isGeneralBuildAction(toolName, input)) {
+      try {
+        const decision = recordFailedBuildAction(this.buildSteeringDirectory, this.currentConfig.workingDirectory,
+          this.currentSessionId ?? '', invocationId ?? '', toolName, input);
+        if (decision === 'unprotected') throw new Error('The action has no admission receipt.');
+        this.emit('progress', { stage: 'tool-recovery', message: decision === 'review'
+          ? 'Build can inspect the failed action. Further operations are guarded while its effects are uncertain.'
+          : 'Build can inspect the tool error and correct the action.' });
+      } catch {
+        this.hasCompleted = true;
+        this.emit('complete', { status: 'interrupted', sessionId: this.currentSessionId || undefined,
+          error: 'Build paused because it could not verify recovery for the failed ' + toolName + ' action. Inspect its effects before continuing.' });
+        this.killActiveProcessForGuard();
+        return;
+      }
     }
-    if (invocationId) {
-      const scopedInvocationId = `${toolName || 'unknown'}:${invocationId}`;
-      if (this.seenToolLoopInvocationIds.has(scopedInvocationId)) return;
-      this.seenToolLoopInvocationIds.add(scopedInvocationId);
-    }
-    const decision = this.toolLoopGuard.record(toolName, input, { isError, output, buildMode: this.currentConfig?.buildMode });
+    // Build's native before-hook refuses only the repeated call. Its tool error
+    // reaches the model, which can choose another approach in this same turn.
+    if (this.pendingComplete || this.currentConfig?.buildMode) return;
+    const decision = this.toolLoopGuard.record(toolName, input, { isError, output });
     if (!decision.shouldStop) return;
     this.stopRepeatedToolLoop(decision.reason || 'The model appears to be repeating tool calls.');
   }

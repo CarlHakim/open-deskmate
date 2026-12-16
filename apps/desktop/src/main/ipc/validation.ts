@@ -39,6 +39,7 @@ export const resumeSessionSchema = z.object({
     buildWorkspaceRelativePath: z.string().optional(),
     buildBudgetScopeId: z.string().min(1).max(128).optional(),
     buildBaselineId: z.string().min(1).max(128).optional(),
+    newBuildRequest: z.boolean().optional(),
   }).optional(),
   chrome: z.boolean().optional(),
 });

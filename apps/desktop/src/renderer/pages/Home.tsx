@@ -1,5 +1,6 @@
 'use client';
 
+import type { ChatDelivery } from '@accomplish/shared';
 import { useState, useEffect, useCallback, useRef, useMemo, memo, type CSSProperties } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -265,7 +266,8 @@ export default function HomePage() {
     workingFolder?: string,
     attachedFiles?: string[],
     mode: 'normal' | 'incognito' = privacyMode,
-    usageProjectId?: string | null
+    usageProjectId?: string | null,
+    chatDelivery?: ChatDelivery
   ) => {
     if (!prompt.trim() || isLoading) return;
 
@@ -274,6 +276,7 @@ export default function HomePage() {
       prompt: prompt.trim(),
       taskId,
       workingDirectory: workingFolder,
+      ...(chatDelivery && {chatDelivery}),
       attachedFiles: attachedFiles && attachedFiles.length > 0 ? attachedFiles : undefined,
       privacyMode: mode,
       usageProjectId: usageProjectId ?? null,
@@ -309,7 +312,8 @@ export default function HomePage() {
     workingFolder?: string,
     attachedFiles?: string[],
     mode: 'normal' | 'incognito' = privacyMode,
-    usageProjectId?: string | null
+    usageProjectId?: string | null,
+    chatDelivery?: ChatDelivery
   ) => {
     if (!prompt.trim() || isLoading) return false;
     setSubmitError(null);
@@ -332,7 +336,7 @@ export default function HomePage() {
       return false;
     }
 
-    await executeTask(prompt, workingFolder, attachedFiles, mode, usageProjectId);
+    await executeTask(prompt, workingFolder, attachedFiles, mode, usageProjectId, chatDelivery);
     return true;
   }, [isLoading, accomplish, executeTask, privacyMode]);
 
@@ -347,11 +351,8 @@ export default function HomePage() {
     // API key was saved - close dialog and execute the task
     setShowSettingsDialog(false);
     await refreshGlobalSelectedModel();
-    const currentText = taskInputRef.current?.getValue() ?? '';
-    if (currentText.trim()) {
-      await executeTask(currentText, undefined, undefined, privacyMode);
-    }
-  }, [executeTask, privacyMode, refreshGlobalSelectedModel]);
+    await taskInputRef.current?.submitCurrent();
+  }, [refreshGlobalSelectedModel]);
 
   const handleExampleClick = useCallback((examplePrompt: string) => {
     taskInputRef.current?.setValue(examplePrompt);

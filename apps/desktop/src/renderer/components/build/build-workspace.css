@@ -1,0 +1,145 @@
+.build-app-bar {
+  --brand-width: clamp(220px, 16.6667vw, 320px);
+}
+
+.build-wordmark {
+  width: var(--brand-width);
+}
+
+.build-mode-switch {
+  padding: 0;
+  background: transparent;
+  border-radius: 0.75rem;
+}
+
+.build-mode-switch button {
+  justify-content: center;
+  font-size: 0.875rem;
+  padding: 0.5rem 1rem;
+  border-radius: 0.65rem;
+}
+
+.build-mode-switch button:last-child {
+  background: hsl(var(--primary) / 0.2);
+  font-weight: 600;
+  color: hsl(var(--foreground));
+  box-shadow: none;
+}
+
+.build-tools-bar {
+  container: tooltabs / inline-size;
+}
+
+@container tooltabs (max-width: 555px) {
+  .build-tools-bar .build-check-label {
+    display: none;
+  }
+}
+
+@container tooltabs (max-width: 475px) {
+  .build-tools-bar .build-tool-name {
+    display: none;
+  }
+}
+
+@container tooltabs (max-width: 280px) {
+  .build-tools-bar button { padding-inline: 0.25rem; }
+}
+
+@media (max-width: 1150px) {
+  .build-app-bar .build-wordmark {
+    width: auto;
+  }
+  .build-app-bar .build-wordmark > span { display: none; }
+  .build-mode-switch button { padding-inline: 0.6rem; }
+}
+
+@media (max-width: 880px) {
+  .build-mode-switch button {
+    gap: 0;
+    font-size: 0;
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+  }
+  .build-app-bar { gap: 0.125rem; }
+  .build-wordmark { padding-inline: 0.5rem; }
+}
+
+@media (max-width: 690px) {
+  .build-app-bar { overflow-x: auto; }
+  .build-app-bar > div:nth-child(2) { min-width: max-content; }
+}
+
+.build-operator-bar { container: operator / inline-size; }
+.build-operator-bar .build-agent-slot {
+  flex: 0 1 auto;
+  min-width: 3.75rem;
+  max-width: 11rem;
+}
+#build-operator-heading { margin-right: 0.25rem; }
+.build-operator-status { flex-shrink: 0; max-width: 7rem; }
+
+/* Make room for file and background-work controls without growing a second header. */
+@container operator (min-width: 28rem) {
+  #build-operator-heading { font-size: 1rem; }
+}
+@container operator (min-width: 34rem) {
+  .build-operator-status { max-width: 9rem; }
+}
+@container operator (width < 35rem) {
+  .build-operator-bar:has(.build-operator-files):has(.build-operator-workers) #build-operator-heading {
+    font-size: 0.875rem;
+    margin-right: 0;
+    padding-right: 0.375rem;
+  }
+}
+@container operator (width < 32rem) {
+  .build-operator-bar:has(.build-operator-files, .build-operator-workers) #build-operator-heading {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+}
+@container operator (width < 26rem) {
+  #build-operator-heading {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .build-operator-status { max-width: 6.5rem; }
+}
+@container operator (width < 23rem) {
+  .build-operator-bar:has(.build-operator-files, .build-operator-workers) .build-agent-slot {
+    min-width: 1.75rem;
+    max-width: 1.75rem;
+  }
+  .build-operator-bar:has(.build-operator-files, .build-operator-workers) :is(.build-agent-name, .build-agent-chevron) {
+    display: none;
+  }
+  .build-operator-bar:has(.build-operator-files):has(.build-operator-workers) .build-operator-status {
+    flex-shrink: 1;
+    min-width: 2rem;
+  }
+  .build-operator-bar:has(.build-operator-files):has(.build-operator-workers) .build-operator-status button > svg {
+    display: none;
+  }
+}
+
+.focus-build-operator { container: build-operator / inline-size; }
+@container build-operator (max-width: 470px) {
+  .build-token-percent { display: none; }
+}
+
+@container build-operator (max-width: 398px) {
+  .build-action-shelf { min-width: 74px; }
+  .build-action-shelf button[aria-label="All actions"] { padding-inline: 7px; }
+  .build-library-icon, .build-step-short, .build-check-short { display: inline; }
+  .build-library-label, .build-step-long, .build-check-long { display: none; }
+}

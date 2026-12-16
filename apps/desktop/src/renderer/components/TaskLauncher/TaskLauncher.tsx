@@ -5,6 +5,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Command, Search, Plus, X } from 'lucide-react';
+import { useAgentStore } from '@/stores/agentStore';
+import { chatActivityTime, recentChats } from '@/lib/chat-history';
 import { useTaskStore } from '@/stores/taskStore';
 import { getAccomplish } from '@/lib/accomplish';
 import { cn } from '@/lib/utils';
@@ -114,17 +116,22 @@ export default function TaskLauncher() {
     [commandItems, isCommandMode, selectedIndex]
   );
 
-  // Filter tasks by search query (title only)
+  const agentId = useAgentStore(state => state.activeAgentId);
+  const candidates = useMemo(() => {
+    if (!isLauncherOpen || isCommandMode) return [];
+    return isBuildRoute ? tasks : recentChats(tasks, agentId);
+  }, [tasks, isBuildRoute, agentId, isLauncherOpen, isCommandMode]);
   const filteredTasks = useMemo(() => {
-    if (isCommandMode) return [];
-    if (!searchQuery.trim()) {
-      // Show last 7 days when no search
-      const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-      return tasks.filter(t => new Date(t.createdAt).getTime() > sevenDaysAgo);
-    }
-    const query = searchQuery.toLowerCase();
-    return tasks.filter(t => t.prompt.toLowerCase().includes(query));
-  }, [isCommandMode, tasks, searchQuery]);
+    const query = searchQuery.trim().toLowerCase();
+    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    return candidates.filter(task => {
+      if (!query) {
+        return (isBuildRoute ? Date.parse(task.createdAt) : chatActivityTime(task)) > sevenDaysAgo;
+      }
+      return task.prompt.toLowerCase().includes(query)
+        || (!isBuildRoute && task.summary?.toLowerCase().includes(query));
+    }).slice(0, 10);
+  }, [candidates, isBuildRoute, searchQuery]);
 
   const totalItems = isCommandMode ? commandItems.length : (1 + filteredTasks.length);
 
@@ -227,7 +234,9 @@ export default function TaskLauncher() {
             <DialogPrimitive.Content
               className="fixed inset-0 z-50 flex items-start justify-center pt-[20vh]"
               onKeyDown={handleKeyDown}
+              aria-describedby={undefined}
             >
+              <DialogPrimitive.Title className="sr-only">Search tasks and commands</DialogPrimitive.Title>
               <motion.div
                 initial={{ opacity: 0, scale: 0.95, y: -10 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -345,10 +354,11 @@ export default function TaskLauncher() {
                           <div className="px-3 py-2 text-xs font-medium text-muted-foreground">
                             {searchQuery.trim() ? 'Results' : 'Last 7 days'}
                           </div>
-                          {filteredTasks.slice(0, 10).map((task, i) => (
+                          {filteredTasks.map((task, i) => (
                             <TaskLauncherItem
                               key={task.id}
                               task={task}
+                              chat={!isBuildRoute}
                               isSelected={selectedIndex === i + 1}
                               onClick={() => handleSelect(i + 1)}
                             />

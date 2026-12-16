@@ -46,16 +46,11 @@ async function ensureWindowsIcon() {
   if (process.platform !== 'win32') {
     return;
   }
+  // The checked-in ICO contains dedicated small artwork. A newer PNG may
+  // just reflect checkout order, so only synthesize a missing ICO.
+  if (fs.existsSync(iconIcoPath)) return;
   if (!fs.existsSync(iconPngPath)) {
-    console.warn('[package] icon.png not found, skipping .ico generation');
-    return;
-  }
-  if (fs.existsSync(iconIcoPath)) {
-    const pngStat = fs.statSync(iconPngPath);
-    const icoStat = fs.statSync(iconIcoPath);
-    if (icoStat.mtimeMs >= pngStat.mtimeMs) {
-      return;
-    }
+    throw new Error('Missing Windows icon and fallback PNG');
   }
   let pngToIco = null;
   try {

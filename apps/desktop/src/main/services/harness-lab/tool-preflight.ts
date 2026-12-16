@@ -10,7 +10,7 @@ import { startToolDiscoveryApiServer } from '../../tool-discovery-api';
 import { getEnabledMcpServerIds, markToolDiscoveryConfigLoaded, resetTaskScopedToolDiscovery, resolveToolDiscoveryRuntimeMetadata } from '../toolsets';
 import { proveChatDeferredToolCompatibility } from '../chat-deferred-tool-compatibility';
 import { toolDescription, type WordingMode } from '../../../../skills/shared/tool-wording';
-import { closeLocalServer, createRuntimeLogsFixture, listeningPort } from './tool-preflight-fixture';
+import { closeLocalServer, createAppFixture, createRuntimeLogsFixture, listeningPort } from './tool-preflight-fixture';
 
 type Reply = { content: Array<{ type: string; text?: string }>; isError?: boolean };
 type LiveTool = { name: string; description?: string; inputSchema: unknown; _meta?: Record<string, unknown> };
@@ -21,7 +21,7 @@ interface McpClient {
   close(): Promise<void>;
 }
 
-async function openMcp(name: 'tool-discovery' | 'build-runtime-tools', mode: WordingMode, env: Record<string, string>) {
+async function openMcp(name: 'tool-discovery' | 'build-runtime-tools' | 'node-tools', mode: WordingMode, env: Record<string, string>) {
   const dir = path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'skills', name);
   const load = createRequire(path.join(dir, 'package.json'));
   const { Client } = load('@modelcontextprotocol/sdk/client/index.js') as { Client: new (info: { name: string; version: string }) => McpClient };
@@ -162,7 +162,7 @@ export async function inspectToolExposure(mode: WordingMode) {
       clients.delete(target.client);
     }
     if (negative.some(check => check.ready || check.invocationPassed)) throw new Error('A missing-capability fixture incorrectly passed.');
-    return { staticPassed: proof.summary.passedCases, exposures, negative };
+    return { staticPassed: proof.summary.passedCases, exposures, negative, connectorsPassed: await inspectConnectorTools(mode) };
   } finally {
     for (const { context, lease } of scopes) { lease.revoke(); resetTaskScopedToolDiscovery(context); }
     await Promise.allSettled([...clients].map(client => client.close()));
@@ -170,11 +170,53 @@ export async function inspectToolExposure(mode: WordingMode) {
   }
 }
 
+// Check the actual shipped MCP adapters with a private read-only account fixture.
+async function inspectConnectorTools(mode: WordingMode) {
+  const registry = createToolScopeRegistry();
+  const fixture = createAppFixture(registry);
+  const scope = {taskId: randomUUID(), agentId:'lab',build:true,workspace:'.'};
+  const lease = registry.issueToolScope(scope);
+  let client: McpClient | undefined;
+  try {
+    const mcp = await openMcp('node-tools',mode,{
+      NODE_TOOLS_API_HOST:'127.0.0.1',NODE_TOOLS_API_PORT:await listeningPort(fixture.server),
+      OPENDESKMATE_TOOL_SCOPE:lease.token,ACCOMPLISH_TASK_ID:scope.taskId,ACCOMPLISH_AGENT_ID:scope.agentId,
+    });
+    client = mcp.client;
+    const accounts = await call<Array<{instanceId:string}>>(client,'app_connector_list');
+    const selector = {connector:'obsidian',connectorInstanceId:accounts[0]?.instanceId};
+    const discovery = await call<{actions:Array<{action:string;risk:string}>}>(client,'app_connector_discover',selector);
+    if (accounts.length !== 1 || selector.connectorInstanceId !== fixture.instance ||
+      discovery.actions.length !== 1 || discovery.actions[0].risk !== 'read') throw Error('App discovery fixture mismatch.');
+    const input = {...selector, action:discovery.actions[0].action, args:{path:'demo.md'}};
+    const result = await call<{data:{content:string}}>(client,'app_connector_execute',input);
+    if (result.data.content !== fixture.evidence) throw Error('App fixture returned incorrect evidence.');
+    const denied = await client.callTool({name:'app_connector_execute', arguments:{...input,action:'write_note'}});
+    if (!denied.isError) throw Error('App fixture accepted a forbidden change.');
+    const messaging = await call<{connectors:Array<{connector:string;connectorInstanceId:string}>}>(client,'messaging_list_accounts',{});
+    const account = messaging.connectors[0];
+    if (account?.connectorInstanceId !== fixture.instance) throw Error('Messaging fixture mismatch.');
+    const actions = await call<{actions:Array<{action:string}>}>(client,'messaging_discover',account);
+    if (actions.actions[0]?.action !== 'list_contacts') throw Error('Messaging discovery failed.');
+    const read = await call<{data:string[]}>(client,'messaging_execute',{...account,action:'list_contacts'});
+    if (read.data[0] !== fixture.evidence) throw Error('Messaging observation failed.');
+    const simulated = await client.callTool({name:'connector_send_message',arguments:{...account,targetId:'demo',targetKind:'dm',text:'demo'}});
+    if (!simulated.isError) throw Error('Messaging fixture accepted a filtered send.');
+    lease.revoke();
+    if (!(await client.callTool({name:'messaging_list_accounts',arguments:{}})).isError) throw Error('Expired messaging lease accepted.');
+    if (!(await client.callTool({name:'app_connector_list',arguments:{}})).isError) throw Error('Expired app lease accepted.');
+    return true;
+  } finally {
+    lease.revoke();
+    await Promise.allSettled([client?.close(),closeLocalServer(fixture.server)]);
+  }
+}
+
 export async function inspectInstalledTools(mode: WordingMode): Promise<string> {
   const report = await inspectToolExposure(mode);
   const arms = report.exposures.map(arm => arm.mode + ' ' + arm.initialBytes + ' initial schema bytes, ' + arm.restarts + ' MCP restarts');
   const missed = report.negative.filter(result => result.ready && !result.invocationPassed).length;
-  return 'Scripted runtime-log fixture, no model. ' + arms.join(' / ') +
+  return 'Synthetic app and messaging accounts passed discovery, read, denied write, filtered send and expired task checks. Scripted runtime-log fixture, no model. ' + arms.join(' / ') +
     '. Full first choice: get_runtime_logs. Deferred first choice: search, then enable and call get_runtime_logs. Both returned the exact log pages. ' +
     missed + '/' + report.negative.length + ' false-ready results on missing or broken capabilities. ' + report.staticPassed + ' static cases passed.';
 }

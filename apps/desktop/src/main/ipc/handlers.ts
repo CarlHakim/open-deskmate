@@ -1,5 +1,18 @@
+import { readAnswerPreview } from '../services/answer-preview';
+import { forgetMessagingReplies } from '../services/messaging-reply-context';
+import { forgetWebPermissionRequest } from '../services/webhook-permissions';
+import { publicMessagingConfig, restoreSavedSecrets } from '../store/messaging-secrets';
+import { validateMessagingPolicy } from '../services/messaging-policy';
+import { localMessagingBridge } from '../services/messaging-catalog';
+import { messagingOperations } from '../services/messaging-operations';
+import { listMessagingSchedules, cancelMessagingSchedule, removeMessagingSchedules } from '../services/messaging-schedules';
+import { listAppConnectorActions } from '../services/app-connector-catalog';
+import { validateConnectorPolicy } from '../services/app-connector-policy';
+import { credentialVersion, invalidateConnection, recentActions, recordConnectionTest, withConnectionHealth } from '../services/app-connector-activity';
+import { refreshWorkboardEvidence } from '../services/workboard-acceptance';
 import { closeBuildTokenBudget } from '../services/build-mode/token-budget';
 import { validateBuildDeliverables } from '../services/build-mode/deliverable-contract';
+import { validateChatDelivery, validateAnswerSchema } from '@accomplish/shared';
 import { consumeSubagentResults } from '../services/subagents/subagent-runtime';
 import type {
 AgentReactionMode, AppConnectorExtensionConfigInput,
@@ -54,6 +67,7 @@ isFilePermissionRequest,
 listPendingPermissionRequests,
 resolvePermission,
 } from '../permission-api';
+import { isAgentQuestionRequest, respondToAgentQuestion } from '../agent-question-api';
 import {
 clearPermissionPolicyAuditEntries,
 getPermissionPolicySettings,
@@ -82,6 +96,7 @@ sendAgentEngineTaskResponse,
 stopAgentEngineTask,
 } from '../runtime/agent-engine';
 import { queueBuildCorrection, steeringDirectory } from '../services/build-mode/steering';
+import { acknowledgeBuildActionReview, authorizeBuildCheckRecheck } from '../opencode/build-action-recovery';
 import {
 cleanupDesktopEphemeralSessionFilesOnQuit,
 dropAndCleanupDesktopBatcher,
@@ -258,7 +273,7 @@ setUserSkillLifecycle,
 setUserSkillSharing,
 writeUserSkillFile,
 } from '../services/user-skills';
-import { restartVoiceWakeService } from '../services/voice-wake';
+import { restartVoiceWakeService, startVoiceTest, endVoiceTest, voiceKeywords } from '../services/voice-wake';
 import {
 getGatewayRunStatus,
 getGatewayRuntimeStatus,
@@ -445,6 +460,8 @@ createUsageProject,
 createUsageProjectBudgetWindow,
 createUsageProjectKanbanColumn,
 createUsageProjectWorkItem,
+findUsageProjectWorkItem,
+columnEvidenceItems,
 deleteUsageProjectBudgetWindow,
 deleteUsageProjectKanbanColumn,
 getUsageProject,
@@ -464,6 +481,7 @@ import { getVoiceWakeConfig, setVoiceWakeConfig } from '../store/voiceWake';
 import { isMockTaskEventsEnabled } from '../test-utils/mock-task-flow';
 import { buildAttachmentsPrefix } from '../utils/file-attachments';
 import { installAllSkills, installSkill, listSkillsStatus, uninstallSkill } from '../utils/skills';
+import { connectedSubscriptions } from '../opencode/subscriptions';
 import { registerModelProviderHandlers } from './model-provider-handlers';
 import { handle } from './register-handler';
 import { MAX_TEXT_LENGTH, PROVIDER_ID_RE, sanitizeOptionalText, sanitizeProviderId, sanitizeString } from './sanitizers';
@@ -1386,7 +1404,7 @@ function sanitizeAppConnectorExtensionConfigInput(
   const source = input as AppConnectorExtensionConfigInput;
   const id = sanitizeAppConnectorExtensionId(source.id, 'config.id');
   const instanceId = sanitizeAppConnectorInstanceId(source.instanceId, 'config.instanceId');
-  const sanitized: AppConnectorExtensionConfigInput = { id, instanceId };
+  const sanitized: AppConnectorExtensionConfigInput = { id, instanceId, ...validateConnectorPolicy(source) };
 
   if (source.name !== undefined) {
     sanitized.name = sanitizeOptionalText(source.name, 'config.name', 64);
@@ -1440,10 +1458,6 @@ function getGatewayConnectorBindingId(
     return `${GATEWAY_CONNECTOR_EXTENSION_BINDING_PREFIX}:${connectorId}`;
   }
   return `${GATEWAY_CONNECTOR_EXTENSION_BINDING_PREFIX}:${connectorId}:${normalizedInstance}`;
-}
-
-function isNativeGatewayConnector(connectorId: GatewayConnectorExtensionId): boolean {
-  return connectorId === 'discord' || connectorId === 'telegram';
 }
 
 function mergeGatewayConnectorConfigWithNativeConnector(
@@ -1588,8 +1602,18 @@ function validateTaskConfig(config: TaskConfig): TaskConfig {
       MAX_TEXT_LENGTH
     );
   }
-  if (config.outputSchema && typeof config.outputSchema === 'object') {
-    validated.outputSchema = config.outputSchema;
+  if (config.outputSchema !== undefined) {
+    validated.outputSchema = validateAnswerSchema(config.outputSchema);
+    if (!validated.buildMode) validated.chatDelivery = { id:randomUUID(), answerSchema:validated.outputSchema };
+  }
+  if (config.chatDelivery !== undefined) {
+    if (validated.buildMode) throw new Error('Use Build output rules in Build Mode.');
+    validated.chatDelivery = validateChatDelivery(config.chatDelivery);
+    if (validated.outputSchema && validated.chatDelivery) {
+      if (validated.chatDelivery.answerSchema && JSON.stringify(validated.chatDelivery.answerSchema) !== JSON.stringify(validated.outputSchema)) throw new Error('Use one answer schema for this request.');
+      validated.chatDelivery.answerSchema ??= validated.outputSchema;
+    }
+    if (validated.chatDelivery?.files?.length && !validated.workingDirectory) throw new Error('Select the Chat working folder for verified files.');
   }
   if (Array.isArray(config.attachedFiles)) {
     validated.attachedFiles = config.attachedFiles
@@ -1675,8 +1699,7 @@ function sanitizeAllowlist(value: unknown, field: string): string[] {
   const entries = value
     .filter((entry): entry is string => typeof entry === 'string')
     .map((entry) => entry.trim())
-    .filter(Boolean)
-    .slice(0, 200);
+    .filter(Boolean);
   const unique = Array.from(new Set(entries));
   if (unique.length > 200) {
     throw new Error(`${field} exceeds maximum length`);
@@ -2015,7 +2038,22 @@ export function registerIPCHandlers(): void {
     }
   );
 
-  // Task: Cancel current task (running or queued)
+  handle('build-mode:confirm-recovery', (_event: IpcMainInvokeEvent, payload: Record<string, unknown>) => {
+    const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
+    const taskId = sanitizeString(payload?.taskId, 'taskId', 128);
+    const reviewId = sanitizeString(payload?.reviewId, 'reviewId', 64);
+    const task = getTask(taskId, agentId);
+    const review = task?.result?.buildRecoveryReview;
+    if (!task?.buildMode || task.agentId !== agentId || task.status !== 'interrupted'
+        || !task.sessionId || !review || review.id !== reviewId || hasActiveAgentEngineTask(taskId)) {
+      throw new Error('This command review is no longer pending for this Build task.');
+    }
+    const directory = steeringDirectory(taskId, task);
+    if (review.kind === 'failed-check') authorizeBuildCheckRecheck(directory, task.sessionId, reviewId);
+    else if (review.kind === 'action-effects') acknowledgeBuildActionReview(directory, task.sessionId, reviewId);
+    else throw new Error('Unrecognized Build recovery decision.');
+  });
+
   handle('build-mode:steer', (_event: IpcMainInvokeEvent, payload: { agentId?: unknown; taskId?: unknown; text?: unknown }) => {
     const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
     const taskId = sanitizeString(payload?.taskId, 'taskId', 128);
@@ -2125,6 +2163,11 @@ export function registerIPCHandlers(): void {
   handle('permission:respond', async (_event: IpcMainInvokeEvent, response: PermissionResponse) => {
     const parsedResponse = validate(permissionResponseSchema, response);
     const { taskId, decision, requestId } = parsedResponse;
+    if (isAgentQuestionRequest(requestId)) {
+      respondToAgentQuestion(parsedResponse);
+      forgetWebPermissionRequest(requestId,taskId);
+      return;
+    }
 
     // Check if this is a file permission request from the MCP server
     if (requestId && isFilePermissionRequest(requestId)) {
@@ -2134,6 +2177,7 @@ export function registerIPCHandlers(): void {
       const allowed = decision === 'allow' || decision === 'allow_all';
       const resolved = resolvePermission(requestId, allowed);
       if (resolved) {
+        forgetWebPermissionRequest(requestId,taskId);
         console.log(`[IPC] File permission request ${requestId} resolved: ${allowed ? 'allowed' : 'denied'}`);
         return;
       }
@@ -2158,6 +2202,7 @@ export function registerIPCHandlers(): void {
       await sendAgentEngineTaskResponse(taskId, 'no');
       emitPermissionResolvedActivity(taskId, decision);
     }
+    forgetWebPermissionRequest(requestId,taskId);
   });
 
   // Session: Resume (continue conversation)
@@ -2178,7 +2223,10 @@ export function registerIPCHandlers(): void {
         buildWorkspaceRelativePath?: string;
         buildBudgetScopeId?: string;
         buildBaselineId?: string;
+        newBuildRequest?: boolean;
         buildDeliverables?: TaskConfig['buildDeliverables'];
+        chatDelivery?: TaskConfig['chatDelivery'];
+        resumeChatDelivery?: boolean;
       }
     ) => {
       const window = assertTrustedWindow(BrowserWindow.fromWebContents(event.sender));
@@ -2209,7 +2257,10 @@ export function registerIPCHandlers(): void {
                 ? options.requiresBrowser
                 : undefined,
               buildMode: options.buildMode === true,
+              newBuildRequest: options.buildMode === true && options.newBuildRequest === true,
               buildDeliverables: options.buildMode === true ? validateBuildDeliverables(options.buildDeliverables) : undefined,
+              chatDelivery: options.buildMode ? undefined : validateChatDelivery(options.chatDelivery),
+              resumeChatDelivery: !options.buildMode && options.resumeChatDelivery === true,
               buildBudgetScopeId: options.buildMode && options.buildBudgetScopeId
                 ? sanitizeString(options.buildBudgetScopeId, 'resumeOptions.buildBudgetScopeId', 128)
                 : undefined,
@@ -2656,7 +2707,7 @@ export function registerIPCHandlers(): void {
     if (isMockTaskEventsEnabled()) {
       return true;
     }
-    return hasAnyApiKey();
+    return connectedSubscriptions().length > 0 || hasAnyApiKey();
   });
 
   // Settings: Get debug mode setting
@@ -3334,6 +3385,7 @@ export function registerIPCHandlers(): void {
   handle('usage:project-work-items:create', async (_event: IpcMainInvokeEvent, input: UsageProjectWorkItemInput) => {
     if (!input || typeof input !== 'object') throw new Error('Invalid work item input');
     const sanitized = sanitizeWorkItemPayload(input, true);
+    await refreshWorkboardEvidence(sanitizeString(input.usageProjectId, 'usageProjectId', 128), sanitized.acceptanceCriteria);
     return createUsageProjectWorkItem({
       ...sanitized,
       usageProjectId: sanitizeString(input.usageProjectId, 'usageProjectId', 128),
@@ -3343,6 +3395,8 @@ export function registerIPCHandlers(): void {
 
   handle('usage:project-work-items:update', async (_event: IpcMainInvokeEvent, itemId: string, update: UsageProjectWorkItemUpdate) => {
     if (!update || typeof update !== 'object') throw new Error('Invalid work item update');
+    const existing = findUsageProjectWorkItem(sanitizeString(itemId, 'itemId', 128));
+    if (existing) await refreshWorkboardEvidence(update.usageProjectId ?? existing.usageProjectId, update.acceptanceCriteria ?? existing.acceptanceCriteria);
     return updateUsageProjectWorkItem(
       sanitizeString(itemId, 'itemId', 128),
       {
@@ -3376,7 +3430,11 @@ export function registerIPCHandlers(): void {
 
   handle('usage:project-kanban-columns:update', async (_event: IpcMainInvokeEvent, columnId: string, update: UsageProjectKanbanColumnUpdate) => {
     if (!update || typeof update !== 'object') throw new Error('Invalid Kanban column update');
-    return updateUsageProjectKanbanColumn(sanitizeString(columnId, 'columnId', 128), {
+    const id = sanitizeString(columnId, 'columnId', 128);
+    if (update.doneState === true) {
+      for (const item of columnEvidenceItems(id,false)) await refreshWorkboardEvidence(item.usageProjectId,item.acceptanceCriteria);
+    }
+    return updateUsageProjectKanbanColumn(id, {
       usageProjectId: update.usageProjectId ? sanitizeString(update.usageProjectId, 'usageProjectId', 128) : undefined,
       name: update.name !== undefined ? sanitizeString(update.name, 'name', 80) : undefined,
       order: typeof update.order === 'number' && Number.isFinite(update.order) ? update.order : undefined,
@@ -3388,7 +3446,9 @@ export function registerIPCHandlers(): void {
   });
 
   handle('usage:project-kanban-columns:delete', async (_event: IpcMainInvokeEvent, columnId: string) => {
-    return deleteUsageProjectKanbanColumn(sanitizeString(columnId, 'columnId', 128));
+    const id = sanitizeString(columnId, 'columnId', 128);
+    for (const item of columnEvidenceItems(id,true)) await refreshWorkboardEvidence(item.usageProjectId,item.acceptanceCriteria);
+    return deleteUsageProjectKanbanColumn(id);
   });
 
   handle('usage:budgets:get', async () => {
@@ -3657,6 +3717,8 @@ export function registerIPCHandlers(): void {
         avatarFrame?: string;
         accentColor?: string;
         answerStyle?: string;
+        chatRichAnswers?: string;
+        buildRichAnswers?: string;
         chatBackgroundId?: string;
         showAvatarOnAnswers?: boolean;
         presenceAnimation?: string;
@@ -3744,6 +3806,8 @@ export function registerIPCHandlers(): void {
         avatarFrame?: string;
         accentColor?: string;
         answerStyle?: string;
+        chatRichAnswers?: string;
+        buildRichAnswers?: string;
         chatBackgroundId?: string;
         showAvatarOnAnswers?: boolean;
         presenceAnimation?: string;
@@ -3854,6 +3918,8 @@ export function registerIPCHandlers(): void {
           avatarFrame: sanitizeAppearanceText('avatarFrame'),
           accentColor: sanitizeAppearanceText('accentColor', 32),
           answerStyle: sanitizeAppearanceText('answerStyle'),
+          chatRichAnswers: sanitizeAppearanceText('chatRichAnswers', 12),
+          buildRichAnswers: sanitizeAppearanceText('buildRichAnswers', 12),
           chatBackgroundId: sanitizeAppearanceText('chatBackgroundId'),
           showAvatarOnAnswers: typeof source.showAvatarOnAnswers === 'boolean' ? source.showAvatarOnAnswers : undefined,
           presenceAnimation: sanitizeAppearanceText('presenceAnimation'),
@@ -4264,6 +4330,7 @@ export function registerIPCHandlers(): void {
   // Discord: Clear bot token
   handle('discord:clear-token', async () => {
     await deleteDiscordToken();
+    forgetMessagingReplies('discord', 'default');
     await restartGatewayConnectorRuntime('discord');
     return { tokenSet: false };
   });
@@ -4324,6 +4391,7 @@ export function registerIPCHandlers(): void {
   // Telegram: Clear bot token
   handle('telegram:clear-token', async () => {
     await deleteTelegramToken();
+    forgetMessagingReplies('telegram', 'default');
     await restartGatewayConnectorRuntime('telegram');
     return { tokenSet: false };
   });
@@ -4345,6 +4413,14 @@ export function registerIPCHandlers(): void {
   });
 
   // Voice wake: Get config
+  handle('voicewake:keywords', () => voiceKeywords());
+  handle('voicewake:test-start', (event: IpcMainInvokeEvent, words: string[]) => {
+    assertTrustedWindow(BrowserWindow.fromWebContents(event.sender));
+    if (!Array.isArray(words) || words.length > 32) throw Error('Invalid wake words');
+    return startVoiceTest(event.sender, words.map(word => sanitizeString(word, 'keyword', 128)));
+  });
+  handle('voicewake:test-stop', (event: IpcMainInvokeEvent) => endVoiceTest(event.sender));
+
   handle('voicewake:get', async () => {
     return getVoiceWakeConfig();
   });
@@ -4705,6 +4781,8 @@ export function registerIPCHandlers(): void {
     return getGatewayRunStatus(sanitizedRunId) ?? null;
   });
 
+  handle('messaging:schedules', async () => listMessagingSchedules());
+  handle('messaging:cancel', async (_event: IpcMainInvokeEvent, id:string) => cancelMessagingSchedule(sanitizeString(id,'scheduleId',128)));
   // Gateway connector extensions (Clawdbot-style channel adapters)
   handle('gateway-connectors:list', async () => {
     const definitions = listGatewayConnectorExtensionDefinitions();
@@ -4722,7 +4800,8 @@ export function registerIPCHandlers(): void {
           description: '',
           requiresExternalBridge: false,
         },
-        config,
+        config: publicMessagingConfig(config),
+        actions: messagingOperations(config),
         secretSet: await getGatewayConnectorSecretSet(config.id, config.instanceId),
         bindingId: getGatewayConnectorBindingId(config.id, config.instanceId),
         runtimeKey: getGatewayConnectorRuntimeKey(config.id, config.instanceId),
@@ -4751,7 +4830,8 @@ export function registerIPCHandlers(): void {
             description: '',
             requiresExternalBridge: false,
           },
-          config: created,
+          config: publicMessagingConfig(created),
+          actions: messagingOperations(created),
           secretSet,
           bindingId: getGatewayConnectorBindingId(created.id, created.instanceId),
           runtimeKey: getGatewayConnectorRuntimeKey(created.id, created.instanceId),
@@ -4765,7 +4845,14 @@ export function registerIPCHandlers(): void {
     async (_event: IpcMainInvokeEvent, connectorId: string, instanceId?: string) => {
       const sanitizedId = sanitizeGatewayConnectorExtensionId(connectorId);
       const sanitizedInstanceId = sanitizeGatewayConnectorInstanceId(instanceId, 'instanceId');
+      const key = getGatewayConnectorRuntimeKey(sanitizedId,sanitizedInstanceId);
+      await deleteGatewayConnectorSecret(key);
+      if (sanitizedInstanceId==='default' && sanitizedId==='telegram') await deleteTelegramToken();
+      if (sanitizedInstanceId==='default' && sanitizedId==='discord') await deleteDiscordToken();
       const removed = deleteGatewayConnectorExtensionInstance(sanitizedId, sanitizedInstanceId);
+      clearGatewayConnectorDiscovery(sanitizedId,sanitizedInstanceId);
+      removeMessagingSchedules(sanitizedId,sanitizedInstanceId);
+      forgetMessagingReplies(sanitizedId, sanitizedInstanceId);
       const bindingId = getGatewayConnectorBindingId(sanitizedId, sanitizedInstanceId);
       removeGatewayBinding(bindingId);
       await restartGatewayConnectorRuntime(sanitizedId, sanitizedInstanceId);
@@ -4778,44 +4865,21 @@ export function registerIPCHandlers(): void {
     'gateway-connectors:set-config',
     async (_event: IpcMainInvokeEvent, config: GatewayConnectorExtensionConfigInput) => {
       const sanitized = sanitizeGatewayConnectorExtensionConfigInput(config);
-      let nativeEnabled = sanitized.enabled;
-      let nativeAgentId = sanitized.agentId;
-      if (sanitized.id === 'discord' && sanitized.instanceId === 'default') {
-        const current = getDiscordConfig();
-        const updated = setDiscordConfig({
-          ...current,
-          enabled: sanitized.enabled ?? current.enabled,
-          agentId:
-            sanitized.agentId !== undefined
-              ? (sanitized.agentId.trim() || undefined)
-              : current.agentId,
-        });
-        nativeEnabled = updated.enabled;
-        nativeAgentId = updated.agentId;
-      } else if (sanitized.id === 'telegram' && sanitized.instanceId === 'default') {
-        const current = getTelegramConfig();
-        const updated = setTelegramConfig({
-          ...current,
-          enabled: sanitized.enabled ?? current.enabled,
-          agentId:
-            sanitized.agentId !== undefined
-              ? (sanitized.agentId.trim() || undefined)
-              : current.agentId,
-        });
-        nativeEnabled = updated.enabled;
-        nativeAgentId = updated.agentId;
+      const existing = getGatewayConnectorExtensionConfig(sanitized.id, sanitized.instanceId);
+      if (sanitized.metadata) sanitized.metadata = restoreSavedSecrets(sanitized.metadata, existing.metadata);
+      const policy = validateMessagingPolicy(config);
+      if (Object.hasOwn(config,'defaultRecipient') && !policy.defaultRecipient) policy.defaultRecipient = '';
+      for(const field of ['agentId','accountId','bridgeUrl','notes'] as const) {
+        if (Object.hasOwn(config,field) && !sanitized[field]) sanitized[field]='';
       }
-      const saved = setGatewayConnectorExtensionConfig({
-        ...sanitized,
-        enabled: nativeEnabled,
-        agentId: nativeAgentId,
-      });
+      // Native settings read this same store. Save once so clearing a value cannot restore old aliases.
+      const saved = setGatewayConnectorExtensionConfig({ ...sanitized, ...policy });
       const mergedSaved = mergeGatewayConnectorConfigWithNativeConnector(saved);
       syncGatewayConnectorBinding(mergedSaved);
       await restartGatewayConnectorRuntime(mergedSaved.id, mergedSaved.instanceId);
       const secretSet = await getGatewayConnectorSecretSet(mergedSaved.id, mergedSaved.instanceId);
       return {
-        config: mergedSaved,
+        config: publicMessagingConfig(mergedSaved),
         secretSet,
         bindingId: getGatewayConnectorBindingId(mergedSaved.id, mergedSaved.instanceId),
         runtimeKey: getGatewayConnectorRuntimeKey(mergedSaved.id, mergedSaved.instanceId),
@@ -4827,7 +4891,7 @@ export function registerIPCHandlers(): void {
     'gateway-connectors:set-secret',
     async (_event: IpcMainInvokeEvent, connectorId: string, secret: string, instanceId?: string) => {
       const sanitizedId = sanitizeGatewayConnectorExtensionId(connectorId);
-      const sanitizedSecret = sanitizeString(secret, 'connectorSecret', 512);
+      const sanitizedSecret = sanitizeString(secret, 'connectorSecret', 16384);
       const sanitizedInstanceId = sanitizeGatewayConnectorInstanceId(instanceId, 'instanceId');
       const runtimeKey = getGatewayConnectorRuntimeKey(sanitizedId, sanitizedInstanceId);
       if (sanitizedId === 'discord' && sanitizedInstanceId === 'default') {
@@ -4851,6 +4915,7 @@ export function registerIPCHandlers(): void {
       await deleteTelegramToken();
     }
     await deleteGatewayConnectorSecret(runtimeKey);
+    forgetMessagingReplies(sanitizedId, sanitizedInstanceId);
     await restartGatewayConnectorRuntime(sanitizedId, sanitizedInstanceId);
     return { secretSet: false };
   });
@@ -4858,8 +4923,9 @@ export function registerIPCHandlers(): void {
   handle('gateway-connectors:generate-secret', async (_event: IpcMainInvokeEvent, connectorId: string, instanceId?: string) => {
     const sanitizedId = sanitizeGatewayConnectorExtensionId(connectorId);
     const sanitizedInstanceId = sanitizeGatewayConnectorInstanceId(instanceId, 'instanceId');
-    if (isNativeGatewayConnector(sanitizedId)) {
-      throw new Error('Generate secret is not supported for native connectors. Paste the bot token.');
+    const selected = getGatewayConnectorExtensionConfig(sanitizedId, sanitizedInstanceId);
+    if (localMessagingBridge(selected) || !listGatewayConnectorExtensionDefinitions().find(d=>d.id===sanitizedId)?.requiresExternalBridge) {
+      throw new Error('Use a provider token. Generated secrets are for a custom bridge only.');
     }
     const secret = randomBytes(24).toString('base64url');
     await storeGatewayConnectorSecret(getGatewayConnectorRuntimeKey(sanitizedId, sanitizedInstanceId), secret);
@@ -4928,6 +4994,10 @@ export function registerIPCHandlers(): void {
             docsUrl: '',
           },
           config,
+          actions: listAppConnectorActions(config.id).filter(spec =>
+            spec.action !== 'request' || !['obsidian','email-triggers'].includes(config.id)
+          ).map(({action, risk, description}) => ({action, risk, description})),
+          activity: recentActions(runtimeKey),
           secretSet: await hasAppConnectorSecret(runtimeKey),
           runtimeKey,
         };
@@ -4970,6 +5040,7 @@ export function registerIPCHandlers(): void {
       const sanitizedInstanceId = sanitizeAppConnectorInstanceId(instanceId, 'instanceId');
       const runtimeKey = getAppConnectorRuntimeKey(sanitizedId, sanitizedInstanceId);
       const removed = deleteAppConnectorExtensionInstance(sanitizedId, sanitizedInstanceId);
+      invalidateConnection(runtimeKey, true);
       await deleteAppConnectorSecret(runtimeKey);
       await deleteAppConnectorOAuthClientSecret(runtimeKey);
       return { ok: removed };
@@ -4982,6 +5053,7 @@ export function registerIPCHandlers(): void {
       const sanitized = sanitizeAppConnectorExtensionConfigInput(config);
       const saved = setAppConnectorExtensionConfig(sanitized);
       const runtimeKey = getAppConnectorRuntimeKey(saved.id, saved.instanceId);
+      invalidateConnection(runtimeKey);
       return {
         config: saved,
         secretSet: await hasAppConnectorSecret(runtimeKey),
@@ -5064,13 +5136,15 @@ export function registerIPCHandlers(): void {
   );
 
   handle('app-connectors:runtime:list', async () => {
-    return listAppConnectorRuntimeStatuses();
+    return (await listAppConnectorRuntimeStatuses()).map(withConnectionHealth);
   });
 
   handle('app-connectors:runtime:test', async (_event: IpcMainInvokeEvent, connectorId: string, instanceId?: string) => {
     const sanitizedId = sanitizeAppConnectorExtensionId(connectorId);
     const sanitizedInstanceId = sanitizeAppConnectorInstanceId(instanceId, 'instanceId');
-    return testAppConnectorRuntime(sanitizedId, sanitizedInstanceId);
+    const result = await testAppConnectorRuntime(sanitizedId, sanitizedInstanceId);
+    recordConnectionTest(result);
+    return result;
   });
 
   handle('app-connectors:execute', async (_event: IpcMainInvokeEvent, payload: unknown) => {
@@ -5091,12 +5165,25 @@ export function registerIPCHandlers(): void {
     const args = input.args && typeof input.args === 'object' && !Array.isArray(input.args)
       ? input.args as Record<string, unknown>
       : undefined;
-    return executeAppConnectorAction({
-      connectorId,
-      connectorInstanceId,
-      action,
-      args,
-    });
+    // The Settings page can send a webhook test. Agents must use the task-scoped bridge.
+    if (connectorId !== 'email-triggers' || action !== 'send_test_event') {
+      throw new Error('Use an authorized agent task for connector actions.');
+    }
+    const runtimeKey = getAppConnectorRuntimeKey(connectorId, connectorInstanceId);
+    const version = credentialVersion(runtimeKey);
+    const record = (ok: boolean) => {
+      if (credentialVersion(runtimeKey) === version) {
+        recordConnectionTest({ connectorId, instanceId: connectorInstanceId, runtimeKey, ok, detail: 'Webhook delivery' }, true);
+      }
+    };
+    try {
+      const result = await executeAppConnectorAction({ connectorId, connectorInstanceId, action, args });
+      record(true);
+      return result;
+    } catch (error) {
+      record(false);
+      throw error;
+    }
   });
 
   handle('app-connectors:oauth:start', async (_event: IpcMainInvokeEvent, payload: unknown) => {
@@ -5593,6 +5680,13 @@ export function registerIPCHandlers(): void {
       console.error('Failed to open external URL:', error);
       throw error;
     }
+  });
+
+  handle('answer:preview-file', async (event: IpcMainInvokeEvent, payload: { taskId?: unknown; path?: unknown }) => {
+    assertTrustedWindow(BrowserWindow.fromWebContents(event.sender));
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error('Preview requires the application window.');
+    const task = getTask(sanitizeString(payload?.taskId, 'taskId', 128));
+    return readAnswerPreview(task, sanitizeString(payload?.path, 'path', 2048));
   });
 
   // Shell: Open a local file or folder path with the OS default app.
@@ -6395,7 +6489,7 @@ export function registerIPCHandlers(): void {
   handle('build-mode:token-budget:get', async (_event: IpcMainInvokeEvent, scopeId: string) =>
     getBuildTokenBudget(sanitizeString(scopeId, 'buildBudgetScopeId', 128)));
 
-  handle('build-mode:token-budget:set', async (_event: IpcMainInvokeEvent, scopeId: string, limit: number) =>
+  handle('build-mode:token-budget:set', async (_event: IpcMainInvokeEvent, scopeId: string, limit: number | import('@accomplish/shared').BuildBudgetPolicy) =>
     setBuildTokenBudget(sanitizeString(scopeId, 'buildBudgetScopeId', 128), limit));
 
   handle('build-mode:history:create', async (_event: IpcMainInvokeEvent, payload: BuildTaskSessionCreateInput) => {

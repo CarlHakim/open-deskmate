@@ -140,6 +140,12 @@ export class WorkspaceVersions {
     return this.bundle(this.current(scope).digest);
   }
 
+  isSampling(scope: HarnessWorkspaceScope): boolean {
+    const pointer = this.current(scope);
+    return this.db.prepare('SELECT state FROM harness_rollouts WHERE scope=? AND generation=?')
+      .get(scopeKey(scope), pointer.generation)?.state === 'sampling';
+  }
+
   private transact<T>(operation: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {

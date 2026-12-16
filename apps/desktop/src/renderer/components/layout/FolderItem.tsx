@@ -9,18 +9,16 @@ import { useTaskStore } from '@/stores/taskStore';
 import { useUsageProjectStore } from '@/stores/usageProjectStore';
 import {
   ChevronRight,
-  MoreHorizontal,
   Pencil,
   WalletCards,
   Trash2,
 } from 'lucide-react';
-import ConversationListItem from './ConversationListItem';
+import ConversationListItem, { SidebarRowOptions } from './ConversationListItem';
 import ProjectIconPicker, { getIconByName } from './ProjectIconPicker';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
   Dialog,
@@ -37,12 +35,13 @@ import {
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+
+const defaultIconColors = ['text-primary', 'text-violet-500 dark:text-violet-400', 'text-amber-600 dark:text-amber-400'];
 
 interface FolderItemProps {
   folder: Folder;
@@ -56,7 +55,7 @@ export default function FolderItem({
   onOpenBudgetProject,
 }: FolderItemProps) {
   const { toggleFolderExpanded, updateFolder, deleteFolder } = useFolderStore();
-  const { setTaskFolder } = useTaskStore();
+  const setTaskFolder = useTaskStore((state) => state.setTaskFolder);
   const { projects: usageProjects, archivedProjects: archivedUsageProjects, loadProjects: loadUsageProjects } = useUsageProjectStore();
   const [isRenaming, setIsRenaming] = useState(false);
   const [newName, setNewName] = useState(folder.name);
@@ -102,11 +101,12 @@ export default function FolderItem({
     setShowDeleteConfirm(false);
   };
 
-  const handleIconClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setEditIcon(folder.icon || 'Folder');
-    setEditColor(folder.color);
-    setShowIconPicker(true);
+  const handleIconPickerOpen = (open: boolean) => {
+    if (open) {
+      setEditIcon(folder.icon || 'Folder');
+      setEditColor(folder.color);
+    }
+    setShowIconPicker(open);
   };
 
   const handleSaveIconColor = () => {
@@ -125,6 +125,7 @@ export default function FolderItem({
   };
 
   const handleDragLeave = (e: React.DragEvent) => {
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
     e.currentTarget.classList.remove('bg-primary/10', 'border-primary/30');
   };
 
@@ -138,69 +139,60 @@ export default function FolderItem({
     }
   };
 
-  // Get the icon component
   const IconComponent = getIconByName(folder.icon || 'Folder');
+  const iconColor = defaultIconColors[folder.order % defaultIconColors.length];
 
   return (
     <>
-      <div className="space-y-0.5">
-        {/* Folder Header */}
+      <div>
         <div
-          role="button"
-          tabIndex={0}
-          onClick={handleToggle}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              handleToggle();
-            }
-          }}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className={cn(
-            'w-full text-left px-3 py-2 rounded-xl text-sm transition-all duration-200',
-            'text-foreground/80 hover:bg-accent/60 hover:text-foreground',
-            'flex items-center gap-2 group cursor-pointer',
-            'border border-transparent hover:border-border/50'
-          )}
+          className="group/row relative rounded-lg border border-transparent text-foreground/90 transition-colors hover:bg-accent/70 hover:text-foreground"
         >
-          <motion.div
-            animate={{ rotate: folder.isExpanded ? 90 : 0 }}
-            transition={{ duration: 0.15 }}
-            className="shrink-0"
-          >
-            <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-          </motion.div>
-
-          {/* Clickable Icon */}
-          <Popover open={showIconPicker} onOpenChange={setShowIconPicker}>
-            <PopoverTrigger asChild>
+          <Tooltip>
+            <TooltipTrigger asChild>
               <button
                 type="button"
-                onClick={handleIconClick}
+                aria-expanded={folder.isExpanded}
+                onClick={handleToggle}
                 className={cn(
-                  'relative flex items-center justify-center w-6 h-6 rounded-lg shrink-0',
-                  'transition-all duration-200 hover:scale-110 hover:ring-2 hover:ring-primary/30'
+                  'flex h-8 w-full items-center gap-8 rounded-lg pl-2 text-left text-sm font-medium',
+                  folder.usageProjectId ? 'pr-[72px]' : 'pr-12'
                 )}
-                style={{
-                  backgroundColor: folder.color ? `${folder.color}20` : 'hsl(var(--muted) / 0.5)',
-                }}
-                title={folder.usageProjectId ? `Budget: ${budgetProject?.name || 'Selected budget'}` : 'Click to change icon & color'}
               >
-                <IconComponent
-                  className="h-3.5 w-3.5"
-                  style={{ color: folder.color || 'hsl(var(--muted-foreground))' }}
-                />
-                {folder.usageProjectId && (
-                  <span
-                    className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border border-background"
-                    style={{ backgroundColor: budgetColor }}
-                  />
-                )}
+                <ChevronRight className={cn(
+                  'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none',
+                  folder.isExpanded && 'rotate-90'
+                )} />
+                <span className="truncate">{folder.name}</span>
               </button>
-            </PopoverTrigger>
-            <PopoverContent className="w-80 p-4" align="start" onClick={(e) => e.stopPropagation()}>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="max-w-[260px] break-words text-xs">
+              {folder.name}
+            </TooltipContent>
+          </Tooltip>
+
+          <Popover open={showIconPicker} onOpenChange={handleIconPickerOpen}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Change project icon and color"
+                    className="absolute left-[26px] top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md hover:bg-foreground/10"
+                  >
+                    <IconComponent
+                      className={cn('h-[17px] w-[17px]', !folder.color && iconColor)}
+                      style={folder.color ? { color: folder.color } : undefined}
+                    />
+                  </button>
+                </PopoverTrigger>
+              </TooltipTrigger>
+              <TooltipContent className="text-xs">Change project icon and color</TooltipContent>
+            </Tooltip>
+            <PopoverContent className="w-80 p-4" align="start">
               <div className="space-y-4">
                 <div className="font-medium text-sm">Edit Icon & Color</div>
                 <ProjectIconPicker
@@ -225,36 +217,25 @@ export default function FolderItem({
             </PopoverContent>
           </Popover>
 
-          <TooltipProvider delayDuration={350}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                <span className="flex-1 truncate font-medium">
-                  {folder.name}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="right" align="center" className="max-w-[260px] text-xs">
-                <span className="break-words">{folder.name}</span>
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
           {folder.usageProjectId && (
             <Popover open={showBudgetPopover} onOpenChange={setShowBudgetPopover}>
               <PopoverTrigger asChild>
                 <button
                   type="button"
                   onClick={(e) => {
-                    e.stopPropagation();
-                    if (folder.usageProjectId) {
-                      onOpenBudgetProject?.(folder.usageProjectId);
+                    if (folder.usageProjectId && onOpenBudgetProject) {
+                      e.preventDefault();
+                      setShowBudgetPopover(false);
+                      onOpenBudgetProject(folder.usageProjectId);
                     }
                   }}
                   onMouseEnter={() => setShowBudgetPopover(true)}
-                  className="relative flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-teal-400/40 bg-teal-400/10 text-teal-600 hover:bg-teal-400/20"
-                  title={`Budget: ${budgetProject?.name || 'Selected budget'}`}
+                  className="absolute right-11 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+                  aria-label={`Budget: ${budgetProject?.name || 'Selected budget'}`}
                 >
-                  <WalletCards className="h-3 w-3" />
+                  <WalletCards className="h-4 w-4" />
                   <span
-                    className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-background"
+                    className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-background"
                     style={{ backgroundColor: budgetColor }}
                   />
                 </button>
@@ -263,7 +244,7 @@ export default function FolderItem({
                 className="w-56 p-3"
                 side="right"
                 align="center"
-                onClick={(e) => e.stopPropagation()}
+                onOpenAutoFocus={(event) => event.preventDefault()}
                 onMouseEnter={() => setShowBudgetPopover(true)}
                 onMouseLeave={() => setShowBudgetPopover(false)}
               >
@@ -286,23 +267,13 @@ export default function FolderItem({
               </PopoverContent>
             </Popover>
           )}
-          <span className="text-xs text-muted-foreground/70 mr-1">
-            {tasks.length}
-          </span>
           <DropdownMenu>
-            <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-              <button
-                className={cn(
-                  'opacity-0 group-hover:opacity-100 transition-opacity duration-200',
-                  'p-1 rounded-md hover:bg-accent',
-                  'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </button>
-            </DropdownMenuTrigger>
+            <SidebarRowOptions label="Project actions" detail={tasks.length} />
             <DropdownMenuContent align="end" className="w-40">
-              <DropdownMenuItem onClick={() => setIsRenaming(true)}>
+              <DropdownMenuItem onSelect={() => {
+                setNewName(folder.name);
+                setIsRenaming(true);
+              }}>
                 <Pencil className="h-3.5 w-3.5 mr-2" />
                 Rename
               </DropdownMenuItem>
@@ -331,7 +302,7 @@ export default function FolderItem({
               transition={{ duration: 0.2 }}
               className="overflow-hidden"
             >
-              <div className="pl-6 space-y-0.5">
+              <div className="ml-[15px] border-l border-border/70 pl-2">
                 {tasks.map((task) => (
                   <ConversationListItem key={task.id} task={task} draggable />
                 ))}

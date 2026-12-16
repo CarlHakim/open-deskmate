@@ -25,10 +25,13 @@ export default function PreviewComparison({ available, capture }: {
     finally { setBusy(false); }
   };
   return <>
-    <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={() => setOpen(true)}><Columns2 className="mr-1 h-3.5 w-3.5" />Before / after</Button>
+    <Button size="icon" variant="ghost" aria-label="Before / after" title="Compare before and after screenshots."
+      className="build-preview-comparison h-8 w-auto rounded-md px-2 text-xs" onClick={() => setOpen(true)}>
+      <Columns2 className="size-4" /><span>Before / after</span>
+    </Button>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="flex max-h-[90vh] max-w-5xl flex-col overflow-hidden">
-        <DialogHeader><DialogTitle>Before and after</DialogTitle><DialogDescription>Capture the preview before making changes, then capture it again afterward. Snapshots stay here while this workspace view is open.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Before and after</DialogTitle><DialogDescription>Capture the page at desktop width before and after making changes. Snapshots stay here while this workspace view is open.</DialogDescription></DialogHeader>
         <div className="flex flex-wrap gap-2">
           <Button disabled={!available || busy} variant="outline" onClick={() => void take('before')}>{busy && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Capture before</Button>
           <Button disabled={!available || busy} variant="outline" onClick={() => void take('after')}>Capture after</Button>

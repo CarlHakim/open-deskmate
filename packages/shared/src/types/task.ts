@@ -33,8 +33,15 @@ export interface TaskConfig {
   deferredToolDiscoveryOverride?: boolean;
   /** JSON schema for structured output */
   outputSchema?: object;
+  chatDelivery?: import('./chat-delivery').ChatDelivery;
+  /** Main-process confirmation that this turn resumes an existing Chat output request. */
+  resumeChatDelivery?: boolean;
   /** Session ID for resuming */
   sessionId?: string;
+  /** Previous native session for the same Build task when main must replace the runner. */
+  buildRecoveryFromSessionId?: string;
+  /** Follow-ups share chat history and allowance, with recovery records for their own request. */
+  buildRequestId?: string;
   /** Main-process recovery checkpoint for a damaged saved runner session. */
   recoveryHold?: NonNullable<TaskResult['recoveryHold']>;
   /** File paths attached by the user (text files are inlined, binary files referenced by path) */
@@ -59,11 +66,15 @@ export interface TaskConfig {
   usageProjectId?: string | null;
   /** Internal helper tasks such as subagents should not appear in normal task history. */
   hiddenFromHistory?: boolean;
+  /** Internal desktop dispatch flag for questions answered in the active task pane. */
+  allowUserQuestions?: boolean;
   /** Parent task id when this task is a spawned helper/subagent. */
   parentTaskId?: string;
 }
 
 export interface Task {
+  buildRequestId?: string;
+  chatDelivery?: import('./chat-delivery').ChatDelivery;
   id: string;
   prompt: string;
   /** Agent identifier for this task */
@@ -154,7 +165,7 @@ export interface TaskActivityEvent {
 }
 
 export interface TaskAttachment {
-  type: 'screenshot' | 'json';
+  type: 'screenshot' | 'image' | 'json';
   data: string; // base64 for images, JSON string for data
   label?: string; // e.g., "Screenshot after clicking Submit"
 }
@@ -176,6 +187,14 @@ export interface TaskResult {
   /** Content-free compatibility receipt for a verified ordinary task reply. */
   replyReceipt?: { source: 'stream' | 'session-database' | 'session-export'; cliVersion?: string };
   recoveryHold?: { sessionId: string; lastMessageId: string; action: string; outcome: string; cause: string };
+  /** Binds a workspace owner's recovery decision to the exact outstanding command receipts. */
+  buildRecoveryReview?: { id: string; kind: 'action-effects' | 'failed-check' };
+  /** The model ended its turn with a verified, recoverable Build check still outstanding. */
+  buildCheckRepair?: true;
+  /** Runner-only fingerprint of outstanding work for automatic recovery. */
+  buildRepairKey?: string;
+  /** Check identifiers carried in memory between automatic turns of one Build request. */
+  buildPendingChecks?: string[];
   /** A free-form acceptance criterion must be decided by the workspace user. */
   buildReview?: {
     id: string;
@@ -189,6 +208,7 @@ export interface TaskResult {
   };
   status: 'success' | 'error' | 'interrupted';
   buildDeliverableChecks?: import('./build-deliverables').BuildDeliverableCheck[];
+  answerSchemaCheck?: { passed: boolean; detail: string };
   /** Exact approved inputs that must be restored before this checkpoint can resume. */
   buildMissingInputs?: string[];
   /** The Build guard confirmed that this turn sent no provider requests. */

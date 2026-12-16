@@ -6,6 +6,8 @@
  */
 
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import { messagingTools, callMessaging } from '../../shared/messaging-tools.js';
+import { appConnectorTools, callAppConnector } from './app-connectors.js';
 import { createToolCatalog, invalidToolInput } from '../../shared/tool-catalog.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -43,21 +45,8 @@ interface CameraSnapshotInput {
   nodeName?: string;
 }
 
-interface ConnectorSendInput {
-  connector?: string;
-  connectorInstanceId?: string;
-  targetId?: string;
-  targetKind?: string;
-  accountId?: string;
-  text?: string;
-}
-
-interface AppConnectorExecuteInput {
-  connector?: string;
-  connectorInstanceId?: string;
-  action?: string;
-  args?: Record<string, unknown>;
-}
+// Remember only the last rejected request in this tool process. Never cache a successful spawn.
+let lastToolsetMismatch: { body: string; message: string; expires: number } | undefined;
 
 interface SubagentSpawnInput {
   assignment?: { shape: 'simple' | 'independent' | 'dependent'; specialistRole?: string; requiredToolsets?: string[]; attachments?: string[]; contextRunIds?: string[] };
@@ -189,9 +178,8 @@ type WorkboardToolInput = Record<string, unknown>;
 
 const BUILTIN_TOOL_NAMES = new Set([
   'nodes_camera_snapshot',
-  'connector_send_message',
-  'app_connector_list',
-  'app_connector_execute',
+  ...messagingTools.map(tool => tool.name),
+  ...appConnectorTools.map(tool => tool.name),
   'subagent_spawn',
   'subagent_targets',
   'subagent_list',
@@ -259,7 +247,7 @@ function isRetriableConnectionError(error: unknown): boolean {
 }
 
 async function fetchNodeToolsApi(pathname: string, init: RequestInit): Promise<Response> {
-  const taskRoute = ['/subagents/', '/workboard/', '/plugins/tools/'].some(prefix => pathname.startsWith(prefix));
+  const taskRoute = ['/messaging/', '/connectors/send-message', '/app-connectors/', '/subagents/', '/workboard/', '/plugins/tools/'].some(prefix => pathname.startsWith(prefix));
   if (taskRoute) {
     const token = process.env.OPENDESKMATE_TOOL_SCOPE;
     if (!token || !process.env.ACCOMPLISH_TASK_ID) throw new Error('No active task is associated with this tool request.');
@@ -553,77 +541,8 @@ const builtins = createToolCatalog([
         },
       },
     },
-    {
-      name: 'connector_send_message',
-      description:
-        'Send a proactive message through a configured connector (Discord, Telegram, Slack, Matrix, Teams, Mattermost, Google Chat, and bridge connectors). If targetId is omitted, the runtime uses the latest observed allowed ID for that connector. If the user is active in desktop/webchat this is blocked, and routine heartbeat check-in/status messages are also blocked.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          connector: {
-            type: 'string',
-            description: 'Connector id from settings (e.g. telegram, discord, slack, matrix, msteams, mattermost, googlechat, signal, whatsapp).',
-          },
-          connectorInstanceId: {
-            type: 'string',
-            description: 'Optional connector instance id when multiple instances are configured for the same connector.',
-          },
-          targetId: {
-            type: 'string',
-            description: 'Optional target chat/user/channel id.',
-          },
-          targetKind: {
-            type: 'string',
-            description: 'Optional target kind: dm, group, channel, space, chat, or room.',
-          },
-          accountId: {
-            type: 'string',
-            description: 'Optional account scope for connectors that use account routing.',
-          },
-          text: {
-            type: 'string',
-            description: 'Message text to send.',
-          },
-        },
-        required: ['connector', 'text'],
-      },
-    },
-    {
-      name: 'app_connector_list',
-      description:
-        'List configured App Connector Extensions and their runtime status, so you can choose the correct connector/instance before calling app_connector_execute.',
-      inputSchema: {
-        type: 'object',
-        properties: {},
-      },
-    },
-    {
-      name: 'app_connector_execute',
-      description:
-        'Execute an action against an App Connector Extension (Notion, GitHub, Google Workspace apps, Slack, Trello, etc.). Use action=request for generic REST calls; some connectors expose convenience actions (send_message for Slack, create_issue for GitHub, search for Notion, read_note/write_note for Obsidian).',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          connector: {
-            type: 'string',
-            description: 'App connector id from settings (e.g. notion, github, google-docs, slack).',
-          },
-          connectorInstanceId: {
-            type: 'string',
-            description: 'Optional connector instance id when multiple instances are configured.',
-          },
-          action: {
-            type: 'string',
-            description: 'Action name. Use request for generic HTTP action.',
-          },
-          args: {
-            type: 'object',
-            description: 'Action arguments. For request, include method/path/query/body/headers.',
-          },
-        },
-        required: ['connector', 'action'],
-      },
-    },
+    ...messagingTools,
+    ...appConnectorTools,
     {
       name: 'subagent_targets',
       description:
@@ -1144,12 +1063,17 @@ async function loadPluginCatalog() {
   })), schema => validator.getValidator(schema));
 }
 
+const messagingOnly = process.env.OPENDESKMATE_MESSAGING_ONLY === '1';
 server.setRequestHandler(ListToolsRequestSchema, async () => {
+  if (messagingOnly) return { tools: messagingTools };
   const plugins = await loadPluginCatalog().catch(() => undefined);
   return { tools: [...builtins.tools, ...(plugins?.tools ?? [])] };
 });
 
 server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
+  if (messagingOnly && !messagingTools.some(tool => tool.name === request.params.name)) {
+    return invalidToolInput('Only messaging tools are enabled.');
+  }
   let catalog = builtins;
   if (!BUILTIN_TOOL_NAMES.has(request.params.name)) {
     try { catalog = await loadPluginCatalog(); }
@@ -1195,29 +1119,34 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
     }
 
     try {
+      const body = JSON.stringify({
+        parentTaskId,
+        parentAgentId,
+        targetAgentId,
+        task,
+        label: args.label,
+        assignment: args.assignment,
+        dependsOnRunIds: args.dependsOnRunIds,
+        runTimeoutMs: typeof args.runTimeoutMs === 'number' ? args.runTimeoutMs : undefined,
+        isolation: args.isolation === 'worktree' ? 'worktree' : 'shared',
+        ownedPaths: Array.isArray(args.ownedPaths) ? args.ownedPaths.map(String) : undefined,
+        maxCostUsd: typeof args.maxCostUsd === 'number' ? args.maxCostUsd : undefined,
+        limitAction: args.limitAction === 'stop' ? 'stop' : 'notify',
+        mode: args.mode === 'session' ? 'session' : 'run',
+        reuseExistingSession: typeof args.reuseExistingSession === 'boolean' ? args.reuseExistingSession : undefined,
+        modelProvider: args.modelProvider,
+        modelId: args.modelId,
+        modelBaseUrl: args.modelBaseUrl,
+        expectedOutputs: Array.isArray(args.expectedOutputs) ? args.expectedOutputs : undefined,
+      });
+      if (lastToolsetMismatch?.body === body && Date.now() < lastToolsetMismatch.expires) {
+        return { content: [{ type: 'text', text: 'Same request skipped. ' + lastToolsetMismatch.message }] };
+      }
+      lastToolsetMismatch = undefined;
       const response = await fetchNodeToolsApi('/subagents/spawn', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          parentTaskId,
-          parentAgentId,
-          targetAgentId,
-          task,
-          label: args.label,
-          assignment: args.assignment,
-          dependsOnRunIds: args.dependsOnRunIds,
-          runTimeoutMs: typeof args.runTimeoutMs === 'number' ? args.runTimeoutMs : undefined,
-          isolation: args.isolation === 'worktree' ? 'worktree' : 'shared',
-          ownedPaths: Array.isArray(args.ownedPaths) ? args.ownedPaths.map(String) : undefined,
-          maxCostUsd: typeof args.maxCostUsd === 'number' ? args.maxCostUsd : undefined,
-          limitAction: args.limitAction === 'stop' ? 'stop' : 'notify',
-          mode: args.mode === 'session' ? 'session' : 'run',
-          reuseExistingSession: typeof args.reuseExistingSession === 'boolean' ? args.reuseExistingSession : undefined,
-          modelProvider: args.modelProvider,
-          modelId: args.modelId,
-          modelBaseUrl: args.modelBaseUrl,
-          expectedOutputs: Array.isArray(args.expectedOutputs) ? args.expectedOutputs : undefined,
-        }),
+        body,
       });
       const result = await response.json().catch(() => ({} as {
         status?: string;
@@ -1229,6 +1158,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
         reusedExistingSession?: boolean;
         detail?: string;
       }));
+      if (result.toolsetMismatch && (result.status === 'direct' || result.status === 'forbidden')) {
+        const message = result.routingReason || result.error || 'No helper started. Continue permitted work.';
+        lastToolsetMismatch = { body, message, expires: Date.now() + 30_000 };
+        return { content: [{ type: 'text', text: message }] };
+      }
       if (response.ok && result.status === 'direct') return { content: [{ type: 'text', text: result.routingReason || 'Continue this assignment in the parent.' }] };
       if (!response.ok || result.status !== 'accepted') {
         return {
@@ -1970,158 +1904,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
     }
   }
 
-  if (request.params.name === 'app_connector_list') {
-    try {
-      const response = await fetchNodeToolsApi('/app-connectors/list', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      });
-      const result = await response.json().catch(() => ({} as { error?: string; detail?: string; connectors?: unknown }));
-      if (!response.ok) {
-        return {
-          content: [{
-            type: 'text',
-            text: `Error: App connector list failed (${result.error || response.status}).${result.detail ? ` ${result.detail}` : ''}`,
-          }],
-          isError: true,
-        };
-      }
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify(result.connectors ?? []),
-        }],
-      };
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      return {
-        content: [{ type: 'text', text: `Error: Failed to list app connectors: ${errorMessage}` }],
-        isError: true,
-      };
-    }
+  if (appConnectorTools.some(tool => tool.name === request.params.name)) {
+    return callAppConnector(request.params.name, request.params.arguments ?? {}, fetchNodeToolsApi);
   }
 
-  if (request.params.name === 'app_connector_execute') {
-    const args = (request.params.arguments || {}) as AppConnectorExecuteInput;
-    const connector = (args.connector || '').trim().toLowerCase();
-    const action = (args.action || '').trim().toLowerCase();
-    if (!connector) {
-      return {
-        content: [{ type: 'text', text: 'Error: connector is required.' }],
-        isError: true,
-      };
-    }
-    if (!action) {
-      return {
-        content: [{ type: 'text', text: 'Error: action is required.' }],
-        isError: true,
-      };
-    }
-
-    try {
-      const response = await fetchNodeToolsApi('/app-connectors/execute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          connector,
-          connectorInstanceId: args.connectorInstanceId,
-          action,
-          args: args.args || {},
-        }),
-      });
-      const result = await response.json().catch(() => ({} as {
-        ok?: boolean;
-        error?: string;
-        detail?: string;
-        connector?: string;
-        connectorInstanceId?: string;
-        data?: unknown;
-      }));
-      if (!response.ok || result.ok === false) {
-        return {
-          content: [{
-            type: 'text',
-            text: `Error: App connector execute failed (${result.error || response.status}).${result.detail ? ` ${result.detail}` : ''}`,
-          }],
-          isError: true,
-        };
-      }
-
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify({
-            connector: result.connector ?? connector,
-            connectorInstanceId: result.connectorInstanceId ?? args.connectorInstanceId ?? 'default',
-            action,
-            detail: result.detail ?? 'Completed.',
-            data: result.data ?? null,
-          }),
-        }],
-      };
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      return {
-        content: [{ type: 'text', text: `Error: Failed to execute app connector action: ${errorMessage}` }],
-        isError: true,
-      };
-    }
-  }
-
-  if (request.params.name === 'connector_send_message') {
-    const args = (request.params.arguments || {}) as ConnectorSendInput;
-    const connector = (args.connector || '').trim().toLowerCase();
-    const text = args.text || '';
-    if (!connector) {
-      return {
-        content: [{ type: 'text', text: 'Error: connector is required.' }],
-        isError: true,
-      };
-    }
-    if (typeof text !== 'string' || !text.trim()) {
-      return {
-        content: [{ type: 'text', text: 'Error: text is required.' }],
-        isError: true,
-      };
-    }
-
-    try {
-      const response = await fetchNodeToolsApi('/connectors/send-message', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          connector,
-          connectorInstanceId: args.connectorInstanceId,
-          targetId: args.targetId,
-          targetKind: args.targetKind,
-          accountId: args.accountId,
-          text,
-        }),
-      });
-      const result = await response.json().catch(() => ({} as { error?: string; detail?: string; targetId?: string }));
-      if (!response.ok) {
-        return {
-          content: [{
-            type: 'text',
-            text: `Error: Connector send failed (${result.error || response.status}).${result.detail ? ` ${result.detail}` : ''}`,
-          }],
-          isError: true,
-        };
-      }
-      return {
-        content: [{
-          type: 'text',
-          text: `Sent message via ${connector}${result.targetId ? ` to ${result.targetId}` : ''}.`,
-        }],
-      };
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      return {
-        content: [{ type: 'text', text: `Error: Failed to send connector message: ${errorMessage}` }],
-        isError: true,
-      };
-    }
+  if (messagingTools.some(tool => tool.name === request.params.name)) {
+    return callMessaging(request.params.name, request.params.arguments ?? {}, fetchNodeToolsApi);
   }
 
   const args = (request.params.arguments || {}) as CameraSnapshotInput;

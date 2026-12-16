@@ -10,11 +10,7 @@ import type {
   RuntimeHookDefinition,
   SelectedModel,
 } from '@accomplish/shared';
-import { executeAppConnectorAction } from '../services/app-connector-runtimes';
-import { sendConnectorOutboundMessage } from '../services/connector-outbound';
 import { spawnSubagent } from '../services/subagents/subagent-spawn';
-import { isAppConnectorExtensionId } from '../store/appConnectorExtensions';
-import { isGatewayConnectorExtensionId } from '../store/gatewayConnectorExtensions';
 import {
   buildPluginHelpDocId,
   listEnabledPluginCommandContributions,
@@ -24,11 +20,12 @@ import {
 } from './plugin-registry';
 
 export interface PluginToolExecutionContext {
+  scope?: ReturnType<typeof import('../runtime/task-tool-scope').resolveToolScope>;
+  signal?: AbortSignal;
   parentTaskId?: string;
   parentAgentId?: string;
 }
 
-type PluginConnectorTargetKind = 'dm' | 'group' | 'channel' | 'space' | 'chat' | 'room';
 
 function normalizeText(value: unknown, maxLength: number): string {
   if (typeof value !== 'string') return '';
@@ -38,21 +35,6 @@ function normalizeText(value: unknown, maxLength: number): string {
 function normalizeObject(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   return value as Record<string, unknown>;
-}
-
-function normalizeConnectorTargetKind(value: unknown): PluginConnectorTargetKind | undefined {
-  const normalized = normalizeText(value, 32).toLowerCase();
-  if (
-    normalized === 'dm'
-    || normalized === 'group'
-    || normalized === 'channel'
-    || normalized === 'space'
-    || normalized === 'chat'
-    || normalized === 'room'
-  ) {
-    return normalized;
-  }
-  return undefined;
 }
 
 function compareSemverLike(left: string, right: string): number {
@@ -272,61 +254,17 @@ export async function executeRegisteredPluginTool(
   };
 
   if (tool.action === 'connector_send_message') {
-    const connector = normalizeText(args.connector, 64).toLowerCase();
-    const text = normalizeText(args.text, 8000);
-    if (!isGatewayConnectorExtensionId(connector)) {
-      throw new Error(`Invalid connector for plugin tool "${tool.name}".`);
-    }
-    if (!text) {
-      throw new Error(`Plugin tool "${tool.name}" requires text.`);
-    }
-
-    const result = await sendConnectorOutboundMessage({
-      connectorId: connector,
-      connectorInstanceId: normalizeText(args.connectorInstanceId, 64) || undefined,
-      targetId: normalizeText(args.targetId, 256) || undefined,
-      targetKind: normalizeConnectorTargetKind(args.targetKind),
-      accountId: normalizeText(args.accountId, 128) || undefined,
-      text,
-    });
-
-    return {
-      ok: true,
-      action: tool.action,
-      connector: result.connectorId,
-      connectorInstanceId: result.connectorInstanceId,
-      accountId: result.accountId,
-      targetId: result.targetId,
-      targetKind: result.targetKind,
-    };
+    if (!context.scope || !context.signal) throw Error('A live task is required for messaging.');
+    const { legacyMessagingSend } = await import('../services/messaging-gateway');
+    const result = await legacyMessagingSend(args, context.scope, context.signal);
+    return { ...result, ok: true };
   }
 
   if (tool.action === 'app_connector_execute') {
-    const connector = normalizeText(args.connector, 64).toLowerCase();
-    const action = normalizeText(args.action, 96).toLowerCase();
-    if (!isAppConnectorExtensionId(connector)) {
-      throw new Error(`Invalid app connector for plugin tool "${tool.name}".`);
-    }
-    if (!action) {
-      throw new Error(`Plugin tool "${tool.name}" requires action.`);
-    }
-
-    const result = await executeAppConnectorAction({
-      connectorId: connector,
-      connectorInstanceId: normalizeText(args.connectorInstanceId, 64) || undefined,
-      action,
-      args: normalizeObject(args.args),
-    });
-
-    return {
-      ok: true,
-      action: tool.action,
-      connector: result.connectorId,
-      connectorInstanceId: result.connectorInstanceId,
-      runtimeKey: result.runtimeKey,
-      detail: result.detail,
-      data: result.data,
-    };
+    if (!context.scope || !context.signal) throw Error('App connectors require an active agent task.');
+    const { agentConnector } = await import('../services/app-connector-gateway');
+    const result = await agentConnector('execute', args, context.scope, context.signal);
+    return { ...result, ok: true, action: tool.action };
   }
 
   if (tool.action === 'subagent_spawn') {

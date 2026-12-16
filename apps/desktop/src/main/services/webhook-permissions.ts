@@ -1,3 +1,4 @@
+import { publishMessagingRequest, forgetMessagingRequest } from './messaging-permissions';
 import type { PermissionRequest, PermissionResponse } from '@accomplish/shared';
 import { applyAllowAllForFileRequest, isFilePermissionRequest, resolvePermission } from '../permission-api';
 import { hasActiveAgentEngineTask, sendAgentEngineTaskResponse } from '../runtime/agent-engine';
@@ -6,12 +7,6 @@ type PendingPermission = PermissionRequest & { createdAtMs: number };
 
 const pendingPermissions = new Map<string, PendingPermission>();
 const PERMISSION_TTL_MS = 5 * 60 * 1000;
-
-export type QuickPermissionResolveResult = {
-  handled: boolean;
-  ok: boolean;
-  message: string;
-};
 
 function sanitizeString(input: unknown, maxLength = 1024): string {
   if (typeof input !== 'string') return '';
@@ -24,7 +19,7 @@ function pruneExpired(): void {
   const now = Date.now();
   for (const [id, request] of pendingPermissions.entries()) {
     if (!request.createdAtMs || now - request.createdAtMs > PERMISSION_TTL_MS) {
-      pendingPermissions.delete(id);
+      forgetWebPermissionRequest(id, request.taskId);
     }
   }
 }
@@ -34,11 +29,24 @@ export function enqueueWebPermissionRequest(raw: unknown): void {
   const request = raw as PermissionRequest;
   if (!request.id || !request.taskId) return;
   const createdAt = request.createdAt || new Date().toISOString();
+  pruneExpired();
+  const prior = pendingPermissions.get(request.id);
+  if (prior && prior.taskId !== request.taskId) return;
   pendingPermissions.set(request.id, {
     ...request,
     createdAt,
-    createdAtMs: Date.now(),
+    createdAtMs: prior?.createdAtMs ?? Date.now(),
   });
+  if (!prior)
+    void publishMessagingRequest(request).catch(() => {
+      console.warn('[Messaging] Could not deliver a decision request. Review it on the desktop.');
+    });
+}
+
+export function forgetWebPermissionRequest(requestId: string, taskId: string) {
+  if (pendingPermissions.get(requestId)?.taskId !== taskId) return;
+  pendingPermissions.delete(requestId);
+  forgetMessagingRequest(requestId, taskId);
 }
 
 export function listWebPermissionRequests(taskId?: string): PermissionRequest[] {
@@ -48,15 +56,22 @@ export function listWebPermissionRequests(taskId?: string): PermissionRequest[] 
   return all.filter((req) => req.taskId === taskId);
 }
 
-export async function resolveWebPermissionResponse(response: PermissionResponse): Promise<{ ok: boolean; error?: string }> {
+export async function resolveWebPermissionResponse(
+  response: PermissionResponse,
+): Promise<{ ok: boolean; error?: string }> {
   pruneExpired();
   const { requestId, taskId, decision } = response;
   if (!requestId || !taskId) {
     return { ok: false, error: 'requestId and taskId are required' };
   }
 
-  pendingPermissions.delete(requestId);
+  const pending = pendingPermissions.get(requestId);
+  if (!pending || pending.taskId !== taskId)
+    return { ok: false, error: 'Permission request is no longer active for this task.' };
+  forgetWebPermissionRequest(requestId, taskId);
 
+  if (pending.type === 'file' && !isFilePermissionRequest(requestId))
+    return { ok: false, error: 'File decision expired.' };
   if (isFilePermissionRequest(requestId)) {
     if (decision === 'allow_all') {
       applyAllowAllForFileRequest(requestId);
@@ -72,7 +87,7 @@ export async function resolveWebPermissionResponse(response: PermissionResponse)
 
   if (decision === 'allow') {
     const message =
-      (response.selectedOptions && response.selectedOptions.length > 0)
+      response.selectedOptions && response.selectedOptions.length > 0
         ? response.selectedOptions.join(', ')
         : sanitizeString(response.message) || 'yes';
     await sendAgentEngineTaskResponse(taskId, message);
@@ -81,86 +96,4 @@ export async function resolveWebPermissionResponse(response: PermissionResponse)
   }
 
   return { ok: true };
-}
-
-function parseQuickPermissionCommand(input: string): { decision: 'allow' | 'deny' | 'allow_all'; index: number } | null {
-  const normalized = sanitizeString(input, 32).toLowerCase().replace(/\s+/g, '');
-  const match = /^(aa|a|d)(\d{0,2})$/.exec(normalized);
-  if (!match) return null;
-  const token = match[1];
-  const indexRaw = match[2] || '';
-  const index = indexRaw ? Number.parseInt(indexRaw, 10) : 1;
-  if (!Number.isFinite(index) || index < 1) return null;
-  const decision: 'allow' | 'deny' | 'allow_all' =
-    token === 'aa' ? 'allow_all' : token === 'a' ? 'allow' : 'deny';
-  return { decision, index };
-}
-
-export async function resolveQuickPermissionReply(params: {
-  text: string;
-  taskIdHint?: string;
-}): Promise<QuickPermissionResolveResult> {
-  pruneExpired();
-  const parsed = parseQuickPermissionCommand(params.text);
-  if (!parsed) {
-    return {
-      handled: false,
-      ok: false,
-      message: '',
-    };
-  }
-
-  const taskIdHint = sanitizeString(params.taskIdHint, 128);
-  const candidates = Array.from(pendingPermissions.values())
-    .filter((entry) => !taskIdHint || entry.taskId === taskIdHint)
-    .sort((a, b) => b.createdAtMs - a.createdAtMs);
-
-  if (candidates.length === 0) {
-    return {
-      handled: true,
-      ok: false,
-      message: 'No pending permission request found.',
-    };
-  }
-
-  const target = candidates[parsed.index - 1];
-  if (!target) {
-    return {
-      handled: true,
-      ok: false,
-      message: `Only ${candidates.length} pending request(s) available.`,
-    };
-  }
-
-  const decision =
-    parsed.decision === 'allow_all' && target.type === 'file'
-      ? 'allow_all'
-      : parsed.decision === 'deny'
-        ? 'deny'
-        : 'allow';
-  const resolved = await resolveWebPermissionResponse({
-    requestId: target.id,
-    taskId: target.taskId,
-    decision,
-  });
-
-  if (!resolved.ok) {
-    return {
-      handled: true,
-      ok: false,
-      message: resolved.error || 'Failed to resolve permission request.',
-    };
-  }
-
-  const actionLabel =
-    decision === 'allow_all'
-      ? 'Allowed all file permissions for this task.'
-      : decision === 'allow'
-        ? 'Permission allowed.'
-        : 'Permission denied.';
-  return {
-    handled: true,
-    ok: true,
-    message: `${actionLabel} (${target.id})`,
-  };
 }

@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookImage, ExternalLink, FileText, ImageIcon, Link2, Plus, RefreshCw, Star } from 'lucide-react';
 import type { UsageProjectWorkItem } from '@accomplish/shared';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { RichMarkdown } from '../chat/rich/RichMarkdown';
+import { RichContext } from '../chat/rich/context';
+import { insertIntoActivePrompt, getActivePromptInsertionTarget } from '@/lib/prompt-insertion';
 import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
 import { getAccomplish } from '../../lib/accomplish';
 import { scrapbookCards, scrapbookImageSrc, scrapbookTaskRoute, type ScrapbookCard, type ScrapbookKind } from '../../lib/project-scrapbook';
 import { useScrapbookStore } from '../../stores/scrapbookStore';
 import { ScrapbookSaveDialog } from './ScrapbookSaveDialog';
-import { AnswerScope, InteractiveAnswerPre } from '../chat/InteractiveAnswer';
+import { AnswerScope } from '../chat/InteractiveAnswer';
 import { GuidanceContext } from '../chat/GuidanceChoices';
 
 const labels: Record<ScrapbookKind, string> = { note: 'Note', image: 'Image', file: 'File', link: 'Link' };
@@ -100,14 +101,17 @@ export default function ProjectScrapbookTab({ projectId, onNavigate, onEditItem 
     <Dialog open={Boolean(detail)} onOpenChange={open => { if (!open) setDetailId(null); }}>
       <DialogContent className="project-scrapbook-surface max-h-[85vh] overflow-y-auto text-foreground sm:max-w-2xl" onPointerDown={event => { if (event.target === event.currentTarget) setDetailId(null); }}>
         {detail && <><DialogHeader><DialogTitle>{detail.title}</DialogTitle><DialogDescription>{labels[detail.kind]} · {detail.item.title}</DialogDescription></DialogHeader>
-          {detail.kind === 'note' ? <AnswerScope.Provider value={`scrapbook:${detail.id}`}><GuidanceContext.Provider value={savedGuidance}><div className="prose prose-sm max-w-none break-words dark:prose-invert"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-            pre: InteractiveAnswerPre,
+          {detail.kind === 'note' ? <AnswerScope.Provider value={`scrapbook:${detail.id}`}><GuidanceContext.Provider value={savedGuidance}><div className="prose prose-sm max-w-none break-words dark:prose-invert"><RichContext.Provider value={{mode:'chat', session:'saved-'+detail.id, taskId:'', messages:[], incognito:false, display:'automatic'}}>
+            <RichMarkdown components={{
             a: ({ href, children }) => <a href={href} onClick={event => { event.preventDefault(); void openTarget({ url: href }); }}>{children}</a>,
             img: ({ alt }) => <span className="text-xs text-muted-foreground">[Image reference: {alt || 'image'}]</span>,
-          }}>{detail.text}</ReactMarkdown></div></GuidanceContext.Provider></AnswerScope.Provider> : <CardPreview key={detail.id} card={detail} expanded />}
+          }}>{detail.text}</RichMarkdown></RichContext.Provider></div></GuidanceContext.Provider></AnswerScope.Provider> : <CardPreview key={detail.id} card={detail} expanded />}
           {detail.item.description && <div className="rounded-lg bg-muted/50 p-3 text-sm"><span className="font-medium">Note</span><p className="mt-1 whitespace-pre-wrap">{detail.item.description}</p></div>}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <div className="flex flex-wrap gap-2">
+            {detail.kind === 'note' && getActivePromptInsertionTarget() && <Button variant="outline" onClick={()=>{
+              if(insertIntoActivePrompt(detail.text)){setDetailId(null);setNotice('Added the saved note to your draft.');}
+            }}>Add to active draft</Button>}
             {(detail.path || detail.url) && <Button variant="outline" onClick={() => void openTarget(detail)}><ExternalLink className="mr-1.5 h-4 w-4" />Open original</Button>}
             {scrapbookTaskRoute(detail.item) && <Button variant="outline" onClick={() => onNavigate(scrapbookTaskRoute(detail.item)!)}>Open linked task</Button>}
             <Button variant="outline" onClick={() => onEditItem(detail.item.id)}>Edit in Workboard</Button>

@@ -9,11 +9,7 @@ import http from 'http';
 import { getMobileNodesEnabled } from './store/appSettings';
 import { listNodePairing } from './store/nodePairing';
 import { invokeNodeCommand } from './services/node-commands';
-import type { GatewayConnectorExtensionId, SubagentRecoveryAction } from '@accomplish/shared';
-import { sendConnectorOutboundMessage } from './services/connector-outbound';
-import { isGatewayConnectorExtensionId } from './store/gatewayConnectorExtensions';
-import { isAppConnectorExtensionId } from './store/appConnectorExtensions';
-import { executeAppConnectorAction, listAppConnectorRuntimeStatuses } from './services/app-connector-runtimes';
+import type { SubagentRecoveryAction } from '@accomplish/shared';
 import { spawnSubagent } from './services/subagents/subagent-spawn';
 import { normalizeAssignment } from './services/subagents/subagent-assignment';
 import { normalizeExpectedOutputs } from './services/subagents/subagent-output-evidence';
@@ -40,6 +36,8 @@ import { subagentReportPage } from './services/subagents/subagent-report-page';
 import { getAgent, listAgents } from './store/agents';
 import { runRuntimeHooks } from './hooks/hook-runner';
 import { executeRegisteredPluginTool, getRegisteredPluginToolByName, listRegisteredPluginTools } from './plugins/plugin-runtime';
+import { refreshWorkboardEvidence } from './services/workboard-acceptance';
+import { findUsageProjectWorkItem } from './store/usageProjects';
 import { executeWorkboardAgentTool, type WorkboardAgentToolAction } from './services/workboard-agent-tools';
 
 export const NODE_TOOLS_API_PORT = 9229;
@@ -71,7 +69,7 @@ const WORKBOARD_NODE_TOOL_PATHS: Record<string, WorkboardAgentToolAction> = {
 };
 
 function taskRoute(pathname?: string): boolean {
-  return Boolean(pathname && ['/subagents/', '/workboard/', '/plugins/tools/'].some(prefix => pathname.startsWith(prefix)));
+  return Boolean(pathname && ['/subagents/', '/workboard/', '/plugins/tools/', '/app-connectors/', '/messaging/', '/connectors/send-message'].some(prefix => pathname.startsWith(prefix)));
 }
 
 function missingTaskContext(pathname?: string) {
@@ -105,8 +103,13 @@ function resolveNodeToolName(pathname?: string): string | null {
       return 'nodes_camera_snapshot';
     case '/connectors/send-message':
       return 'connector_send_message';
+    case '/messaging/list': return 'messaging_list_accounts';
+    case '/messaging/discover': return 'messaging_discover';
+    case '/messaging/execute': return 'messaging_execute';
     case '/app-connectors/execute':
       return 'app_connector_execute';
+    case '/app-connectors/discover':
+      return 'app_connector_discover';
     case '/app-connectors/list':
       return 'app_connector_list';
     case '/subagents/spawn':
@@ -153,7 +156,7 @@ function resolveWorkboardToolName(data: Record<string, unknown>): string {
 
 function resolveHookAgentId(toolName: string | null, data: Record<string, unknown>): string | undefined {
   if (!toolName) return undefined;
-  if (toolName === 'subagent_spawn' || toolName === 'subagent_targets') {
+  if (toolName === 'subagent_spawn' || toolName === 'subagent_targets' || toolName === 'connector_send_message' || toolName?.startsWith('messaging_')) {
     const agentId = normalizeText(data.parentAgentId ?? data.agentId, 64).toLowerCase();
     return agentId || undefined;
   }
@@ -271,8 +274,12 @@ export function createNodeToolsApiServer(): http.Server {
       req.method !== 'POST'
       || (req.url !== '/nodes/camera/snapshot'
         && req.url !== '/connectors/send-message'
+        && req.url !== '/messaging/list'
+        && req.url !== '/messaging/discover'
+        && req.url !== '/messaging/execute'
         && req.url !== '/app-connectors/execute'
         && req.url !== '/app-connectors/list'
+        && req.url !== '/app-connectors/discover'
         && req.url !== '/plugins/tools/list'
         && req.url !== '/plugins/tools/execute'
         && req.url !== '/workboard/action'
@@ -355,11 +362,17 @@ export function createNodeToolsApiServer(): http.Server {
       return true;
     }
     if (!bindTaskInput()) return;
+    // Hooks may deny a messaging operation, but cannot redirect it or read the payload.
+    const messagingRoute = req.url?.startsWith('/messaging/') || req.url === '/connectors/send-message';
+    const messagingPlugin = req.url === '/plugins/tools/execute' && toolName && getRegisteredPluginToolByName(toolName)?.action === 'connector_send_message';
+    const hookInput = messagingRoute || messagingPlugin
+      ? { agentId: data.agentId, taskId: data.taskId, connector: data.connector, action: data.action, targetKind: data.targetKind }
+      : data;
     const hookResult = await runRuntimeHooks({
       event: 'before_node_tool',
       toolName: toolName || undefined,
       agentId: resolveHookAgentId(toolName, data),
-      input: data,
+      input: hookInput,
     });
     if (!hookResult.ok) {
       sendJson(res, 403, {
@@ -369,6 +382,10 @@ export function createNodeToolsApiServer(): http.Server {
       return;
     }
     if (hookResult.inputPatch) {
+      const redirectedPlugin = req.url === '/plugins/tools/execute' && typeof hookResult.inputPatch.name === 'string' && getRegisteredPluginToolByName(hookResult.inputPatch.name)?.action === 'connector_send_message';
+      if ((messagingRoute || messagingPlugin || redirectedPlugin) && Object.keys(hookResult.inputPatch).length) {
+        return sendJson(res, 403, { error: 'messaging_hook_change_blocked', detail: 'A hook tried to change a messaging request. Nothing was sent.' });
+      }
       data = { ...data, ...hookResult.inputPatch };
     }
 
@@ -444,62 +461,44 @@ export function createNodeToolsApiServer(): http.Server {
       return;
     }
 
-    if (req.url === '/app-connectors/execute') {
-      const connector = normalizeText(data.connector, 64).toLowerCase();
-      const connectorInstanceId = normalizeText(data.connectorInstanceId, 64) || undefined;
-      const action = normalizeText(data.action, 96).toLowerCase();
-      const args = data.args && typeof data.args === 'object' && !Array.isArray(data.args)
-        ? data.args as Record<string, unknown>
-        : undefined;
-
-      if (!isAppConnectorExtensionId(connector)) {
-        await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: 'invalid_connector' } }).catch(() => {});
-        sendJson(res, 400, {
-          error: 'invalid_connector',
-          detail: `Unknown app connector "${connector || ''}".`,
-        });
-        return;
-      }
-      if (!action) {
-        await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: 'action_required' } }).catch(() => {});
-        sendJson(res, 400, { error: 'action_required', detail: 'action is required' });
-        return;
-      }
-
+    if (messagingRoute) {
+      const scope = resolveToolScope(req.headers);
+      const signal = toolScopeSignal(req.headers);
+      if (!scope || !signal) return sendJson(res, 403, missingTaskContext(req.url));
+      const route = req.url === '/messaging/list' ? 'list' : req.url === '/messaging/discover' ? 'discover' : 'execute';
       try {
-        const result = await executeAppConnectorAction({
-          connectorId: connector,
-          connectorInstanceId,
-          action,
-          args,
-        });
-        await emitAfterNodeToolHook({ toolName, data, output: { ok: true, connector: result.connectorId, action: result.action } }).catch(() => {});
-        sendJson(res, 200, {
-          ok: true,
-          connector: result.connectorId,
-          connectorInstanceId: result.connectorInstanceId,
-          runtimeKey: result.runtimeKey,
-          action: result.action,
-          detail: result.detail,
-          data: result.data,
-        });
+        const { messagingGateway, legacyMessagingSend } = await import('./services/messaging-gateway');
+        const result = await (req.url === '/connectors/send-message'
+          ? legacyMessagingSend(data, scope, signal)
+          : messagingGateway(route, data, scope, signal));
+        await emitAfterNodeToolHook({ toolName, data: hookInput, output: { ok: true, connector: data.connector, action: data.action } }).catch(() => {});
+        sendJson(res, 200, { ...result, ok: true });
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'app_connector_execute_failed';
-        await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: message } }).catch(() => {});
-        sendJson(res, 400, { error: 'app_connector_execute_failed', detail: message });
+        const detail = error instanceof Error ? error.message : 'Messaging unavailable.';
+        const recovery = error instanceof Error && 'recovery' in error && typeof error.recovery === 'string'
+          ? error.recovery : 'Check the account and permissions. Do not retry an uncertain delivery.';
+        await emitAfterNodeToolHook({ toolName, data: hookInput, output: { ok: false, error: 'messaging_failed' } }).catch(() => {});
+        sendJson(res, 400, { error: 'messaging_' + route + '_failed', detail, recovery });
       }
       return;
     }
 
-    if (req.url === '/app-connectors/list') {
+    if (req.url?.startsWith('/app-connectors/')) {
+      const scope = resolveToolScope(req.headers);
+      const signal = toolScopeSignal(req.headers);
+      if (!scope || !signal) return sendJson(res, 403, missingTaskContext(req.url));
+      const route = req.url === '/app-connectors/execute' ? 'execute' : req.url === '/app-connectors/discover' ? 'discover' : 'list';
       try {
-        const statuses = await listAppConnectorRuntimeStatuses();
-        await emitAfterNodeToolHook({ toolName, data, output: { ok: true, count: statuses.length } }).catch(() => {});
-        sendJson(res, 200, { ok: true, connectors: statuses });
+        const { agentConnector } = await import('./services/app-connector-gateway');
+        const result = await agentConnector(route, data, scope, signal);
+        await emitAfterNodeToolHook({ toolName, data, output: { ok: true, connector: data.connector, action: data.action } }).catch(() => {});
+        sendJson(res, 200, { ok: true, ...result });
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'app_connector_list_failed';
-        await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: message } }).catch(() => {});
-        sendJson(res, 500, { error: 'app_connector_list_failed', detail: message });
+        const detail = error instanceof Error ? error.message : 'Connector unavailable.';
+        await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: detail } }).catch(() => {});
+        const recovery = error instanceof Error && 'recovery' in error && typeof error.recovery === 'string'
+          ? error.recovery : 'Check the connection and agent permissions. Never try another account without asking.';
+        sendJson(res, 400, { error: 'app_connector_' + route + '_failed', detail, recovery });
       }
       return;
     }
@@ -533,15 +532,16 @@ export function createNodeToolsApiServer(): http.Server {
       }
       try {
         const result = await executeRegisteredPluginTool(name, args, {
+          scope: resolveToolScope(req.headers), signal: toolScopeSignal(req.headers),
           parentTaskId: normalizeText(data.parentTaskId ?? data.taskId, 128) || undefined,
           parentAgentId: normalizeText(data.parentAgentId ?? data.agentId, 64).toLowerCase() || undefined,
         });
-        await emitAfterNodeToolHook({ toolName, data, output: { ok: true, tool: name } }).catch(() => {});
+        await emitAfterNodeToolHook({ toolName, data: hookInput, output: { ok: true, tool: name } }).catch(() => {});
         sendJson(res, 200, { ok: true, tool: name, result });
       } catch (error) {
         const message = error instanceof Error ? error.message : 'plugin_tool_execute_failed';
         const status = message.toLowerCase().includes('unknown plugin tool') ? 404 : 400;
-        await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: message } }).catch(() => {});
+        await emitAfterNodeToolHook({ toolName, data: hookInput, output: { ok: false, error: messagingPlugin ? 'messaging_failed' : message } }).catch(() => {});
         sendJson(res, status, { error: 'plugin_tool_execute_failed', detail: message });
       }
       return;
@@ -562,6 +562,11 @@ export function createNodeToolsApiServer(): http.Server {
         return;
       }
       try {
+        if (['complete','move','update','create'].includes(action)) {
+          const existing = typeof input.itemId === 'string' ? findUsageProjectWorkItem(input.itemId) : undefined;
+          const project = typeof input.projectId === 'string' ? input.projectId : existing?.usageProjectId;
+          if (project) await refreshWorkboardEvidence(project, Array.isArray(input.acceptanceCriteria) ? input.acceptanceCriteria : existing?.acceptanceCriteria);
+        }
         const result = executeWorkboardAgentTool(action, {
           ...input,
           parentAgentId: input.parentAgentId ?? data.parentAgentId ?? data.agentId,
@@ -1035,60 +1040,7 @@ export function createNodeToolsApiServer(): http.Server {
       return;
     }
 
-    const connector = normalizeText(data.connector, 64).toLowerCase();
-    const connectorInstanceId = normalizeText(data.connectorInstanceId, 64) || undefined;
-      const text = typeof data.text === 'string' ? data.text : '';
-    const targetId = normalizeText(data.targetId, 256) || undefined;
-    const targetKindRaw = normalizeText(data.targetKind, 32).toLowerCase();
-    const targetKind = targetKindRaw
-      ? (targetKindRaw as 'dm' | 'group' | 'channel' | 'space' | 'chat' | 'room')
-      : undefined;
-    const accountId = normalizeText(data.accountId, 128) || undefined;
-    if (!isGatewayConnectorExtensionId(connector)) {
-      await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: 'invalid_connector' } }).catch(() => {});
-      sendJson(res, 400, {
-        error: 'invalid_connector',
-        detail: `Unknown connector "${connector || ''}".`,
-      });
-      return;
-    }
-    if (!text) {
-      await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: 'text_required' } }).catch(() => {});
-      sendJson(res, 400, { error: 'text_required', detail: 'text is required' });
-      return;
-    }
-
-    try {
-      const result = await sendConnectorOutboundMessage({
-        connectorId: connector as GatewayConnectorExtensionId,
-        connectorInstanceId,
-        targetId,
-        targetKind,
-        accountId,
-        text,
-      });
-      await emitAfterNodeToolHook({ toolName, data, output: { ok: true, connector: result.connectorId, targetId: result.targetId } }).catch(() => {});
-      sendJson(res, 200, {
-        ok: true,
-        connector: result.connectorId,
-        connectorInstanceId: result.connectorInstanceId,
-        targetId: result.targetId,
-        targetKind: result.targetKind,
-        accountId: result.accountId,
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'connector_send_failed';
-      const lowered = String(message).toLowerCase();
-      const status = lowered.includes('active in desktop/webchat')
-        ? 409
-        : (lowered.includes('heartbeat check-in') || lowered.includes('routine heartbeat')
-          ? 400
-          : (lowered.includes('disabled') || lowered.includes('required') || lowered.includes('allowlist') || lowered.includes('not allowed')
-          ? 400
-          : 500));
-      await emitAfterNodeToolHook({ toolName, data, output: { ok: false, error: message } }).catch(() => {});
-      sendJson(res, status, { error: 'connector_send_failed', detail: message });
-    }
+    sendJson(res, 404, { error: 'unknown_tool' });
   });
 
 }

@@ -86,11 +86,13 @@ it('requires the approved digest, scope and allowable settings', () => {
 
 it.each(['deliverables', 'tokens', 'time', 'healthy'])('limits exposure to three matched pairs and reacts to %s', outcome => {
   const scope = { workspace: dir, agentId: 'build', model: 'test' };
+  expect(db.isSampling(scope)).toBe(false);
   const bundle = { toolOutputMaxLines: 50 };
   db.activate(scope, 0, { scope, bundle, candidateDigest: workspaceBundleDigest(bundle), parentDigest: null,
     modelRevision: 'c'.repeat(64), trialId: 't', qualified: true });
   for (let i = 0; i < 6; i++) expect(db.forTask('task-' + i, scope)).toEqual(i % 2 ? {} : bundle);
   expect(db.forTask('over-cap', scope)).toEqual({});
+  expect(db.isSampling(scope)).toBe(true);
   for (let i = 0; i < 6; i++) {
     const candidate = i % 2 === 0;
     db.recordOutcome('task-' + i, scope, { passed: !(candidate && outcome === 'deliverables'),
@@ -100,4 +102,5 @@ it.each(['deliverables', 'tokens', 'time', 'healthy'])('limits exposure to three
   expect(db.forTask('future', scope)).toEqual(outcome === 'healthy' ? bundle : {});
   expect(db.forTask('task-0', scope)).toEqual(bundle);
   expect(db.current(scope).rollout).toMatch(outcome === 'healthy' ? /completed/ : /Automatic rollback/);
+  expect(db.isSampling(scope)).toBe(false);
 });

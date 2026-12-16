@@ -21,7 +21,7 @@ export function getBuildTokenBudget(scope: string): BuildTokenBudgetStatus {
   return store.snapshot(scope);
 }
 
-export function setBuildTokenBudget(scope: string, limit: number): BuildTokenBudgetStatus {
+export function setBuildTokenBudget(scope: string, limit: number | import('@accomplish/shared').BuildBudgetPolicy): BuildTokenBudgetStatus {
   const store = getLedger();
   store.initialize(scope, DEFAULT_BUILD_TOKEN_LIMIT);
   return store.setLimit(scope, limit);

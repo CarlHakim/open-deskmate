@@ -1,6 +1,8 @@
 import { getAgentContext, resolveSelectedModelForAgent } from '../agent-context';
+import { getTaskModelOverride } from '../../store/taskModelOverrides';
+import { isPlan } from '../../opencode/runner-storage';
 import { allowedSessionLog } from '../../runtime/private-session';
-import { INTERACTIVE_ANSWER_INSTRUCTIONS } from '@accomplish/shared';
+import { INTERACTIVE_ANSWER_INSTRUCTIONS, richAnswerInstructions } from '@accomplish/shared';
 import { getOllamaConfig } from '../../store/appSettings';
 import { getApiKey } from '../../store/secureStorage';
 import type { ContextTokenEstimate, ContextWindowPrepareResult, ProviderType, SelectedModel, ToolsetId } from '@accomplish/shared';
@@ -107,6 +109,8 @@ export async function preparePayloadForSend(params: {
   taskId?: string;
   sessionFilePath?: string;
   userMessage: string;
+  /** Includes quoted messages for accounting only. Never select tools or skills from prior turns. */
+  modelUserMessage?: string;
   retrievedText?: string;
   baseSystemPromptAppend?: string;
   toolsetOverrideIds?: ToolsetId[];
@@ -116,13 +120,15 @@ export async function preparePayloadForSend(params: {
   requireApiKey?: boolean;
   previewOnly?: boolean;
   privacyMode?: 'normal' | 'incognito';
+  /** Keep a gateway conversation on its own session, without desktop-wide memory. */
+  gatewayConversation?: boolean;
   requiresBrowser?: boolean;
   // When 'unsafeOnly', we only compact when the payload is truly unsafe (safeRemainingForReply < 0).
   // This is useful for "memory flush" turns where we want to preserve full history if it still fits.
   compactionMode?: 'preemptive' | 'unsafeOnly';
   buildMode?: boolean;
 }): Promise<PrepareResult> {
-  const selectedModel = resolveSelectedModelForAgent(params.agentId);
+  const selectedModel = getTaskModelOverride(params.taskId) ?? resolveSelectedModelForAgent(params.agentId);
   if (!selectedModel) {
     throw new Error('No model selected');
   }
@@ -172,7 +178,7 @@ export async function preparePayloadForSend(params: {
   const privateChat = params.privacyMode === 'incognito';
   const buildMemory = params.buildMode ? { prompt: params.userMessage, taskId: params.taskId } : undefined;
   const focusedChat = !params.buildMode && agentContext.agent.chatRecallMode === 'focused';
-  const memoryPrompt = privateChat ? '' : buildMemoryPrompt(params.agentId, buildMemory, focusedChat ? params.userMessage : undefined);
+  const memoryPrompt = privateChat || params.gatewayConversation ? '' : buildMemoryPrompt(params.agentId, buildMemory, focusedChat ? params.userMessage : undefined);
   if (!privateChat) ensureUserSkillsWatcher({ agentId: params.agentId });
   const skillsBundle = privateChat ? { prompt: '', selectedSkillIds: [] } : buildUserSkillsPromptBundle({
     agentId: params.agentId,
@@ -186,9 +192,11 @@ export async function preparePayloadForSend(params: {
     systemPromptAppend: [params.baseSystemPromptAppend, skillsPrompt].filter(Boolean).join('\n'),
     requiresBrowser: params.requiresBrowser,
   });
+  const answerMode = params.buildMode ? agentContext.agent.appearance?.buildRichAnswers : agentContext.agent.appearance?.chatRichAnswers;
   const baseAppend = [
     params.buildMode ? BUILD_WORKFLOW_INSTRUCTIONS : '',
-    params.baseSystemPromptAppend?.includes(INTERACTIVE_ANSWER_INSTRUCTIONS) ? '' : INTERACTIVE_ANSWER_INSTRUCTIONS,
+    params.baseSystemPromptAppend?.includes(INTERACTIVE_ANSWER_INSTRUCTIONS) || answerMode === 'text' ? '' : INTERACTIVE_ANSWER_INSTRUCTIONS,
+    params.gatewayConversation ? '' : richAnswerInstructions(params.userMessage, answerMode),
     toolDiscoveryRuntime.promptSummary,
     deferredToolDiscoverySummary,
     (params.baseSystemPromptAppend || '').trim(),
@@ -243,7 +251,7 @@ export async function preparePayloadForSend(params: {
       toolsText,
       retrievedText,
       historyText: useCompactLocalOllamaPrompt ? '' : historyText,
-      newMessageText: params.userMessage,
+      newMessageText: params.modelUserMessage ?? params.userMessage,
     });
   };
 
@@ -301,7 +309,7 @@ export async function preparePayloadForSend(params: {
 
   // Optional reconciliation hint: if provider usage/counters exist later, we'll log them.
   // Also "warm" API key fetch so we can fail early if provider isn't configured.
-  if ((params.requireApiKey ?? true) && provider !== 'ollama') {
+  if ((params.requireApiKey ?? true) && provider !== 'ollama' && !isPlan(provider)) {
     void (await getApiKey(provider));
   }
 

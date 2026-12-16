@@ -38,7 +38,7 @@ export function createSchedule(config: ScheduleConfig): ScheduledTask {
   return schedule;
 }
 
-export function updateSchedule(scheduleId: string, patch: Partial<ScheduleConfig & { lastRunAt?: string; nextRunAt?: string }>): ScheduledTask | null {
+export function updateSchedule(scheduleId: string, patch: Partial<Omit<ScheduledTask, 'id' | 'createdAt' | 'updatedAt'>>): ScheduledTask | null {
   const schedules = listSchedules();
   const index = schedules.findIndex((schedule) => schedule.id === scheduleId);
   if (index < 0) return null;

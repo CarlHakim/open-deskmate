@@ -5,6 +5,8 @@
 /** File operation types for RequestFilePermission tool */
 export type FileOperation = 'create' | 'delete' | 'rename' | 'move' | 'modify' | 'overwrite';
 
+export const AGENT_QUESTION_REQUEST_PREFIX = 'agent-question:';
+
 export interface PermissionRequest {
   id: string;
   taskId: string;

@@ -22,13 +22,17 @@ Use this section when you want hands-free wake words, speech input, or local Whi
 - **Language**
   - Language code used by transcription.
 
-## Quick Steps
+## Check the microphone
+
+On **Overview**, select **Start test** and speak. The meter shows the Windows default input level. No Picovoice key or wake word is required. Select **Stop test** to finish, or let the test stop after 60 seconds.
+
+## Set up wake words
 
 1. Save Picovoice key.
 2. Configure wake words.
 3. Choose transcription provider.
 4. If using Whisper, verify binary/model paths are valid.
-5. Test wake and transcription flow.
+5. On **Wake words**, select **Test wake words** and say a configured word. Test mode does not start dictation or submit a prompt.
 
 ## Step-By-Step: Use Local Whisper
 

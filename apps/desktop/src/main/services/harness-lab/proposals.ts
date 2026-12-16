@@ -33,6 +33,11 @@ function criterionLabels(pair: Pair): string[] {
 // user messages, workspace paths and sealed grader outputs stay out of this bundle.
 export function propose(kind: HarnessCandidateKind, prior: PriorTrial[], sourceModule: string): HarnessProposal {
   const evidence: HarnessProposalEvidence = { rubric: [], files: [], steps: [], history: [], omitted: 0 };
+  if (kind === 'delegation') return { surface:'Build coordination', evidence,
+    rationale:'Compare a solo worker with a supervisor that assigns isolated child workers on simple, separable and interrupted tasks.',
+    alternative:'Planning and handoffs can cost more time and tokens than the work they save.',
+    success:'Deliver the exact files and final inventory under equal budgets, including after replacement.',
+    regression:'Account for each missed output, duplicate write and unsuccessful task.' };
   const occurrences = new Map<string, NonNullable<HarnessProposal['recurringFailures']>[number]>();
   const add = (group: keyof Omit<HarnessProposalEvidence, 'omitted'>, line: string) => {
     if (evidence[group].includes(line)) return;
@@ -70,7 +75,7 @@ export function propose(kind: HarnessCandidateKind, prior: PriorTrial[], sourceM
   const hypothesis = recurringFailures.map(f => f.family + ' · ' + f.criterion + ' (' + f.occurrences + ' failures)').join(', ');
   if (kind === 'source') return { surface: sourceModule, rationale: 'The current defaults may start or stop compaction too late for the stated headroom policy.',
     alternative: 'The absolute caps or the minimum target rule may determine the result even after changing percentages.',
-    success: 'Increase correctly predicted trigger and target decisions across nine boundary cases.',
+    success: 'Increase correctly predicted trigger and target decisions on the nine published examples and twelve freshly generated boundary cases.',
     regression: 'Any previously correct trigger or target decision becoming incorrect.', evidence };
   const settings = kind === 'settings';
   if (kind === 'layout') return { surface: 'Build tool result placement', evidence, recurringFailures,

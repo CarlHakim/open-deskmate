@@ -48,11 +48,11 @@ function isGatewayConnectorExtensionId(value: string): value is GatewayConnector
 function normalizeToken(value: string | undefined | null, maxLength = 128): string | undefined {
   const trimmed = (value ?? '').trim();
   if (!trimmed) return undefined;
-  return trimmed.toLowerCase().slice(0, maxLength);
+  return trimmed.slice(0, maxLength);
 }
 
 function normalizeInstanceId(value: string | undefined | null): string | undefined {
-  const normalized = normalizeToken(value, 64);
+  const normalized = normalizeToken(value, 64)?.toLowerCase();
   if (!normalized || normalized === 'default') return undefined;
   return normalized;
 }
@@ -61,7 +61,7 @@ function resolveRuntimeTarget(input: {
   connectorId: string;
   instanceId?: string | null;
 }): { connectorId: GatewayConnectorExtensionId; instanceId?: string; runtimeKey: string } | null {
-  const connectorId = normalizeToken(input.connectorId, 64);
+  const connectorId = normalizeToken(input.connectorId, 64)?.toLowerCase();
   if (!connectorId || !isGatewayConnectorExtensionId(connectorId)) return null;
   const instanceId = normalizeInstanceId(input.instanceId);
   return {
@@ -72,7 +72,7 @@ function resolveRuntimeTarget(input: {
 }
 
 function parseRuntimeKey(runtimeKey: string): { connectorId: GatewayConnectorExtensionId; instanceId?: string; runtimeKey: string } | null {
-  const normalized = normalizeToken(runtimeKey, 128);
+  const normalized = normalizeToken(runtimeKey, 128)?.toLowerCase();
   if (!normalized) return null;
   const [connectorRaw, ...instanceParts] = normalized.split('::');
   if (!isGatewayConnectorExtensionId(connectorRaw)) return null;

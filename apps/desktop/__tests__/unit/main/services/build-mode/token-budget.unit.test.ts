@@ -30,6 +30,30 @@ describe('Build task token allowance', () => {
     rmSync(paths.userData, { recursive: true, force: true });
   });
 
+  it('raises once per needed step, persists increases, and atomically enforces the maximum across helpers', async () => {
+    const env = await getBuildTokenBudgetEnv('auto');
+    setBuildTokenBudget('auto', { mode: 'auto', limit: 100, increment: 100, maximum: 350 });
+    expect((await command(env, '/reserve', 'first', 220)).status).toBe(200);
+    expect(getBuildTokenBudget('auto')).toMatchObject({ limit: 300, reserved: 220 });
+    const results = await Promise.all(['child','parent'].map(id => command(env, '/reserve', id, 100)));
+    expect(results.map(r => r.status).sort()).toEqual([200,409]);
+    closeBuildTokenBudget();
+    expect(getBuildTokenBudget('auto')).toMatchObject({ limit: 350, reserved: 320, policy: { mode: 'auto', maximum: 350 },
+      increases: [{ from: 300, to: 350 }, { from: 100, to: 300 }] });
+    expect(() => setBuildTokenBudget('auto', { mode: 'auto', limit: 50, maximum: 1, increment: 0 })).toThrow();
+  });
+
+  it.each(['warn','unlimited'] as const)('keeps accounting and duplicate protection in %s mode', async mode => {
+    const env = await getBuildTokenBudgetEnv(mode);
+    setBuildTokenBudget(mode, { mode, limit: 5 });
+    expect((await command(env, '/reserve', 'model', 7000)).status).toBe(200);
+    expect((await command(env, '/reserve', 'model', 7000)).status).toBe(409);
+    await command(env, '/settle', 'model', 120, 80);
+    expect(getBuildTokenBudget(mode)).toMatchObject({ used: 120, reserved: 0, cachedInput: 80, policy: { mode } });
+    setBuildTokenBudget(mode, 125);
+    expect((await command(env, '/reserve', 'blocked', 6)).status).toBe(409);
+  });
+
   it('grants only one concurrent request for the remaining allowance and settles once', async () => {
     const root = await getBuildTokenBudgetEnv('build-a', 20_000);
     const child = await getBuildTokenBudgetEnv('build-a');

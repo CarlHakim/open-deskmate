@@ -585,7 +585,7 @@ export type WorkboardBuildTestResult = {
 };
 
 export type WorkItemEvidence =
-  | { kind: 'test' | 'review'; url: string }
+  | { kind: 'test' | 'review'; url: string; verifiedVersion?: string }
   | WorkboardBuildTestResult
   | { kind: 'workboard'; itemId: string; reviewVersion?: string; reviewUpdatedAt?: string };
 

@@ -15,6 +15,7 @@ export function projectActivityBubbles(
   visibility: ActivityBubbleVisibility,
   working: boolean,
   expandedTurns: ReadonlySet<string>,
+  isAlwaysVisible?: (message: TaskMessage) => boolean,
 ) {
   const disclosures = new Map<string, ActivityDisclosure>();
   const hiddenMessages = new Map<string, string>();
@@ -22,7 +23,7 @@ export function projectActivityBubbles(
   if (visibility === 'always') return { messages, disclosures, hiddenMessages, hiddenReasoning };
   if (visibility === 'never') {
     const visible = messages.filter(message => {
-      if (message.type === 'user') return true;
+      if (message.type === 'user' || isAlwaysVisible?.(message)) return true;
       if (message.type !== 'assistant') return false;
       const { hasReasoning, answer } = splitAssistantReasoningContent(message.content);
       if (!hasReasoning) return true;
@@ -42,7 +43,7 @@ export function projectActivityBubbles(
     let count = 0;
     for (let index = start; index < end; index++) {
       const message = messages[index];
-      if (live || message.type === 'user') {
+      if (live || message.type === 'user' || isAlwaysVisible?.(message)) {
         visible.push(message);
         continue;
       }

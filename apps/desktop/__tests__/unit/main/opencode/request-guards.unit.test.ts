@@ -1,4 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { admitQualityCheck, loadBuildRecoveryState, pendingQualityChecks, recordQualityChecks, recoveryCheckKey } from '../../../../src/main/opencode/build-action-recovery';
 import requestGuards from '../../../../src/main/opencode/request-guards';
 
 async function setup(build = true) {
@@ -11,6 +16,123 @@ async function setup(build = true) {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+it.each(['quality','ui'])('requires a new %s check after a failure despite a concurrent older pass', async variant => {
+  const steering = fs.mkdtempSync(path.join(os.tmpdir(), 'build-concurrent-check-'));
+  try {
+    vi.stubEnv('OPENDESKMATE_BUILD_STEERING_DIR', steering);
+    vi.stubEnv('OPENDESKMATE_QUALITY_RECEIPTS','1');
+    const {hooks} = await setup();
+    const tool = variant === 'ui' ? 'build-runtime-tools_run_ui_interaction_test' : 'build-runtime-tools_run_quality_checks';
+    const args = variant === 'ui' ? {actions:[{type:'expect_text',text:'Verified'}]} : {kinds:['lint']};
+    const sessionID='concurrent';
+    const start = (callID:string) => hooks['tool.execute.before']({sessionID,callID,tool},{args});
+    const complete = (callID:string, ok:boolean) => hooks['tool.execute.after']({sessionID,callID,tool},{
+      output:JSON.stringify(variant === 'ui' ? {ok:true,previewUrl:'http://localhost:3000',interactionEffects:'none',
+        steps:[{action:'expect_text',effect:'none',ok,detail:ok?'Found':'Missing'}]}
+        : {status:ok?'success':'failed',checks:[{kind:'lint',status:ok?'success':'failed'}]}),
+    });
+    await start('slow'); await start('failed');
+    await complete('failed',false);
+    const outstanding = pendingQualityChecks(steering,sessionID);
+    expect(outstanding).toHaveLength(1);
+    await complete('slow',true);
+    expect(pendingQualityChecks(steering,sessionID)).toEqual(outstanding);
+    await start('corrected'); await complete('corrected',true);
+    expect(pendingQualityChecks(steering,sessionID)).toEqual([]);
+  } finally { fs.rmSync(steering,{recursive:true,force:true}); }
+});
+
+it('reclassifies only a prior native check backed by this Build’s legacy admission and failure receipts', async () => {
+  const steering = fs.mkdtempSync(path.join(os.tmpdir(), 'build-legacy-check-'));
+  try {
+    vi.stubEnv('OPENDESKMATE_BUILD_STEERING_DIR', steering);
+    const { hooks } = await setup();
+    const session = 'ses_resumed', input = { command: 'npm run lint' };
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+    const ledger = path.join(steering, 'action-recovery', hash(session));
+    fs.mkdirSync(ledger, { recursive: true });
+    const id = (call: string) => hash(JSON.stringify([session, call]));
+    const fingerprint = hash(JSON.stringify([input.command, '']));
+    // v0.6.6 recorded a command fingerprint but no recognized check key.
+    for (const call of ['owned', 'no-exit']) {
+      fs.writeFileSync(path.join(ledger, 'admitted-' + id(call)), '\n' + fingerprint);
+      fs.writeFileSync(path.join(ledger, 'effect-' + id(call)), '');
+    }
+    fs.writeFileSync(path.join(ledger, 'effect-' + id('never-admitted')), '');
+    const terminal = (call: string, sessionID: string, exit?: number) => ({
+      info: { role: 'assistant', sessionID }, parts: [{ type: 'tool', callID: call, tool: 'bash',
+        state: { status: 'completed', input, output: 'exit 1', metadata: { exit } } }],
+    });
+    const messages = [terminal('owned', session, 1), terminal('no-exit', session), terminal('never-admitted', session, 1),
+      terminal('other-task', session, 1), terminal('owned', 'ses_other', 1), { info: { role: 'user', sessionID: session }, parts: [] }];
+    await hooks['experimental.chat.messages.transform']({}, { messages });
+    expect(loadBuildRecoveryState(steering, session)).toEqual({
+      ambiguous: [id('no-exit'), id('never-admitted')].sort(), failedChecks: [recoveryCheckKey(input)],
+    });
+    expect(loadBuildRecoveryState(steering, 'ses_other')).toEqual({ ambiguous: [], failedChecks: [] });
+  } finally { fs.rmSync(steering, { recursive: true, force: true }); }
+});
+
+it.each([false, true])('ignores a refused quality check and prioritizes the shell review (existing check=%s)', async existing => {
+  const steering = fs.mkdtempSync(path.join(os.tmpdir(), 'build-held-check-'));
+  try {
+    vi.stubEnv('OPENDESKMATE_BUILD_STEERING_DIR', steering);
+    vi.stubEnv('OPENDESKMATE_QUALITY_RECEIPTS', '1');
+    const { hooks } = await setup();
+    const sessionID = 'ses_recovery';
+    const tool = 'mcp__build-runtime-tools__run_quality_checks';
+    if (existing) {
+      const original = { sessionID, callID: 'previous-check', tool };
+      await hooks['tool.execute.before'](original, { args: {} });
+      await hooks['tool.execute.after'](original, { output: '{}' });
+      expect(pendingQualityChecks(steering, sessionID)).toEqual(['all']);
+    }
+    const source = { sessionID, callID: 'first', tool: 'bash' };
+    await hooks['tool.execute.before'](source, { args: { command: 'deploy-release' } });
+    await hooks['tool.execute.after'](source, { metadata: { exit: 2 } });
+    const check = { sessionID, callID: 'held', tool };
+    await expect(hooks['tool.execute.before'](check, { args: {} })).rejects.toThrow('held');
+    await hooks['tool.execute.after'](check, { output: existing ? JSON.stringify({status:'success',checks:[{kind:'test',status:'success'}]}) : '{}' });
+    expect(pendingQualityChecks(steering, sessionID)).toEqual(existing ? ['all'] : []);
+    expect(loadBuildRecoveryState(steering, sessionID).ambiguous).toHaveLength(1);
+    const system: string[] = [];
+    await hooks['experimental.chat.system.transform']({ sessionID }, { system });
+    expect(system).toEqual([expect.stringContaining('take a different action')]);
+  } finally { fs.rmSync(steering, { recursive: true, force: true }); }
+});
+
+it.each([false, true])('repairs only legacy quality failures with a host refusal receipt after shell recovery (earlier turn=%s)', async earlier => {
+  const steering = fs.mkdtempSync(path.join(os.tmpdir(), 'build-legacy-quality-'));
+  try {
+    vi.stubEnv('OPENDESKMATE_BUILD_STEERING_DIR', steering);
+    vi.stubEnv('OPENDESKMATE_QUALITY_RECEIPTS', '1');
+    const { hooks } = await setup();
+    const session = 'ses_build', hash = (value: string) => createHash('sha256').update(value).digest('hex');
+    const ledger = path.join(steering, 'action-recovery', hash(session));
+    const failure = (call: string, kinds: string[]) => recordQualityChecks(steering, session, call, kinds, []);
+    failure('genuine-before', ['lint']);
+    failure('refused', ['all', 'lint']);
+    failure('genuine-after', ['lint']);
+    fs.writeFileSync(path.join(ledger, 'held-' + hash(JSON.stringify([session, 'refused']))), '');
+    expect(loadBuildRecoveryState(steering, session)).toEqual({ ambiguous: [], failedChecks: [] });
+    const part = (callID: string) => ({ type: 'tool', callID, tool: 'build-runtime-tools_run_quality_checks',
+      state: { status: 'error', error: 'Build held this tool before execution.' } });
+    const assistant = { info: { role: 'assistant', sessionID: session }, parts: ['genuine-before', 'refused', 'genuine-after'].map(part) };
+    const user = { info: { role: 'user', sessionID: session }, parts: [] };
+    const messages = earlier ? [assistant, user] : [user, assistant];
+    for (let n = 0; n < 2; n++) await hooks['experimental.chat.messages.transform']({}, { messages });
+    expect(pendingQualityChecks(steering, session)).toEqual(['lint']);
+    expect(fs.readdirSync(ledger).filter(name => name.startsWith('quality-held-')).sort())
+      .toEqual(['all', 'lint'].map(kind => 'quality-held-' + hash(JSON.stringify([session, 'refused', kind]))).sort());
+    // An old pass with no recorded admission cannot clear a later genuine failure.
+    recordQualityChecks(steering, session, 'old-pass', [], ['lint']);
+    expect(pendingQualityChecks(steering, session)).toEqual(['lint']);
+    admitQualityCheck(steering,session,'verified','build-runtime-tools_run_quality_checks',{kinds:['lint']});
+    recordQualityChecks(steering, session, 'verified', [], ['lint']);
+    expect(pendingQualityChecks(steering, session)).toEqual([]);
+  } finally { fs.rmSync(steering, { recursive: true, force: true }); }
 });
 
 it('stops on explicit quota exhaustion once, but allows transient retries in Chat', async () => {

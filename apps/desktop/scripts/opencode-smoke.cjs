@@ -3,13 +3,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const rootDir = path.join(__dirname, '..');
-const cliPath = path.join(
-  rootDir,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'opencode.cmd' : 'opencode'
-);
+const manifest = require.resolve('opencode-ai/package.json');
+const cliPath = path.resolve(path.dirname(manifest), require(manifest).bin.opencode);
 
 if (!fs.existsSync(cliPath)) {
   console.error('[smoke] OpenCode CLI not found at:', cliPath);
@@ -56,7 +51,7 @@ const env = {
 };
 
 const args = [
-  'run',
+  'run', '--standalone',
   'Reply with exactly: ok',
   '--format',
   'json',
@@ -68,25 +63,7 @@ const args = [
 
 console.log('[smoke] Running:', cliPath, args.join(' '));
 
-let child;
-if (process.platform === 'win32') {
-  const quoteCmdArg = (value) => {
-    if (!/[ \t"]/g.test(value)) return value;
-    return `"${value.replace(/"/g, '""')}"`;
-  };
-  const quotedArgs = args.map(quoteCmdArg).join(' ');
-  const commandLine = `"${cliPath}" ${quotedArgs}`;
-  child = spawn(commandLine, {
-    env,
-    stdio: 'inherit',
-    shell: true,
-  });
-} else {
-  child = spawn(cliPath, args, {
-    env,
-    stdio: 'inherit',
-  });
-}
+const child = spawn(cliPath, args, { env, windowsHide: true, stdio: 'inherit' });
 
 child.on('exit', (code) => {
   if (fs.existsSync(configPath)) {

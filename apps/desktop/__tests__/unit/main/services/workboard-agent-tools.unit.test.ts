@@ -152,9 +152,11 @@ describe('workboard agent tools', () => {
     expect(() => workboard.executeWorkboardAgentTool('update', {
       itemId, acceptanceCriteria: [{ ...criterion, evidence: { kind: 'workboard', itemId: otherReview.id } }],
     })).toThrow(/this project/);
+    const testReview = usageProjects.createUsageProjectWorkItem({usageProjectId:projectId,title:'Assess CI results'});
+    workboard.executeWorkboardAgentTool('complete', { itemId:testReview.id });
     workboard.executeWorkboardAgentTool('update', {
       itemId, acceptanceCriteria: [
-        { ...criterion, evidence: { kind: 'test', url: 'https://ci.example/runs/12' } },
+        { ...criterion, evidence: { kind: 'workboard', itemId:testReview.id } },
         { text: 'Changes reviewed', evidence: { kind: 'workboard', itemId: review.id } },
       ],
     });
@@ -166,11 +168,11 @@ describe('workboard agent tools', () => {
     workboard.executeWorkboardAgentTool('complete', { itemId: review.id });
     expect(() => workboard.executeWorkboardAgentTool('complete', { itemId })).toThrow(/linked review changed/);
     usageProjects.updateUsageProjectWorkItem(itemId, { acceptanceCriteria: getItem().acceptanceCriteria!.map(row =>
-      row.evidence?.kind === 'workboard' ? { ...row, reviewRequest: { reviewer: 'Sam', verdict: 'pass' as const } } : row) }, true);
+      row.evidence?.kind === 'workboard' && row.evidence.itemId === review.id ? { ...row, reviewRequest: { reviewer: 'Sam', verdict: 'pass' as const } } : row) }, true);
     workboard.executeWorkboardAgentTool('complete', { itemId });
     expect(getItem().completedAt).toBeTruthy();
     expect(getItem().acceptanceCriteria).toMatchObject([
-      { ...criterion, evidence: { kind: 'test', url: 'https://ci.example/runs/12' } },
+      { ...criterion, evidence: { kind: 'workboard', itemId:testReview.id } },
       { id: expect.any(String), text: 'Changes reviewed', evidence: { kind: 'workboard', itemId: review.id } },
     ]);
     expect(() => usageProjects.updateUsageProjectWorkItem(review.id, { usageProjectId: other.id })).toThrow(/links/);
@@ -213,7 +215,7 @@ describe('workboard agent tools', () => {
     const revised = { ...initial, evidence: { kind: 'review' as const, url: 'https://review.example/versions/2' } };
     expect(vote('Grace', 'pass', revised).acceptanceCriteria![0].reviews).toHaveLength(1);
     vote('Ada', 'pass', revised);
-    expect(workboard.executeWorkboardAgentTool('complete', { itemId: item.id }).item).toMatchObject({ completedAt: expect.any(String) });
+    expect(() => workboard.executeWorkboardAgentTool('complete', { itemId: item.id })).toThrow(/successful GitHub Actions/);
   });
 
   it('lists and shows boards without mutating item content', async () => {

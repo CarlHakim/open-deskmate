@@ -1,3 +1,4 @@
+import { displays, useRichPreference } from './rich/context';
 import { ChevronRight, ListTree } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -18,19 +19,28 @@ const visibilityLabels: Record<ActivityBubbleVisibility, string> = {
 
 export function ChatActivityBubbleSetting({ agentId }: { agentId?: string | null }) {
   const visibility = useActivityBubbleVisibility('chat', agentId);
+  const answers = useRichPreference('chat', agentId);
   return (
+    <><label className="flex items-center justify-between gap-3 text-xs font-medium">
+      Rich answers
+      <select value={answers.display} className="min-w-0 rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+        onChange={event => answers.change(event.target.value)}>
+        {Object.entries(displays).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>
     <label className="flex items-center justify-between gap-3 text-xs font-medium">
       Activity bubbles
       <select value={visibility} className="min-w-0 rounded-md border border-border bg-background px-2 py-1.5 text-xs"
         onChange={event => setActivityBubbleVisibility('chat', agentId, normalizeActivityBubbleVisibility(event.target.value))}>
         {Object.entries(visibilityLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
-    </label>
+    </label></>
   );
 }
 
 export function BuildActivityBubbleMenu({ agentId }: { agentId?: string | null }) {
   const visibility = useActivityBubbleVisibility('build', agentId);
+  const answers = useRichPreference('build', agentId);
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
@@ -44,6 +54,12 @@ export function BuildActivityBubbleMenu({ agentId }: { agentId?: string | null }
         <DropdownMenuRadioGroup value={visibility}
           onValueChange={value => setActivityBubbleVisibility('build', agentId, normalizeActivityBubbleVisibility(value))}>
           {Object.entries(visibilityLabels).map(([value, label]) => (
+            <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuLabel className="mt-1 border-t">Rich answers</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={answers.display} onValueChange={answers.change}>
+          {Object.entries(displays).map(([value,label]) => (
             <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

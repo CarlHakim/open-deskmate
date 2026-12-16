@@ -1,6 +1,10 @@
 import type { HarnessRunObservation, HarnessRunComparison, HarnessModelEffect } from './harness-comparison';
-export type HarnessCandidateKind = 'prompt' | 'settings' | 'source' | 'wording' | 'layout';
+export type HarnessCandidateKind = 'prompt' | 'settings' | 'source' | 'wording' | 'layout' | 'delegation';
 export type HarnessLabCommand =
+  | { action:'answerShown'; trialId:string; publication:string }
+  | { action: 'prepareSeries'; maxTokens: number; maxGenerations: number; noGainLimit: number }
+  | { action: 'runSeries' | 'resumeSeries' | 'cancelSeries'; seriesId: string }
+  | { action: 'grantSeriesDeployment'; enabled: boolean }
   | { action: 'listRecorded' }
   | { action: 'prepareModelComparison'; trialId:string; tokenLimit:number }
   | { action: 'recordBuilds'; enabled: boolean }
@@ -26,6 +30,8 @@ export interface HarnessProposalEvidence {
   omitted: number;
 }
 export interface HarnessProposal {
+  origin?: 'observed Build failure' | 'development trial evidence' | 'independent exploration';
+  references?: string[];
   surface: string;
   rationale: string;
   alternative: string;
@@ -36,6 +42,8 @@ export interface HarnessProposal {
 }
 
 export interface HarnessLabTrial {
+  evaluatorStatus?: 'current' | 'previous release' | 'grader changed';
+  liveAnswer?: {arm:'baseline'|'candidate'; family:string; text:string; publication:string};
   canResume?: boolean;
   runDeadline?: number;
   statistics?: HarnessStatistics;
@@ -98,6 +106,9 @@ export interface HarnessLabTrial {
 }
 
 export interface HarnessLabView {
+  automation?: HarnessExperimentSeries;
+  discovery?: Array<{ title: string; origin: NonNullable<HarnessProposal['origin']>; references: string[]; kind: HarnessCandidateKind; value: string }>;
+  deploymentGranted?: boolean;
   consentExpiresAt?: string;
   specialistRouting?:{cases:number;correct:number;fallbackCorrect:number;forbidden:number;fallbackForbidden:number};
   skillSelection?: { cases:number; precisionAtTwo:number; recallAtTwo:number };
@@ -110,6 +121,7 @@ export interface HarnessLabView {
   sourceAvailable: boolean;
   sourceIssue?: string;
   liveIssue?: string;
+  delegationIssue?: string;
   model: string;
   baseSource: string;
   suggestedSource: string;
@@ -125,9 +137,27 @@ export interface HarnessLabView {
   labBaselineId?: string;
   diagnosis?: string;
 }
+export interface HarnessExperimentSeries {
+  id: string;
+  state: 'prepared' | 'running' | 'paused' | 'finished' | 'cancelled';
+  maxTokens: number;
+  maxGenerations: number;
+  noGainLimit: number;
+  noGains: number;
+  spent: number;
+  reserved: number;
+  reason: string;
+  winner?: string;
+  steps: Array<{ trialId: string; hypothesis: string; kind: HarnessCandidateKind; state: string; promoted?: boolean; applied?: boolean }>;
+}
 export interface HarnessArmCost {
+  taskMetrics?: HarnessArmTaskMetrics;
   calls: number; tokens: number; missing: number; toolRetries: number;
   cached: number; cacheUnknown: number; p50Ms: number | null; p95Ms: number | null;
+}
+export interface HarnessArmTaskMetrics {
+  attempts:number; verified:number; timedAnswers:number; firstAnswerMs:number|null; shownAnswers:number; firstVisibleMs:number|null; verifiedMs:number|null;
+  tokensPerSuccess:number|null; missedOutputs:number; duplicateWrites:number; children:number; interrupted:number;
 }
 export interface HarnessFamilyResult {
   family: string; scored: number; mandatory: number; gains: number; losses: number; ties: number;
@@ -135,6 +165,7 @@ export interface HarnessFamilyResult {
   baseline: HarnessArmCost; candidate: HarnessArmCost;
 }
 export interface HarnessStatistics {
+  taskMetrics?: {baseline:HarnessArmTaskMetrics; candidate:HarnessArmTaskMetrics};
   sealed: boolean; attemptedCriteria: number; families: HarnessFamilyResult[];
   confirmation?: { wins: number; losses: number; ties: number; pValue: number; lowerBound: number; winShare: number | null };
 }

@@ -1,3 +1,4 @@
+import { hasMessagingRecipient } from '../services/messaging-permissions';
 import type { GatewayConnectorExtensionId, PermissionRequest } from '@accomplish/shared';
 import { sendConnectorOutboundMessage } from '../services/connector-outbound';
 import type { GatewayRouteContext } from './task-dispatch-runtime';
@@ -37,26 +38,13 @@ export function toPermissionRequest(input: unknown): PermissionRequest | null {
   return request;
 }
 
-function formatPermissionPromptForConnector(request: PermissionRequest): string {
-  const headline = request.type === 'file'
-    ? `Permission needed: ${String(request.fileOperation || 'file').toUpperCase()} ${request.filePath || ''}`.trim()
-    : `Permission needed: ${request.question || `Allow ${request.toolName || 'this action'}?`}`;
-  const targetLine = request.targetPath ? `Target: ${request.targetPath}` : '';
-  const previewLine = request.contentPreview ? `Preview: ${request.contentPreview}` : '';
-  return [
-    headline,
-    targetLine,
-    previewLine,
-    'Reply: a=allow, d=deny, aa=allow-all-task.',
-    'If multiple pending, use index: a2 / d2 / aa2 (1 = latest).',
-    'Example: reply `a` now.',
-  ].filter(Boolean).join('\n');
-}
-
 export async function sendGatewayPermissionPrompt(params: {
   route?: GatewayRouteContext;
   request: PermissionRequest;
 }): Promise<void> {
+  // The pending-request handler notifies bound messengers through their
+  // original reply path. Other gateway sources have no trusted remote identity.
+  if (hasMessagingRecipient(params.request.taskId)) return;
   const route = params.route;
   if (!route?.channel || !route.peerKind || !route.peerId) return;
   const connectorId = asGatewayConnectorId(route.channel);
@@ -68,9 +56,9 @@ export async function sendGatewayPermissionPrompt(params: {
       accountId: route.accountId,
       targetId: route.peerId,
       targetKind: route.peerKind,
-      text: formatPermissionPromptForConnector(params.request),
+      text: 'This task needs a decision. Review it in OpenDeskMate on the PC.',
     });
-  } catch (error) {
-    console.warn('[TaskDispatch] Failed to send connector permission prompt:', error);
+  } catch {
+    console.warn('[TaskDispatch] Review this permission on the desktop. The notification failed.');
   }
 }

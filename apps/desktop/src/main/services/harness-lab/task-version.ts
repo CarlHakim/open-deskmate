@@ -50,6 +50,16 @@ async function readBuildHarness(taskId: string, config: TaskConfig, pinOnly: boo
   store.invalidatePin(taskId, context.scope, Boolean(actual));
 }
 
+export async function observeAppVisit(taskId: string, config: TaskConfig, input: unknown) {
+  if (!config.buildMode || config.privacyMode === 'incognito') return;
+  try {
+    const store = recordedBuilds();
+    if (!store?.interested(config)) return;
+    const { enabledBrowserApp } = await import('../app-connector-awareness');
+    if (enabledBrowserApp(config.agentId || 'main',input)) store.connectorAttempt(taskId,'browser');
+  } catch { /* Optional local metrics never affect tool execution. */ }
+}
+
 export function watchBuildCanary(taskId: string, config: TaskConfig) {
   const context = taskScope(taskId, config);
   if (!context) return;

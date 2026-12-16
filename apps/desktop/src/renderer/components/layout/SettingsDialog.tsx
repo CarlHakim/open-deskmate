@@ -1,5 +1,9 @@
+import { BuildBudgetDefaults } from '@/components/build/BuildBudgetEditor';
 'use client';
 
+import { PermissionPolicyPanel } from './PermissionPolicyPanel';
+import { ProviderConnection, ProviderHeader, ProviderMark } from '../ProviderConnection';
+import { SubscriptionAccounts, subscriptionPlans } from '../SubscriptionAccounts';
 import { ExperienceSettings } from '../chat/ExperienceSettings';
 
 import {
@@ -30,6 +34,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  BookOpen, Gauge, Pencil, Plus, Server, Compass, Play, RefreshCw,
   Activity,
   Trash2,
   CheckCircle2,
@@ -62,6 +67,7 @@ import {
   Shield,
   Smartphone,
   Sparkles,
+  Layers,
   type LucideIcon,
   Cloud,
   Mail,
@@ -128,30 +134,19 @@ import type {
   AgentChatRecallMode,
   AppConnectorExtensionState,
   AppConnectorRuntimeStatus,
-  AppConnectorRuntimeTestResult,
-  DiscordConnectorConfig,
-  DiscordConnectorStatus,
-  DiscordPairingRequest,
   GatewayPeerKind,
-  TelegramConnectorConfig,
-  TelegramConnectorStatus,
-  TelegramPairingRequest,
   VoiceWakeConfig,
   NodePairingList,
   GatewayConfig,
-  GatewayConnectorRuntimeDiscoveryItem,
   GatewayConnectorDiscoverySnapshot,
   GatewayConnectorExtensionState,
   GatewayConnectorRuntimeStatus,
-  GatewayConnectorRuntimeTestResult,
   GatewayRouteBinding,
   GatewayRunRecord,
   GatewayRuntimeStatus,
   GatewaySessionRecord,
   UsagePricingSettings,
   UsagePricingAutofillResult,
-  UsageBudgetSettings,
-  UsageBudgetStatus,
   ChatToolCompatibilityCheckResult,
   UserSkillAssistantAskResponse,
   UserSkillCuratorRunRecord,
@@ -179,28 +174,26 @@ import { useAttachmentStore } from '@/stores/attachmentStore';
 import { emitSelectedModelChanged } from '@/lib/selected-model-events';
 import { isAgentCharacterAvatar } from '@/lib/agent-character-gallery';
 import { CHAT_BACKGROUNDS, DEFAULT_CHAT_BACKGROUND_ID } from '@/lib/chat-backgrounds';
+import { VoicePanel } from './VoicePanel';
+import { SkillActions, SkillsPanel } from './SkillsPanel';
+import { AutomationsPanel, frequency } from './AutomationsPanel';
+import { AgentWorkspace, type AgentTab } from './AgentWorkspace';
 import AgentAvatarPicker, { AgentAvatarIcon } from './AgentAvatarPicker';
 import { DeferredSearchAuditDialog } from './DeferredDialogs';
 import {
   AGENT_FALLBACK_MODEL,
   API_KEY_PROVIDER_LABEL_OVERRIDES,
-  BRIDGE_GATEWAY_RUNTIME_CONNECTOR_IDS,
-  CONNECTOR_METADATA_TEMPLATE_BY_ID,
   CUSTOM_PROVIDER_ID_RE,
   CUSTOM_PROVIDER_MODELS_FORMAT_HELPER,
   extractNodeText,
-  FIRST_PARTY_GATEWAY_CONNECTOR_IDS,
   formatAllowlist,
   formatIsoDateTime,
   getSettingsSectionKey,
-  getGatewayConnectorMetadataValue,
   KNOWN_API_KEY_FORMATS,
   NODE_BADGE_COLORS,
   NODE_BADGE_ICONS,
   parseAllowlist,
   parseCustomProviderModels,
-  parseGatewayConnectorMetadata,
-  parseTruthy,
   PROVIDER_NAME_BY_ID,
   REQUIRED_SKILLS,
   SETTINGS_SECTION_EXPANDED_STORAGE_KEY,
@@ -325,6 +318,35 @@ const AGENT_BUILDER_TOOLSET_OPTIONS: Array<{ id: ToolsetId; label: string; descr
   },
 ];
 
+function AgentToolsetPicker({ ids, onChange }: { ids: ToolsetId[]; onChange: (ids: ToolsetId[]) => void }) {
+  return (
+    <div className="grid gap-2 sm:grid-cols-2">
+      {AGENT_BUILDER_TOOLSET_OPTIONS.map((option) => {
+        const selected = ids.includes(option.id);
+        return (
+          <label
+            key={option.id}
+            className={`flex items-start gap-3 rounded-md border px-3 py-2 text-sm ${
+              selected ? 'border-primary/50 bg-primary/10' : 'border-border/60 bg-background'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={(e) => onChange(e.target.checked ? [...ids, option.id] : ids.filter(id => id !== option.id))}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="block font-medium text-foreground">{option.label}</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">{option.description}</span>
+            </span>
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
 function getAvatarFrameClass(frame: AgentAvatarFrameOption | string | undefined): string {
   if (frame === 'circle') return 'rounded-full';
   if (frame === 'badge') return 'rounded-2xl ring-2 ring-offset-2 ring-offset-background';
@@ -380,7 +402,7 @@ const SETTINGS_SECTION_SEARCH_KEYWORDS: Record<string, string[]> = {
     'model override',
   ],
   Startup: ['startup', 'launch', 'background'],
-  'Build Mode Safety': ['build', 'diff', 'auto apply', 'approval', 'safety'],
+  'Build Mode Safety': ['token', 'allowance', 'budget', 'unlimited', 'build', 'diff', 'auto apply', 'approval', 'safety'],
   'Execution Profiles': ['execution profile', 'local windows', 'ssh', 'docker', 'cloud worker', 'remote'],
   'Workspace Defaults': ['workspace', 'folder', 'default path'],
   'Memory (User Context)': ['memory', 'user.md', 'memory.md', 'daily memory', 'snapshots', 'learning history'],
@@ -420,16 +442,16 @@ const SETTINGS_SECTION_VISUALS: Record<string, SettingsSectionVisual> = {
     iconClass: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-500',
   },
   'Saved Prompts & Recipes': {
-    Icon: FileText,
+    Icon: BookOpen,
     accentClass: 'bg-cyan-500',
     headerClass: 'bg-cyan-500/10',
     iconClass: 'border-cyan-500/25 bg-cyan-500/10 text-cyan-500',
   },
   Skills: {
-    Icon: Sparkles,
-    accentClass: 'bg-violet-500',
-    headerClass: 'bg-violet-500/10',
-    iconClass: 'border-violet-500/25 bg-violet-500/10 text-violet-500',
+    Icon: Layers,
+    accentClass: 'bg-primary',
+    headerClass: 'bg-primary/10',
+    iconClass: 'border-primary/25 bg-primary/10 text-primary',
   },
   Plugins: {
     Icon: Puzzle,
@@ -516,10 +538,10 @@ const SETTINGS_SECTION_VISUALS: Record<string, SettingsSectionVisual> = {
     iconClass: 'border-red-500/25 bg-red-500/10 text-red-500',
   },
   'Permission Policy': {
-    Icon: Lock,
-    accentClass: 'bg-red-500',
-    headerClass: 'bg-red-500/10',
-    iconClass: 'border-red-500/25 bg-red-500/10 text-red-500',
+    Icon: Shield,
+    accentClass: 'bg-sky-500',
+    headerClass: 'bg-sky-500/10',
+    iconClass: 'border-sky-500/25 bg-sky-500/10 text-sky-500',
   },
   Developer: {
     Icon: Bug,
@@ -1121,7 +1143,7 @@ function renderMessagingConnectorIcon(connectorId: string): ReactNode {
     case 'telegram':
       return <SiTelegram className={`${iconClass} text-[#26A5E4]`} aria-hidden="true" />;
     case 'slack':
-      return <SiSlack className={`${iconClass} text-[#4A154B]`} aria-hidden="true" />;
+      return <SiSlack className={`${iconClass} text-[#4A154B] dark:text-fuchsia-400`} aria-hidden="true" />;
     case 'matrix':
       return <SiMatrix className={iconClass} aria-hidden="true" />;
     case 'mattermost':
@@ -1154,38 +1176,6 @@ function renderMessagingConnectorIcon(connectorId: string): ReactNode {
   }
 }
 
-function resolveGatewayConnectorRuntimeMode(
-  connectorId: string,
-  runtimeStatus?: GatewayConnectorRuntimeStatus | null
-): GatewayConnectorRuntimeStatus['mode'] {
-  const explicitMode = runtimeStatus?.mode;
-  if (explicitMode === 'native' || explicitMode === 'first-party' || explicitMode === 'external-bridge') {
-    return explicitMode;
-  }
-  if (connectorId === 'discord' || connectorId === 'telegram') {
-    return 'native';
-  }
-  if (BRIDGE_GATEWAY_RUNTIME_CONNECTOR_IDS.has(connectorId)) {
-    return 'external-bridge';
-  }
-  return 'first-party';
-}
-
-function formatGatewayConnectorRuntimeLabel(
-  connectorId: string,
-  runtimeStatus?: GatewayConnectorRuntimeStatus | null
-): string {
-  const mode = resolveGatewayConnectorRuntimeMode(connectorId, runtimeStatus);
-  if (runtimeStatus) {
-    if (mode === 'native') return runtimeStatus.running ? 'Native runtime on' : 'Native runtime off';
-    if (mode === 'external-bridge') return runtimeStatus.running ? 'External bridge on' : 'External bridge off';
-    return runtimeStatus.running ? 'First-party runtime on' : 'First-party runtime off';
-  }
-  if (mode === 'native') return 'Native runtime';
-  if (mode === 'external-bridge') return 'External bridge';
-  return 'First-party runtime';
-}
-
 function renderAppConnectorIcon(connectorId: string): ReactNode {
   const iconClass = 'h-4 w-4 shrink-0';
   switch (connectorId) {
@@ -1198,7 +1188,7 @@ function renderAppConnectorIcon(connectorId: string): ReactNode {
     case 'github':
       return <SiGithub className={iconClass} aria-hidden="true" />;
     case 'slack':
-      return <SiSlack className={`${iconClass} text-[#4A154B]`} aria-hidden="true" />;
+      return <SiSlack className={`${iconClass} text-[#4A154B] dark:text-fuchsia-400`} aria-hidden="true" />;
     case 'dropbox':
       return <SiDropbox className={`${iconClass} text-[#0061FF]`} aria-hidden="true" />;
     case 'canva':
@@ -1297,6 +1287,9 @@ function stripOllamaModelPrefix(modelId: string): string {
   return trimmed.toLowerCase().startsWith('ollama/') ? trimmed.slice('ollama/'.length) : trimmed;
 }
 
+const UsageEstimateSettingsPanel = lazy(() => import('./UsageEstimateSettingsPanel'));
+const MessagingConnectorSettingsPanel = lazy(() => import('./MessagingConnectorSettingsPanel'));
+const AppConnectorSettingsPanel = lazy(() => import('./AppConnectorSettingsPanel'));
 const PromptLibrarySettingsPanel = lazy(() => import('./PromptLibrarySettingsPanel'));
 
 function SettingsSectionContent({ active, heading, load, children }: {
@@ -1332,7 +1325,17 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     deleteAgent,
   } = useAgentStore();
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
-  const [apiKey, setApiKey] = useState('');
+  const [keyEditorOpen, setKeyEditorOpen] = useState(false);
+  const customPanel = useRef<HTMLDetailsElement>(null);
+  const openCustomPanel = () => {
+    if (!customPanel.current) return;
+    customPanel.current.open = true;
+    requestAnimationFrame(() => {
+      customPanel.current?.scrollIntoView?.({ block: 'start' });
+      const field = customProviderIdInputRef.current;
+      (field?.disabled ? customProviderNameInputRef.current : field)?.focus({ preventScroll: true });
+    });
+  };
   const [provider, setProvider] = useState('anthropic');
   const [modelProviders, setModelProviders] = useState<ProviderConfig[]>(DEFAULT_PROVIDERS);
   const [customModelProviders, setCustomModelProviders] = useState<ProviderConfig[]>([]);
@@ -1558,6 +1561,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   }>>([]);
   const [savedRuntimeHooksSnapshot, setSavedRuntimeHooksSnapshot] = useState('{\n  "hooks": []\n}\n');
   const runtimeHooksTextRef = useRef<HTMLTextAreaElement | null>(null);
+  const [policyReadFailed, setPolicyReadFailed] = useState(false);
   const [permissionPolicyLoading, setPermissionPolicyLoading] = useState(false);
   const [permissionPolicySaving, setPermissionPolicySaving] = useState(false);
   const [permissionPolicyError, setPermissionPolicyError] = useState<string | null>(null);
@@ -1571,6 +1575,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [permissionPolicyBlockedToolNames, setPermissionPolicyBlockedToolNames] = useState('');
   const [permissionPolicyAuditMaxEntries, setPermissionPolicyAuditMaxEntries] = useState('200');
   const [permissionPolicyAuditLoading, setPermissionPolicyAuditLoading] = useState(false);
+  const [auditDisplayLimit, setAuditDisplayLimit] = useState(12);
   const [permissionPolicyAuditQuery, setPermissionPolicyAuditQuery] = useState('');
   const [permissionPolicyAuditOriginFilter, setPermissionPolicyAuditOriginFilter] = useState<'all' | PermissionPolicyAuditOrigin>('all');
   const [permissionPolicyAuditDecisionFilter, setPermissionPolicyAuditDecisionFilter] = useState<'all' | PermissionPolicyAction>('all');
@@ -1647,6 +1652,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [agentAlwaysOnEnabled, setAgentAlwaysOnEnabled] = useState(false);
   const [agentWorkboardDispatchEnabled, setAgentWorkboardDispatchEnabled] = useState(false);
   const [agentWorkboardDispatchProjectIds, setAgentWorkboardDispatchProjectIds] = useState<string[]>([]);
+  const [agentToolsetIds, setAgentToolsetIds] = useState<ToolsetId[]>(AGENT_BUILDER_DEFAULT_TOOLSET_IDS);
   const [agentDeferredToolDiscoveryEnabled, setAgentDeferredToolDiscoveryEnabled] = useState(false);
   const [agentSkillAutomationMode, setAgentSkillAutomationMode] = useState<'automatic' | 'approval' | 'off'>('automatic');
   const [agentMemoryWriteMode, setAgentMemoryWriteMode] = useState<'automatic' | 'approval' | 'off'>('automatic');
@@ -1699,7 +1705,24 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [chatToolCompatibilityRunningAgentId, setChatToolCompatibilityRunningAgentId] = useState<string | null>(null);
   const [chatToolCompatibilityResult, setChatToolCompatibilityResult] = useState<ChatToolCompatibilityCheckResult | null>(null);
   const [chatToolCompatibilityError, setChatToolCompatibilityError] = useState<string | null>(null);
-  const [agentBuilderExpanded, setAgentBuilderExpanded] = useState(true);
+  const [agentBuilderExpanded, setAgentBuilderExpanded] = useState(false);
+  const [builderPaused, setBuilderPaused] = useState(false);
+  const [creatingAgentProfile, setCreatingAgentProfile] = useState(false);
+  const [workspaceAgentId, setWorkspaceAgentId] = useState<string | null>(null);
+  const [compatibilityAgentId, setCompatibilityAgentId] = useState<string | null>(null);
+  const [agentWorkspaceTab, setAgentWorkspaceTab] = useState<AgentTab>('overview');
+  const workspaceAgent = agents.find(agent => agent.id === (agentFormId ?? workspaceAgentId))
+    ?? agents.find(agent => agent.id === activeAgentId) ?? agents[0];
+  const workspaceHeartbeat = !workspaceAgent?.heartbeatEnabled ? 'Disabled'
+    : workspaceAgent.heartbeatScheduleMode === 'daily'
+      ? `Daily at ${workspaceAgent.heartbeatDailyTime || AGENT_HEARTBEAT_DEFAULT_DAILY_TIME}`
+      : `Every ${workspaceAgent.heartbeatIntervalMinutes ?? Math.max(1, Math.round((workspaceAgent.heartbeatIntervalSeconds ?? AGENT_HEARTBEAT_DEFAULT_INTERVAL_MINUTES * 60) / 60))} min`;
+  const selectWorkspaceAgent = (id: string) => {
+    setWorkspaceAgentId(id);
+    setAgentWorkspaceTab('overview');
+    setAgentError(null);
+    setAgentBuilderStatus(null);
+  };
   const [agentBuilderStepIndex, setAgentBuilderStepIndex] = useState(0);
   const [agentBuilderCloneSourceId, setAgentBuilderCloneSourceId] = useState('');
   const [agentBuilderName, setAgentBuilderName] = useState('');
@@ -1785,6 +1808,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     bindMode: 'localhost' | 'all';
     port: number;
   } | null>(null);
+  const [advancedSchedule, setAdvancedSchedule] = useState(false);
   const [schedules, setSchedules] = useState<ScheduledTask[]>([]);
   const [loadingSchedules, setLoadingSchedules] = useState(true);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
@@ -1821,10 +1845,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [usageAutofillResult, setUsageAutofillResult] = useState<UsagePricingAutofillResult | null>(null);
   const [usageAutofillOverwrite, setUsageAutofillOverwrite] = useState(false);
   const [usageAutofillTargets, setUsageAutofillTargets] = useState<Set<string>>(new Set());
-  const [usageBudgets, setUsageBudgets] = useState<UsageBudgetSettings | null>(null);
-  const [usageBudgetStatuses, setUsageBudgetStatuses] = useState<UsageBudgetStatus[]>([]);
-  const [usageBudgetSaving, setUsageBudgetSaving] = useState(false);
-  const usageBudgetAmountInputRef = useRef<HTMLInputElement | null>(null);
+  const [pricingDirty, setPricingDirty] = useState(false);
+  const [pricingSavedAt, setPricingSavedAt] = useState('');
   const [expandedSettingsSections, setExpandedSettingsSections] = useState<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') return {};
     try {
@@ -1942,82 +1964,9 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     }
   }, []);
 
-  const [discordStatus, setDiscordStatus] = useState<DiscordConnectorStatus | null>(null);
-  const [discordTokenSet, setDiscordTokenSet] = useState(false);
-  const [discordTokenInput, setDiscordTokenInput] = useState('');
-  const [discordEnabled, setDiscordEnabled] = useState(false);
-  const [discordDmPolicy, setDiscordDmPolicy] = useState<'pairing' | 'open' | 'disabled'>('pairing');
-  const [discordRequireMention, setDiscordRequireMention] = useState(true);
-  const [discordCommandPrefix, setDiscordCommandPrefix] = useState('!desk');
-  const [discordChannelAllowlist, setDiscordChannelAllowlist] = useState('');
-  const [discordGuildAllowlist, setDiscordGuildAllowlist] = useState('');
-  const [discordDmAllowlist, setDiscordDmAllowlist] = useState('');
-  const [discordAgentId, setDiscordAgentId] = useState('');
-  const [discordSaving, setDiscordSaving] = useState(false);
-  const [discordTokenSaving, setDiscordTokenSaving] = useState(false);
-  const [discordError, setDiscordError] = useState<string | null>(null);
-  const [discordPairingRequests, setDiscordPairingRequests] = useState<DiscordPairingRequest[]>([]);
-  const [discordPairingLoading, setDiscordPairingLoading] = useState(false);
-  const [discordPairingApproving, setDiscordPairingApproving] = useState<string | null>(null);
-  const [discordPairingCopied, setDiscordPairingCopied] = useState<string | null>(null);
-  const discordTokenInputRef = useRef<HTMLInputElement | null>(null);
-  const discordCommandPrefixRef = useRef<HTMLInputElement | null>(null);
-  const discordChannelAllowlistRef = useRef<HTMLTextAreaElement | null>(null);
-  const discordGuildAllowlistRef = useRef<HTMLTextAreaElement | null>(null);
-  const discordDmAllowlistRef = useRef<HTMLTextAreaElement | null>(null);
-
-  const [telegramStatus, setTelegramStatus] = useState<TelegramConnectorStatus | null>(null);
-  const [telegramTokenSet, setTelegramTokenSet] = useState(false);
-  const [telegramTokenInput, setTelegramTokenInput] = useState('');
-  const [telegramEnabled, setTelegramEnabled] = useState(false);
-  const [telegramDmPolicy, setTelegramDmPolicy] = useState<'pairing' | 'open' | 'disabled'>('pairing');
-  const [telegramRequireMention, setTelegramRequireMention] = useState(true);
-  const [telegramCommandPrefix, setTelegramCommandPrefix] = useState('/desk');
-  const [telegramChannelAllowlist, setTelegramChannelAllowlist] = useState('');
-  const [telegramGroupAllowlist, setTelegramGroupAllowlist] = useState('');
-  const [telegramDmAllowlist, setTelegramDmAllowlist] = useState('');
-  const [telegramAgentId, setTelegramAgentId] = useState('');
-  const [telegramSaving, setTelegramSaving] = useState(false);
-  const [telegramTokenSaving, setTelegramTokenSaving] = useState(false);
-  const [telegramError, setTelegramError] = useState<string | null>(null);
-  const [telegramPairingRequests, setTelegramPairingRequests] = useState<TelegramPairingRequest[]>([]);
-  const [telegramPairingLoading, setTelegramPairingLoading] = useState(false);
-  const [telegramPairingApproving, setTelegramPairingApproving] = useState<string | null>(null);
-  const [telegramPairingCopied, setTelegramPairingCopied] = useState<string | null>(null);
-  const telegramTokenInputRef = useRef<HTMLInputElement | null>(null);
-  const telegramCommandPrefixRef = useRef<HTMLInputElement | null>(null);
-  const telegramChannelAllowlistRef = useRef<HTMLTextAreaElement | null>(null);
-  const telegramGroupAllowlistRef = useRef<HTMLTextAreaElement | null>(null);
-  const telegramDmAllowlistRef = useRef<HTMLTextAreaElement | null>(null);
-
   const [voiceWakeConfig, setVoiceWakeConfigState] = useState<VoiceWakeConfig | null>(null);
-  const [voiceWakeEnabled, setVoiceWakeEnabled] = useState(false);
-  const [voiceWakeAutoStart, setVoiceWakeAutoStart] = useState(false);
-  const [voiceWakeTriggers, setVoiceWakeTriggers] = useState('');
-  const [voiceWakeSaving, setVoiceWakeSaving] = useState(false);
   const [voiceWakeError, setVoiceWakeError] = useState<string | null>(null);
   const [voiceWakeAccessKeySet, setVoiceWakeAccessKeySet] = useState(false);
-  const [voiceWakeAccessKeyInput, setVoiceWakeAccessKeyInput] = useState('');
-  const [voiceWakeAccessKeySaving, setVoiceWakeAccessKeySaving] = useState(false);
-  const [voiceWakeTalkModeEnabled, setVoiceWakeTalkModeEnabled] = useState(true);
-  const [voiceWakeAutoSubmit, setVoiceWakeAutoSubmit] = useState(false);
-  const [voiceWakeInsertMode, setVoiceWakeInsertMode] = useState<'append' | 'replace'>('append');
-  const [voiceWakeStopPhrases, setVoiceWakeStopPhrases] = useState('');
-  const [voiceWakeSilenceMs, setVoiceWakeSilenceMs] = useState('900');
-  const [voiceWakeEarconEnabled, setVoiceWakeEarconEnabled] = useState(true);
-  const [voiceWakeSttEngine, setVoiceWakeSttEngine] = useState<'web-speech' | 'whisper'>('whisper');
-  const [voiceWakeWhisperBinPath, setVoiceWakeWhisperBinPath] = useState('');
-  const [voiceWakeWhisperModelPath, setVoiceWakeWhisperModelPath] = useState('');
-  const [voiceWakeWhisperLanguage, setVoiceWakeWhisperLanguage] = useState('en');
-  const [voiceWakeFormVersion, setVoiceWakeFormVersion] = useState(0);
-  const voiceWakeAccessKeyInputRef = useRef<HTMLInputElement | null>(null);
-  const voiceWakeTriggersRef = useRef<HTMLTextAreaElement | null>(null);
-  const voiceWakeStopPhrasesRef = useRef<HTMLTextAreaElement | null>(null);
-  const voiceWakeSilenceMsRef = useRef<HTMLInputElement | null>(null);
-  const voiceWakeWhisperBinPathRef = useRef<HTMLInputElement | null>(null);
-  const voiceWakeWhisperModelPathRef = useRef<HTMLInputElement | null>(null);
-  const voiceWakeWhisperLanguageRef = useRef<HTMLInputElement | null>(null);
-
   const [nodePairing, setNodePairing] = useState<NodePairingList | null>(null);
   const [nodePairingLoading, setNodePairingLoading] = useState(false);
   const [nodePairingApproving, setNodePairingApproving] = useState<string | null>(null);
@@ -2404,103 +2353,14 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [gatewayConnectorExtensions, setGatewayConnectorExtensions] = useState<GatewayConnectorExtensionState[]>([]);
   const [gatewayConnectorDiscovery, setGatewayConnectorDiscovery] = useState<GatewayConnectorDiscoverySnapshot[]>([]);
   const [gatewayConnectorRuntimeStatuses, setGatewayConnectorRuntimeStatuses] = useState<GatewayConnectorRuntimeStatus[]>([]);
-  const [gatewayConnectorRuntimeTestResult, setGatewayConnectorRuntimeTestResult] = useState<GatewayConnectorRuntimeTestResult | null>(null);
-  const [gatewayConnectorRuntimeDiscoveryItems, setGatewayConnectorRuntimeDiscoveryItems] = useState<GatewayConnectorRuntimeDiscoveryItem[]>([]);
   const [gatewayConnectorLoading, setGatewayConnectorLoading] = useState(false);
-  const [gatewayConnectorSaving, setGatewayConnectorSaving] = useState(false);
-  const [gatewayConnectorSecretSaving, setGatewayConnectorSecretSaving] = useState(false);
-  const [gatewayConnectorDiscoveryClearing, setGatewayConnectorDiscoveryClearing] = useState(false);
-  const [gatewayConnectorRuntimeRestarting, setGatewayConnectorRuntimeRestarting] = useState(false);
-  const [gatewayConnectorRuntimeTesting, setGatewayConnectorRuntimeTesting] = useState(false);
-  const [gatewayConnectorRuntimeDiscovering, setGatewayConnectorRuntimeDiscovering] = useState(false);
-  const [gatewayConnectorInstanceCreating, setGatewayConnectorInstanceCreating] = useState(false);
-  const [gatewayConnectorInstanceDeleting, setGatewayConnectorInstanceDeleting] = useState(false);
   const [gatewayConnectorError, setGatewayConnectorError] = useState<string | null>(null);
-  const [gatewayConnectorStatus, setGatewayConnectorStatus] = useState<string | null>(null);
-  const [gatewayConnectorSelectedId, setGatewayConnectorSelectedId] = useState('');
-  const [gatewayConnectorCreateType, setGatewayConnectorCreateType] = useState('');
-  const [gatewayConnectorCreateName, setGatewayConnectorCreateName] = useState('');
-  const [gatewayConnectorEnabled, setGatewayConnectorEnabled] = useState(false);
-  const [gatewayConnectorAutoBindRouting, setGatewayConnectorAutoBindRouting] = useState(true);
-  const [gatewayConnectorRecordObservedIds, setGatewayConnectorRecordObservedIds] = useState(true);
-  const [gatewayConnectorAgentId, setGatewayConnectorAgentId] = useState('');
-  const [gatewayConnectorAccountId, setGatewayConnectorAccountId] = useState('');
-  const [gatewayConnectorBridgeUrl, setGatewayConnectorBridgeUrl] = useState('');
-  const [gatewayConnectorNotes, setGatewayConnectorNotes] = useState('');
-  const [gatewayConnectorMetadataText, setGatewayConnectorMetadataText] = useState('');
-  const [gatewayConnectorSecretInput, setGatewayConnectorSecretInput] = useState('');
-  const [gatewayConnectorAccessPolicyMode, setGatewayConnectorAccessPolicyMode] = useState<'open' | 'allowlist' | 'disabled'>('open');
-  const [gatewayConnectorAllowedUserIds, setGatewayConnectorAllowedUserIds] = useState('');
-  const [gatewayConnectorAllowedGroupIds, setGatewayConnectorAllowedGroupIds] = useState('');
-  const [gatewayConnectorAllowedChannelIds, setGatewayConnectorAllowedChannelIds] = useState('');
-  const [gatewayConnectorAllowedAccountIds, setGatewayConnectorAllowedAccountIds] = useState('');
-  const [gatewayConnectorRuntimeCommandPrefix, setGatewayConnectorRuntimeCommandPrefix] = useState('!desk');
-  const [gatewayConnectorRuntimePollIntervalMs, setGatewayConnectorRuntimePollIntervalMs] = useState('');
-  const [gatewayConnectorRuntimeRequireMention, setGatewayConnectorRuntimeRequireMention] = useState(false);
-  const [gatewayConnectorRuntimeBotUserId, setGatewayConnectorRuntimeBotUserId] = useState('');
-  const gatewayConnectorCreateNameInputRef = useRef<HTMLInputElement | null>(null);
-  const gatewayConnectorAccountIdInputRef = useRef<HTMLInputElement | null>(null);
-  const gatewayConnectorBridgeUrlInputRef = useRef<HTMLInputElement | null>(null);
-  const gatewayConnectorNotesInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const gatewayConnectorMetadataTextInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const gatewayConnectorSecretInputRef = useRef<HTMLInputElement | null>(null);
-  const gatewayConnectorAllowedUserIdsInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const gatewayConnectorAllowedGroupIdsInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const gatewayConnectorAllowedChannelIdsInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const gatewayConnectorAllowedAccountIdsInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const gatewayConnectorRuntimeCommandPrefixInputRef = useRef<HTMLInputElement | null>(null);
-  const gatewayConnectorRuntimePollIntervalMsInputRef = useRef<HTMLInputElement | null>(null);
-  const gatewayConnectorRuntimeBotUserIdInputRef = useRef<HTMLInputElement | null>(null);
   const [appConnectorExtensions, setAppConnectorExtensions] = useState<AppConnectorExtensionState[]>([]);
   const [appConnectorRuntimeStatuses, setAppConnectorRuntimeStatuses] = useState<AppConnectorRuntimeStatus[]>([]);
-  const [appConnectorRuntimeTestResult, setAppConnectorRuntimeTestResult] = useState<AppConnectorRuntimeTestResult | null>(null);
   const [appConnectorLoading, setAppConnectorLoading] = useState(false);
-  const [appConnectorSaving, setAppConnectorSaving] = useState(false);
-  const [appConnectorSecretSaving, setAppConnectorSecretSaving] = useState(false);
-  const [appConnectorRuntimeTesting, setAppConnectorRuntimeTesting] = useState(false);
-  const [appConnectorInstanceCreating, setAppConnectorInstanceCreating] = useState(false);
-  const [appConnectorInstanceDeleting, setAppConnectorInstanceDeleting] = useState(false);
   const [appConnectorError, setAppConnectorError] = useState<string | null>(null);
-  const [appConnectorStatus, setAppConnectorStatus] = useState<string | null>(null);
-  const [appConnectorSelectedId, setAppConnectorSelectedId] = useState('');
-  const [appConnectorCreateType, setAppConnectorCreateType] = useState('');
-  const [appConnectorCreateName, setAppConnectorCreateName] = useState('');
-  const [appConnectorEnabled, setAppConnectorEnabled] = useState(false);
-  const [appConnectorAutoBindTools, setAppConnectorAutoBindTools] = useState(true);
-  const [appConnectorAgentId, setAppConnectorAgentId] = useState('');
-  const [appConnectorAccountId, setAppConnectorAccountId] = useState('');
-  const [appConnectorBaseUrl, setAppConnectorBaseUrl] = useState('');
-  const [appConnectorNotes, setAppConnectorNotes] = useState('');
-  const [appConnectorMetadataText, setAppConnectorMetadataText] = useState('');
-  const [appConnectorSecretInput, setAppConnectorSecretInput] = useState('');
-  const [appConnectorOauthClientId, setAppConnectorOauthClientId] = useState('');
-  const [appConnectorOauthClientSecret, setAppConnectorOauthClientSecret] = useState('');
-  const [appConnectorOauthClientSecretStored, setAppConnectorOauthClientSecretStored] = useState(false);
-  const [appConnectorOauthClientSecretSaving, setAppConnectorOauthClientSecretSaving] = useState(false);
-  const [appConnectorOauthScopes, setAppConnectorOauthScopes] = useState('');
-  const [appConnectorOauthRedirectMode, setAppConnectorOauthRedirectMode] = useState<'auto' | 'desktop' | 'loopback' | 'public'>('auto');
-  const [appConnectorOauthFlowId, setAppConnectorOauthFlowId] = useState('');
-  const [appConnectorOauthAuthorizeUrl, setAppConnectorOauthAuthorizeUrl] = useState('');
-  const [appConnectorOauthPending, setAppConnectorOauthPending] = useState(false);
-  const [appConnectorOauthDisconnecting, setAppConnectorOauthDisconnecting] = useState(false);
-  const [appConnectorObsidianSelecting, setAppConnectorObsidianSelecting] = useState(false);
-  const [appConnectorWebhookUrl, setAppConnectorWebhookUrl] = useState('');
-  const [appConnectorWebhookTesting, setAppConnectorWebhookTesting] = useState(false);
-  const appConnectorCreateNameInputRef = useRef<HTMLInputElement | null>(null);
-  const appConnectorAccountIdInputRef = useRef<HTMLInputElement | null>(null);
-  const appConnectorBaseUrlInputRef = useRef<HTMLInputElement | null>(null);
-  const appConnectorNotesInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const appConnectorMetadataTextInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const appConnectorSecretInputRef = useRef<HTMLInputElement | null>(null);
-  const appConnectorOauthClientIdInputRef = useRef<HTMLInputElement | null>(null);
-  const appConnectorOauthClientSecretInputRef = useRef<HTMLInputElement | null>(null);
-  const appConnectorOauthScopesInputRef = useRef<HTMLInputElement | null>(null);
-  const appConnectorWebhookUrlInputRef = useRef<HTMLInputElement | null>(null);
   const gatewayTokenInputRef = useRef<HTMLInputElement | null>(null);
   const gatewayPasswordInputRef = useRef<HTMLInputElement | null>(null);
-  const appConnectorOauthPollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const appConnectorFormRuntimeKeyRef = useRef<string>('');
-  const appConnectorFormHydratedRef = useRef(false);
   const gatewayConfigRef = useRef<{
     authMode: 'none' | 'token' | 'password';
     allowTailscale: boolean;
@@ -2549,29 +2409,10 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     setGatewayRecordConnectorDiscovery(enabled);
   };
 
-  const selectedGatewayConnector = useMemo(() => {
-    if (gatewayConnectorExtensions.length === 0) return null;
-    return (
-      gatewayConnectorExtensions.find((entry) => entry.runtimeKey === gatewayConnectorSelectedId) ||
-      gatewayConnectorExtensions[0]
-    );
-  }, [gatewayConnectorExtensions, gatewayConnectorSelectedId]);
-
   const gatewayConnectorEnabledCount = useMemo(
     () => gatewayConnectorExtensions.filter((entry) => entry.config.enabled).length,
     [gatewayConnectorExtensions]
   );
-  const selectedGatewayConnectorId = selectedGatewayConnector?.definition.id || '';
-  const selectedGatewayConnectorRuntimeStatus = useMemo(() => {
-    if (!selectedGatewayConnector) return null;
-    return gatewayConnectorRuntimeStatuses.find((entry) => {
-      if (entry.runtimeKey && selectedGatewayConnector.runtimeKey) {
-        return entry.runtimeKey === selectedGatewayConnector.runtimeKey;
-      }
-      return entry.connectorId === selectedGatewayConnector.definition.id
-        && (entry.instanceId ?? 'default') === (selectedGatewayConnector.config.instanceId ?? 'default');
-    }) ?? null;
-  }, [gatewayConnectorRuntimeStatuses, selectedGatewayConnector]);
   const gatewayConnectorRuntimeStatusById = useMemo(
     () => new Map(
       gatewayConnectorRuntimeStatuses.map((entry) => [
@@ -2581,130 +2422,10 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     ),
     [gatewayConnectorRuntimeStatuses]
   );
-  const isNativeConnectorSelected =
-    selectedGatewayConnectorId === 'discord' || selectedGatewayConnectorId === 'telegram';
-  const selectedGatewayConnectorHasFirstPartyRuntime =
-    FIRST_PARTY_GATEWAY_CONNECTOR_IDS.has(selectedGatewayConnectorId);
-  const selectedGatewayConnectorRuntimeMode = resolveGatewayConnectorRuntimeMode(
-    selectedGatewayConnectorId,
-    selectedGatewayConnectorRuntimeStatus
-  );
-  const selectedGatewayConnectorHasRuntimeControls =
-    selectedGatewayConnectorHasFirstPartyRuntime;
-  const selectedGatewayConnectorDiscovery = useMemo(() => {
-    if (!selectedGatewayConnector) return null;
-    const runtimeKey = selectedGatewayConnector.runtimeKey;
-    return (
-      gatewayConnectorDiscovery.find((entry) =>
-        (runtimeKey && entry.runtimeKey ? entry.runtimeKey === runtimeKey : false)
-        || (
-          entry.connectorId === selectedGatewayConnector.definition.id
-          && (entry.instanceId ?? 'default') === (selectedGatewayConnector.config.instanceId ?? 'default')
-        )
-      )
-      || null
-    );
-  }, [gatewayConnectorDiscovery, selectedGatewayConnector]);
-  const connectorDiscoveryHasAny = useMemo(() => {
-    if (!selectedGatewayConnectorDiscovery) return false;
-    return selectedGatewayConnectorDiscovery.accountIds.length > 0
-      || selectedGatewayConnectorDiscovery.userIds.length > 0
-      || selectedGatewayConnectorDiscovery.groupIds.length > 0
-      || selectedGatewayConnectorDiscovery.channelIds.length > 0;
-  }, [selectedGatewayConnectorDiscovery]);
-  const gatewayConnectorDiscoveryHasAny = useMemo(
-    () => gatewayConnectorDiscovery.some((entry) =>
-      entry.accountIds.length > 0
-      || entry.userIds.length > 0
-      || entry.groupIds.length > 0
-      || entry.channelIds.length > 0
-    ),
-    [gatewayConnectorDiscovery]
-  );
-  const selectedGatewayConnectorObservedGroups = useMemo(
-    () => [
-      {
-        key: 'account',
-        label: 'Account IDs',
-        hint: 'accountId',
-        values: selectedGatewayConnectorDiscovery?.accountIds ?? [],
-      },
-      {
-        key: 'user',
-        label: 'User IDs',
-        hint: 'userId',
-        values: selectedGatewayConnectorDiscovery?.userIds ?? [],
-      },
-      {
-        key: 'group',
-        label: 'Group IDs',
-        hint: 'groupId',
-        values: selectedGatewayConnectorDiscovery?.groupIds ?? [],
-      },
-      {
-        key: 'channel',
-        label: 'Channel IDs',
-        hint: 'channelId',
-        values: selectedGatewayConnectorDiscovery?.channelIds ?? [],
-      },
-    ],
-    [selectedGatewayConnectorDiscovery]
-  );
-  const selectedGatewayConnectorUsesBridgeRuntime =
-    BRIDGE_GATEWAY_RUNTIME_CONNECTOR_IDS.has(selectedGatewayConnectorId);
-  const selectedGatewayConnectorMetadataTemplate = useMemo(
-    () => CONNECTOR_METADATA_TEMPLATE_BY_ID[selectedGatewayConnectorId] ?? null,
-    [selectedGatewayConnectorId]
-  );
-  const selectedGatewayConnectorMetadataTemplateText = useMemo(() => {
-    if (!selectedGatewayConnectorMetadataTemplate) return '';
-    return selectedGatewayConnectorMetadataTemplate.lines
-      .map(([key, value]) => `${key}=${value}`)
-      .join('\n');
-  }, [selectedGatewayConnectorMetadataTemplate]);
-  const connectorMetadataPlaceholder = selectedGatewayConnectorMetadataTemplateText || 'webhook_path=/events\nworkspace=primary';
-  const connectorBridgeUrlLabel = useMemo(() => {
-    if (selectedGatewayConnectorId === 'matrix') return 'Matrix base URL';
-    if (selectedGatewayConnectorId === 'mattermost') return 'Mattermost base URL';
-    if (selectedGatewayConnectorUsesBridgeRuntime) {
-      return 'Bridge URL (required)';
-    }
-    return 'Bridge URL (optional)';
-  }, [selectedGatewayConnectorId, selectedGatewayConnectorUsesBridgeRuntime]);
-  const connectorBridgeUrlPlaceholder = useMemo(() => {
-    if (selectedGatewayConnectorId === 'matrix') return 'https://matrix-client.matrix.org';
-    if (selectedGatewayConnectorId === 'mattermost') return 'https://chat.example.com';
-    if (selectedGatewayConnectorUsesBridgeRuntime) {
-      return 'https://connector-bridge.example.com';
-    }
-    return 'https://your-bridge-host/connector';
-  }, [selectedGatewayConnectorId, selectedGatewayConnectorUsesBridgeRuntime]);
-
-  const selectedAppConnector = useMemo(() => {
-    if (appConnectorExtensions.length === 0) return null;
-    return (
-      appConnectorExtensions.find((entry) => entry.runtimeKey === appConnectorSelectedId)
-      || appConnectorExtensions[0]
-    );
-  }, [appConnectorExtensions, appConnectorSelectedId]);
-  const isSelectedAppConnectorObsidian = selectedAppConnector?.definition.id === 'obsidian';
-  const isSelectedAppConnectorEmailTriggers = selectedAppConnector?.definition.id === 'email-triggers';
-
   const appConnectorEnabledCount = useMemo(
     () => appConnectorExtensions.filter((entry) => entry.config.enabled).length,
     [appConnectorExtensions]
   );
-
-  const selectedAppConnectorRuntimeStatus = useMemo(() => {
-    if (!selectedAppConnector) return null;
-    return appConnectorRuntimeStatuses.find((entry) => {
-      if (entry.runtimeKey && selectedAppConnector.runtimeKey) {
-        return entry.runtimeKey === selectedAppConnector.runtimeKey;
-      }
-      return entry.connectorId === selectedAppConnector.definition.id
-        && (entry.instanceId ?? 'default') === (selectedAppConnector.config.instanceId ?? 'default');
-    }) ?? null;
-  }, [appConnectorRuntimeStatuses, selectedAppConnector]);
 
   const appConnectorRuntimeStatusById = useMemo(
     () => new Map(
@@ -2770,6 +2491,61 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     providerNameById[providerId] || providerId;
   const getApiKeyProviderLabel = (providerId: string, fallbackName: string): string =>
     API_KEY_PROVIDER_LABEL_OVERRIDES[providerId] || fallbackName;
+
+  const hasSavedKey = (id: string) => Boolean(apiKeyStatus?.[id]?.exists || savedKeys.some(key => key.provider === id));
+  const isPlan = (id: string) => subscriptionPlans.some(plan => plan.id === id);
+  const connectedCount = remoteModelProviders.filter(entry =>
+    isPlan(entry.id) || (entry.requiresApiKey && hasSavedKey(entry.id))).length;
+  const cloudProvider = remoteModelProviders.find(entry => entry.id === selectedModel?.provider);
+  const cloudModel = cloudProvider?.models.find(model => model.fullId === selectedModel?.model);
+  const cloudContext = cloudModel && (modelLimitOverrides[cloudModel.fullId]?.contextWindowTokens ?? cloudModel.contextWindow ?? 128000);
+  const connectionRows = remoteModelProviders.filter(entry => !isPlan(entry.id))
+    .sort((a, b) => Number(hasSavedKey(b.id)) - Number(hasSavedKey(a.id)));
+
+  const refreshGatewayConnectorExtensions = useCallback(async () => {
+    const api = getAccomplish();
+    setGatewayConnectorLoading(true);
+    setGatewayConnectorError(null);
+    try {
+      const [entries, discovery, statuses] = await Promise.allSettled([
+        api.listGatewayConnectorExtensions(),
+        api.listGatewayConnectorDiscovery(),
+        api.listGatewayConnectorRuntimeStatuses(),
+      ]);
+      if (entries.status === 'rejected') throw entries.reason;
+      setGatewayConnectorExtensions(entries.value ?? []);
+      setGatewayConnectorDiscovery(discovery.status === 'fulfilled' ? discovery.value ?? [] : []);
+      setGatewayConnectorRuntimeStatuses(statuses.status === 'fulfilled' ? statuses.value ?? [] : []);
+      if (discovery.status === 'rejected' || statuses.status === 'rejected') {
+        setGatewayConnectorError('Some observations or connection statuses are unavailable. Refresh to try again.');
+      }
+    } catch {
+      setGatewayConnectorError('Unable to load messaging connectors. Refresh to try again.');
+    } finally {
+      setGatewayConnectorLoading(false);
+    }
+  }, []);
+
+  const refreshAppConnectorExtensions = useCallback(async () => {
+    const accomplish = getAccomplish();
+    setAppConnectorLoading(true);
+    setAppConnectorError(null);
+    try {
+      const [states, runtimes] = await Promise.all([
+        accomplish.listAppConnectorExtensions(),
+        accomplish.listAppConnectorRuntimeStatuses(),
+      ]);
+      const list = Array.isArray(states) ? (states as AppConnectorExtensionState[]) : [];
+      const runtimeStatuses = Array.isArray(runtimes) ? (runtimes as AppConnectorRuntimeStatus[]) : [];
+      setAppConnectorExtensions(list);
+      setAppConnectorRuntimeStatuses(runtimeStatuses);
+    } catch (err) {
+      console.error('Failed to refresh app connector extensions:', err);
+      setAppConnectorError('Unable to refresh app connector extensions.');
+    } finally {
+      setAppConnectorLoading(false);
+    }
+  }, []);
 
   const availableSectionSummaries = useMemo(() => new Set<string>(), [open, activeAgentId]);
   const [, refreshSectionSummaries] = useState(0);
@@ -2958,6 +2734,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     };
 
     const fetchPermissionPolicy = async () => {
+      setPolicyReadFailed(false);
       setPermissionPolicyLoading(true);
       setPermissionPolicyAuditLoading(true);
       try {
@@ -3044,6 +2821,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         );
         setPermissionPolicyError(null);
       } catch (err) {
+        setPolicyReadFailed(true);
         console.error('Failed to fetch permission policy:', err);
         setPermissionPolicyError('Unable to load permission policy.');
       } finally {
@@ -3054,10 +2832,13 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
 
     const fetchUsagePricing = async () => {
       try {
-        setUsagePricing(await accomplish.getUsagePricing());
+        const pricing = await accomplish.getUsagePricing();
+        setUsagePricing(pricing);
+        setPricingSavedAt(pricing.updatedAt);
+        setPricingDirty(false);
       } catch (err) {
         setUsagePricingError('Unable to load usage pricing.');
-        console.error('Failed to fetch usage pricing:', err);
+        setUsagePricingError('Unable to load previously used models.');
       }
     };
     const fetchUsageDetails = async () => {
@@ -3065,13 +2846,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       try {
         const modelsUsed = await accomplish.listUsageModelsUsed();
         setUsageModelsUsed(modelsUsed || {});
-        const [budgets, statuses] = await Promise.all([
-          accomplish.getUsageBudgets(),
-          accomplish.getUsageBudgetStatus({ agentId: activeAgentId }),
-        ]);
-        setUsageBudgets(budgets);
-        syncUsageBudgetAmountInput(budgets);
-        setUsageBudgetStatuses(Array.isArray(statuses) ? statuses : []);
       } catch (err) {
         console.error('Failed to fetch usage pricing:', err);
       } finally {
@@ -3163,66 +2937,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       }
     };
 
-    const fetchDiscord = async () => {
-      try {
-        const info = (await accomplish.getDiscordConfig()) as
-          | { status?: unknown; tokenSet?: unknown; config?: unknown }
-          | null
-          | undefined;
-        setDiscordStatus((info?.status as DiscordConnectorStatus) || null);
-        setDiscordTokenSet(Boolean(info?.tokenSet));
-        const config = (info?.config as DiscordConnectorConfig) || null;
-        if (config) {
-          setDiscordEnabled(Boolean(config.enabled));
-          const policy = config.dmPolicy ?? (config.allowDms ? 'pairing' : 'disabled');
-          setDiscordDmPolicy(policy);
-          setDiscordRequireMention(config.requireMention !== false);
-          setDiscordCommandPrefix(config.commandPrefix ?? '');
-          setDiscordChannelAllowlist(formatAllowlist(config.channelAllowlist));
-          setDiscordGuildAllowlist(formatAllowlist(config.guildAllowlist));
-          setDiscordDmAllowlist(formatAllowlist(config.dmAllowlist));
-          setDiscordAgentId(config.agentId || '');
-        }
-        setDiscordPairingLoading(true);
-        const pending = await accomplish.listDiscordPairingRequests();
-        setDiscordPairingRequests(pending || []);
-      } catch (err) {
-        console.error('Failed to fetch Discord config:', err);
-      } finally {
-        setDiscordPairingLoading(false);
-      }
-    };
-
-    const fetchTelegram = async () => {
-      try {
-        const info = (await accomplish.getTelegramConfig()) as
-          | { status?: unknown; tokenSet?: unknown; config?: unknown }
-          | null
-          | undefined;
-        setTelegramStatus((info?.status as TelegramConnectorStatus) || null);
-        setTelegramTokenSet(Boolean(info?.tokenSet));
-        const config = (info?.config as TelegramConnectorConfig) || null;
-        if (config) {
-          setTelegramEnabled(Boolean(config.enabled));
-          const policy = config.dmPolicy ?? (config.allowDms ? 'pairing' : 'disabled');
-          setTelegramDmPolicy(policy);
-          setTelegramRequireMention(config.requireMention !== false);
-          setTelegramCommandPrefix(config.commandPrefix ?? '');
-          setTelegramChannelAllowlist(formatAllowlist(config.channelAllowlist));
-          setTelegramGroupAllowlist(formatAllowlist(config.groupAllowlist));
-          setTelegramDmAllowlist(formatAllowlist(config.dmAllowlist));
-          setTelegramAgentId(config.agentId || '');
-        }
-        setTelegramPairingLoading(true);
-        const pending = await accomplish.listTelegramPairingRequests();
-        setTelegramPairingRequests(pending || []);
-      } catch (err) {
-        console.error('Failed to fetch Telegram config:', err);
-      } finally {
-        setTelegramPairingLoading(false);
-      }
-    };
-
     const fetchGateway = async () => {
       setGatewayBindingsLoading(true);
       setGatewaySessionsLoading(true);
@@ -3286,86 +3000,17 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       }
     };
 
-    const fetchGatewayConnectors = async () => {
-      setGatewayConnectorLoading(true);
-      setGatewayConnectorError(null);
-      try {
-        const [states, discovery, runtimes] = await Promise.all([
-          accomplish.listGatewayConnectorExtensions(),
-          accomplish.listGatewayConnectorDiscovery(),
-          accomplish.listGatewayConnectorRuntimeStatuses(),
-        ]);
-        const list = Array.isArray(states) ? (states as GatewayConnectorExtensionState[]) : [];
-        const observed = Array.isArray(discovery) ? (discovery as GatewayConnectorDiscoverySnapshot[]) : [];
-        const runtimeStatuses = Array.isArray(runtimes) ? (runtimes as GatewayConnectorRuntimeStatus[]) : [];
-        setGatewayConnectorExtensions(list);
-        setGatewayConnectorDiscovery(observed);
-        setGatewayConnectorRuntimeStatuses(runtimeStatuses);
-        setGatewayConnectorSelectedId((prev) => {
-          if (prev && list.some((entry) => entry.runtimeKey === prev)) {
-            return prev;
-          }
-          return list[0]?.runtimeKey || '';
-        });
-        setGatewayConnectorCreateType((prev) => prev || list[0]?.definition.id || 'discord');
-      } catch (err) {
-        console.error('Failed to fetch gateway connector extensions:', err);
-        setGatewayConnectorError('Unable to load messaging connector extensions.');
-      } finally {
-        setGatewayConnectorLoading(false);
-      }
-    };
-
-    const fetchAppConnectors = async () => {
-      setAppConnectorLoading(true);
-      setAppConnectorError(null);
-      try {
-        const [states, runtimes] = await Promise.all([
-          accomplish.listAppConnectorExtensions(),
-          accomplish.listAppConnectorRuntimeStatuses(),
-        ]);
-        const list = Array.isArray(states) ? (states as AppConnectorExtensionState[]) : [];
-        const runtimeStatuses = Array.isArray(runtimes) ? (runtimes as AppConnectorRuntimeStatus[]) : [];
-        setAppConnectorExtensions(list);
-        setAppConnectorRuntimeStatuses(runtimeStatuses);
-        setAppConnectorSelectedId((prev) => {
-          if (prev && list.some((entry) => entry.runtimeKey === prev)) {
-            return prev;
-          }
-          return list[0]?.runtimeKey || '';
-        });
-        setAppConnectorCreateType((prev) => prev || list[0]?.definition.id || 'notion');
-      } catch (err) {
-        console.error('Failed to fetch app connector extensions:', err);
-        setAppConnectorError('Unable to load app connector extensions.');
-      } finally {
-        setAppConnectorLoading(false);
-      }
-    };
-
     const fetchVoiceWake = async () => {
       try {
         const [config, keyStatus] = await Promise.all([
           accomplish.getVoiceWakeConfig(),
           accomplish.getVoiceWakeAccessKeyStatus(),
         ]);
-        const safeConfig = (config as Partial<VoiceWakeConfig> | null | undefined) ?? {};
-        setVoiceWakeConfigState(safeConfig as VoiceWakeConfig);
-        setVoiceWakeEnabled(Boolean(safeConfig.enabled));
-        setVoiceWakeAutoStart(Boolean(safeConfig.autoStart));
-        setVoiceWakeTriggers(formatAllowlist((safeConfig.triggers as string[]) ?? []));
-        setVoiceWakeTalkModeEnabled(safeConfig.talkModeEnabled !== false);
-        setVoiceWakeAutoSubmit(Boolean(safeConfig.autoSubmit));
-        setVoiceWakeInsertMode(safeConfig.insertMode === 'replace' ? 'replace' : 'append');
-        setVoiceWakeStopPhrases(formatAllowlist((safeConfig.stopPhrases as string[]) ?? []));
-        setVoiceWakeSilenceMs(String((safeConfig.silenceTimeoutMs as number) ?? 900));
-        setVoiceWakeEarconEnabled(safeConfig.earconEnabled !== false);
-        setVoiceWakeSttEngine(safeConfig.sttEngine === 'web-speech' ? 'web-speech' : 'whisper');
-        setVoiceWakeWhisperBinPath((safeConfig.whisperBinPath as string) ?? '');
-        setVoiceWakeWhisperModelPath((safeConfig.whisperModelPath as string) ?? '');
-        setVoiceWakeWhisperLanguage((safeConfig.whisperLanguage as string) ?? 'en');
-        setVoiceWakeAccessKeySet(Boolean((keyStatus as { accessKeySet?: boolean })?.accessKeySet));
+        setVoiceWakeConfigState(config);
+        setVoiceWakeAccessKeySet(Boolean(keyStatus?.accessKeySet));
+        setVoiceWakeError(null);
       } catch (err) {
+        setVoiceWakeError('Could not load voice settings. Reopen Settings to retry.');
         console.error('Failed to fetch voice wake config:', err);
       }
     };
@@ -3454,8 +3099,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       Skills: [fetchSkills, fetchUserSkills],
       Plugins: [fetchPlugins],
       Automations: [fetchAutomations, fetchGateway, fetchAppSettings],
-      'Messaging Connector Extensions': [fetchGatewayConnectors],
-      'App Connector Extensions': [fetchAppConnectors],
+      'Messaging Connector Extensions': [refreshGatewayConnectorExtensions],
+      'App Connector Extensions': [refreshAppConnectorExtensions],
       'Voice Wake + Talk Mode': [fetchVoiceWake],
       'Mobile node companions (pilot)': [fetchNodePairing, fetchAppSettings],
       Agents: [fetchAgents],
@@ -3472,12 +3117,12 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     const details: Requests = {
       'Setup checklist': [fetchKeys, fetchSelectedModel, fetchAppSettings, fetchSkills, fetchUsagePricing, fetchAgents],
       'Model & API settings': [fetchApiKeyStatus, fetchModelLimits, fetchOllamaConfig],
-      'API usage estimate': [fetchUsageDetails, fetchModelProviders],
+      'API usage estimate': [fetchUsageDetails, fetchModelProviders, fetchAgents],
       Skills: [fetchUserSkillsDeps, fetchSkillCuratorHistory, fetchAgents],
       Plugins: [fetchVersion],
       Automations: [fetchAgents],
-      'Messaging Connector Extensions': [fetchGateway, fetchDiscord, fetchTelegram, fetchAgents, fetchModelProviders],
-      'App Connector Extensions': [fetchAgents, fetchModelProviders],
+      'Messaging Connector Extensions': [fetchGateway, fetchAgents],
+      'App Connector Extensions': [fetchAgents, async () => setAutomationInfo(await accomplish.getAutomationInfo())],
       'Voice Wake + Talk Mode': [fetchPlatform],
       'Mobile node companions (pilot)': [fetchAutomations],
       Agents: [fetchAppSettings, fetchSelectedModel, fetchModelProviders, fetchSkillAssistantModel, fetchOllamaConfig, fetchAutomations, fetchWorkboardProjects, () => refreshAlwaysOnStatus()],
@@ -3506,7 +3151,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         refreshSectionSummaries(version => version + 1);
       });
     };
-  }, [open, loadAgents, activeAgentId, availableSectionSummaries]);
+  }, [open, loadAgents, activeAgentId, availableSectionSummaries, refreshAppConnectorExtensions, refreshGatewayConnectorExtensions]);
 
   useEffect(() => {
     if (settingsMode === 'basic') loadSettingsSection('Setup checklist');
@@ -3620,6 +3265,11 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       const allowedToolNamesText = permissionPolicyAllowedToolNamesRef.current?.value ?? permissionPolicyAllowedToolNames;
       const blockedToolNamesText = permissionPolicyBlockedToolNamesRef.current?.value ?? permissionPolicyBlockedToolNames;
       const auditMaxEntriesText = permissionPolicyAuditMaxEntriesRef.current?.value ?? permissionPolicyAuditMaxEntries;
+      const limit = Number(auditMaxEntriesText);
+      if (!Number.isInteger(limit) || limit < 10 || limit > 1000) {
+        setPermissionPolicyError('In Decision log, enter a maximum of 10 to 1,000 audit entries.');
+        return;
+      }
       setPermissionPolicyAllowedToolNames(allowedToolNamesText);
       setPermissionPolicyBlockedToolNames(blockedToolNamesText);
       setPermissionPolicyAuditMaxEntries(auditMaxEntriesText);
@@ -3636,7 +3286,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
           blockedToolNames: parseAllowlist(blockedToolNamesText),
         },
         audit: {
-          maxEntries: Number.parseInt(auditMaxEntriesText, 10),
+          maxEntries: limit,
         },
       };
       const saved = await accomplish.setPermissionPolicySettings(settings);
@@ -3797,6 +3447,10 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       return haystack.includes(query);
     });
   }, [deferredRuntimeHookDiagnosticsQuery, runtimeHookDiagnostics, runtimeHookDiagnosticsFilter]);
+
+  useEffect(() => {
+    setAuditDisplayLimit(12);
+  }, [deferredPermissionPolicyAuditQuery, permissionPolicyAuditDecisionFilter, permissionPolicyAuditOriginFilter, permissionPolicyAuditEntries]);
 
   const filteredPermissionPolicyAuditEntries = useMemo(() => {
     const query = deferredPermissionPolicyAuditQuery.trim().toLowerCase();
@@ -4253,139 +3907,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     applySkillAssistantModelForm(selectedModel ?? AGENT_FALLBACK_MODEL);
   }, [skillAssistantModelOverrideEnabled, selectedModel, modelProviders, ollamaModels]);
 
-  useEffect(() => {
-    if (!open) {
-      appConnectorFormRuntimeKeyRef.current = '';
-      appConnectorFormHydratedRef.current = false;
-      return;
-    }
-    appConnectorFormRuntimeKeyRef.current = '';
-    appConnectorFormHydratedRef.current = false;
-  }, [open]);
-
-  useEffect(() => {
-    if (!selectedGatewayConnector) return;
-    setGatewayConnectorSelectedId(selectedGatewayConnector.runtimeKey || selectedGatewayConnector.definition.id);
-    setGatewayConnectorEnabled(Boolean(selectedGatewayConnector.config.enabled));
-    setGatewayConnectorAutoBindRouting(selectedGatewayConnector.config.autoBindRouting !== false);
-    setGatewayConnectorRecordObservedIds(selectedGatewayConnector.config.recordObservedIds !== false);
-    setGatewayConnectorAgentId(selectedGatewayConnector.config.agentId || '');
-    const metadataText = Object.entries(selectedGatewayConnector.config.metadata || {})
-      .map(([key, value]) => `${key}=${value}`)
-      .join('\n');
-    const metadata = selectedGatewayConnector.config.metadata || {};
-    setGatewayConnectorRuntimeRequireMention(parseTruthy(getGatewayConnectorMetadataValue(metadata, 'require_mention'), false));
-    setGatewayConnectorAccessPolicyMode(
-      selectedGatewayConnector.config.accessPolicyMode === 'allowlist'
-        ? 'allowlist'
-        : selectedGatewayConnector.config.accessPolicyMode === 'disabled'
-          ? 'disabled'
-          : 'open'
-    );
-    syncGatewayConnectorTextFields({
-      accountId: selectedGatewayConnector.config.accountId || '',
-      bridgeUrl: selectedGatewayConnector.config.bridgeUrl || '',
-      notes: selectedGatewayConnector.config.notes || '',
-      metadataText,
-      runtimeCommandPrefix: getGatewayConnectorMetadataValue(metadata, 'command_prefix') || '!desk',
-      runtimePollIntervalMs: getGatewayConnectorMetadataValue(metadata, 'poll_interval_ms') || '',
-      runtimeBotUserId: getGatewayConnectorMetadataValue(metadata, 'bot_user_id') || '',
-      allowedUserIds: formatAllowlist(selectedGatewayConnector.config.allowedUserIds),
-      allowedGroupIds: formatAllowlist(selectedGatewayConnector.config.allowedGroupIds),
-      allowedChannelIds: formatAllowlist(selectedGatewayConnector.config.allowedChannelIds),
-      allowedAccountIds: formatAllowlist(selectedGatewayConnector.config.allowedAccountIds),
-      secret: '',
-    });
-    setGatewayConnectorStatus(null);
-    setGatewayConnectorError(null);
-    setGatewayConnectorRuntimeTestResult(null);
-    setGatewayConnectorRuntimeDiscoveryItems([]);
-  }, [selectedGatewayConnector]);
-
-  useEffect(() => {
-    if (!selectedAppConnector) {
-      appConnectorFormRuntimeKeyRef.current = '';
-      appConnectorFormHydratedRef.current = false;
-      return;
-    }
-    const currentRuntimeKey = selectedAppConnector.runtimeKey
-      || `${selectedAppConnector.definition.id}:${selectedAppConnector.config.instanceId || 'default'}`;
-    if (appConnectorFormRuntimeKeyRef.current === currentRuntimeKey) {
-      return;
-    }
-    appConnectorFormRuntimeKeyRef.current = currentRuntimeKey;
-    appConnectorFormHydratedRef.current = true;
-    let cancelled = false;
-    if (appConnectorOauthPollTimerRef.current) {
-      clearInterval(appConnectorOauthPollTimerRef.current);
-      appConnectorOauthPollTimerRef.current = null;
-    }
-    const metadata = selectedAppConnector.config.metadata || {};
-    setAppConnectorSelectedId(selectedAppConnector.runtimeKey || selectedAppConnector.definition.id);
-    setAppConnectorEnabled(Boolean(selectedAppConnector.config.enabled));
-    setAppConnectorAutoBindTools(selectedAppConnector.config.autoBindTools !== false);
-    setAppConnectorAgentId(selectedAppConnector.config.agentId || '');
-    syncAppConnectorTextFields({
-      accountId: selectedAppConnector.config.accountId || '',
-      baseUrl: selectedAppConnector.config.baseUrl || '',
-      notes: selectedAppConnector.config.notes || '',
-      metadataText: Object.entries(metadata)
-        .map(([key, value]) => `${key}=${value}`)
-        .join('\n'),
-      oauthClientId: getGatewayConnectorMetadataValue(metadata, 'oauth_client_id') || '',
-      oauthScopes: getGatewayConnectorMetadataValue(metadata, 'oauth_scopes') || '',
-      oauthClientSecret: '',
-      webhookUrl: getGatewayConnectorMetadataValue(metadata, 'webhook_url') || '',
-      secret: '',
-    });
-    const redirectModeRaw = (getGatewayConnectorMetadataValue(metadata, 'oauth_redirect_mode') || '').toLowerCase();
-    setAppConnectorOauthRedirectMode(
-      redirectModeRaw === 'desktop'
-        ? 'desktop'
-        : redirectModeRaw === 'loopback'
-          ? 'loopback'
-          : redirectModeRaw === 'public'
-            ? 'public'
-            : 'auto'
-    );
-    setAppConnectorOauthClientSecretStored(false);
-    setAppConnectorOauthClientSecretSaving(false);
-    setAppConnectorOauthFlowId('');
-    setAppConnectorOauthAuthorizeUrl('');
-    setAppConnectorOauthPending(false);
-    setAppConnectorOauthDisconnecting(false);
-    setAppConnectorObsidianSelecting(false);
-    setAppConnectorWebhookTesting(false);
-    setAppConnectorStatus(null);
-    setAppConnectorError(null);
-    setAppConnectorRuntimeTestResult(null);
-    if (selectedAppConnector.definition.authMethod === 'oauth2') {
-      void (async () => {
-        try {
-          const status = await getAccomplish().getAppConnectorOAuthClientSecretStatus(
-            selectedAppConnector.definition.id,
-            selectedAppConnector.config.instanceId
-          );
-          if (!cancelled) {
-            setAppConnectorOauthClientSecretStored(Boolean(status?.secretSet));
-          }
-        } catch (err) {
-          console.error('Failed to read app connector OAuth client secret status:', err);
-        }
-      })();
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedAppConnector]);
-
-  useEffect(() => () => {
-    if (appConnectorOauthPollTimerRef.current) {
-      clearInterval(appConnectorOauthPollTimerRef.current);
-      appConnectorOauthPollTimerRef.current = null;
-    }
-  }, []);
-
   const handleDebugToggle = async () => {
     const accomplish = getAccomplish();
     const newValue = !debugMode;
@@ -4553,7 +4074,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
 
   const handleSaveApiKey = async () => {
     const accomplish = getAccomplish();
-    const keyInput = apiKeyInputRef.current?.value ?? apiKey;
+    const keyInput = apiKeyInputRef.current?.value ?? '';
     const trimmedKey = keyInput.trim();
     const currentProvider = apiKeyProviders.find((entry) => entry.id === provider);
 
@@ -4588,7 +4109,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
 
       const savedKey = await accomplish.addApiKey(provider, trimmedKey);
       analytics.trackSaveApiKey(currentProvider.name || provider);
-      setApiKey('');
       if (apiKeyInputRef.current) {
         apiKeyInputRef.current.value = '';
       }
@@ -4626,6 +4146,70 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       setError(message);
     }
   };
+
+  const renderSavedKeys = (visibleKeys: ApiKeyConfig[]) => visibleKeys.length > 0 && (
+    <div className="mb-3">
+      <h3 className="mb-3 text-sm font-medium text-foreground">Saved Keys</h3>
+      <div className="space-y-2">
+        {visibleKeys.map((key) => {
+          const providerConfig = modelProviders.find((p) => p.id === key.provider);
+          return (
+            <div
+              key={key.id}
+              className="flex items-center justify-between rounded-xl border border-border bg-muted p-3.5"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10">
+                  <span className="text-xs font-bold text-primary">
+                    {providerConfig?.name.charAt(0) || key.provider.charAt(0).toUpperCase()}
+                  </span>
+                </div>
+                <div>
+                  <div className="text-sm font-medium text-foreground">
+                    {providerConfig?.name || key.provider}
+                  </div>
+                  <div className="text-xs text-muted-foreground font-mono">
+                    {key.keyPrefix}
+                  </div>
+                </div>
+              </div>
+              {keyToDelete === key.id ? (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">Are you sure?</span>
+                  <button
+                    onClick={() => {
+                      handleDeleteApiKey(key.id, key.provider);
+                      setKeyToDelete(null);
+                    }}
+                    className="rounded px-2 py-1 text-xs font-medium bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors"
+                  >
+                    Yes
+                  </button>
+                  <button
+                    onClick={() => setKeyToDelete(null)}
+                    className="rounded px-2 py-1 text-xs font-medium bg-muted text-muted-foreground hover:bg-muted/80 transition-colors"
+                  >
+                    No
+                  </button>
+                </div>
+              ) : (
+                <ButtonTip text="Remove API key.">
+                  <button
+                    onClick={() => setKeyToDelete(key.id)}
+                    aria-label="Remove API key"
+                    title="Remove API key"
+                    className="rounded-lg p-2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors duration-200 ease-accomplish"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </ButtonTip>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 
   const refreshProviderCatalog = async () => {
     const accomplish = getAccomplish();
@@ -4877,10 +4461,10 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       });
       await refreshProviderCatalog();
       setCustomProviderStatus(`${name || id} provider saved.`);
-      setProvider((prev) => {
-        if (prev === id) return prev;
-        return customProviderRequiresApiKey ? id : prev;
-      });
+      if (customProviderRequiresApiKey) {
+        setKeyEditorOpen(false);
+        setProvider(id);
+      }
       if (!editingCustomProviderId) {
         setCustomProviderId('');
         setCustomProviderName('');
@@ -6418,158 +6002,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     password: gatewayRpcPasswordInputRef.current?.value ?? gatewayRpcPassword,
   });
 
-  const syncGatewayConnectorTextFields = (values: {
-    createName?: string;
-    accountId?: string;
-    bridgeUrl?: string;
-    notes?: string;
-    metadataText?: string;
-    secret?: string;
-    allowedUserIds?: string;
-    allowedGroupIds?: string;
-    allowedChannelIds?: string;
-    allowedAccountIds?: string;
-    runtimeCommandPrefix?: string;
-    runtimePollIntervalMs?: string;
-    runtimeBotUserId?: string;
-  }) => {
-    if (values.createName !== undefined) {
-      setGatewayConnectorCreateName(values.createName);
-      setUncontrolledInputValue(gatewayConnectorCreateNameInputRef, values.createName);
-    }
-    if (values.accountId !== undefined) {
-      setGatewayConnectorAccountId(values.accountId);
-      setUncontrolledInputValue(gatewayConnectorAccountIdInputRef, values.accountId);
-    }
-    if (values.bridgeUrl !== undefined) {
-      setGatewayConnectorBridgeUrl(values.bridgeUrl);
-      setUncontrolledInputValue(gatewayConnectorBridgeUrlInputRef, values.bridgeUrl);
-    }
-    if (values.notes !== undefined) {
-      setGatewayConnectorNotes(values.notes);
-      setUncontrolledInputValue(gatewayConnectorNotesInputRef, values.notes);
-    }
-    if (values.metadataText !== undefined) {
-      setGatewayConnectorMetadataText(values.metadataText);
-      setUncontrolledInputValue(gatewayConnectorMetadataTextInputRef, values.metadataText);
-    }
-    if (values.secret !== undefined) {
-      setGatewayConnectorSecretInput(values.secret);
-      setUncontrolledInputValue(gatewayConnectorSecretInputRef, values.secret);
-    }
-    if (values.allowedUserIds !== undefined) {
-      setGatewayConnectorAllowedUserIds(values.allowedUserIds);
-      setUncontrolledInputValue(gatewayConnectorAllowedUserIdsInputRef, values.allowedUserIds);
-    }
-    if (values.allowedGroupIds !== undefined) {
-      setGatewayConnectorAllowedGroupIds(values.allowedGroupIds);
-      setUncontrolledInputValue(gatewayConnectorAllowedGroupIdsInputRef, values.allowedGroupIds);
-    }
-    if (values.allowedChannelIds !== undefined) {
-      setGatewayConnectorAllowedChannelIds(values.allowedChannelIds);
-      setUncontrolledInputValue(gatewayConnectorAllowedChannelIdsInputRef, values.allowedChannelIds);
-    }
-    if (values.allowedAccountIds !== undefined) {
-      setGatewayConnectorAllowedAccountIds(values.allowedAccountIds);
-      setUncontrolledInputValue(gatewayConnectorAllowedAccountIdsInputRef, values.allowedAccountIds);
-    }
-    if (values.runtimeCommandPrefix !== undefined) {
-      setGatewayConnectorRuntimeCommandPrefix(values.runtimeCommandPrefix);
-      setUncontrolledInputValue(gatewayConnectorRuntimeCommandPrefixInputRef, values.runtimeCommandPrefix);
-    }
-    if (values.runtimePollIntervalMs !== undefined) {
-      setGatewayConnectorRuntimePollIntervalMs(values.runtimePollIntervalMs);
-      setUncontrolledInputValue(gatewayConnectorRuntimePollIntervalMsInputRef, values.runtimePollIntervalMs);
-    }
-    if (values.runtimeBotUserId !== undefined) {
-      setGatewayConnectorRuntimeBotUserId(values.runtimeBotUserId);
-      setUncontrolledInputValue(gatewayConnectorRuntimeBotUserIdInputRef, values.runtimeBotUserId);
-    }
-  };
-
-  const readGatewayConnectorTextFields = () => ({
-    createName: gatewayConnectorCreateNameInputRef.current?.value ?? gatewayConnectorCreateName,
-    accountId: gatewayConnectorAccountIdInputRef.current?.value ?? gatewayConnectorAccountId,
-    bridgeUrl: gatewayConnectorBridgeUrlInputRef.current?.value ?? gatewayConnectorBridgeUrl,
-    notes: gatewayConnectorNotesInputRef.current?.value ?? gatewayConnectorNotes,
-    metadataText: gatewayConnectorMetadataTextInputRef.current?.value ?? gatewayConnectorMetadataText,
-    secret: gatewayConnectorSecretInputRef.current?.value ?? gatewayConnectorSecretInput,
-    allowedUserIds: gatewayConnectorAllowedUserIdsInputRef.current?.value ?? gatewayConnectorAllowedUserIds,
-    allowedGroupIds: gatewayConnectorAllowedGroupIdsInputRef.current?.value ?? gatewayConnectorAllowedGroupIds,
-    allowedChannelIds: gatewayConnectorAllowedChannelIdsInputRef.current?.value ?? gatewayConnectorAllowedChannelIds,
-    allowedAccountIds: gatewayConnectorAllowedAccountIdsInputRef.current?.value ?? gatewayConnectorAllowedAccountIds,
-    runtimeCommandPrefix: gatewayConnectorRuntimeCommandPrefixInputRef.current?.value ?? gatewayConnectorRuntimeCommandPrefix,
-    runtimePollIntervalMs: gatewayConnectorRuntimePollIntervalMsInputRef.current?.value ?? gatewayConnectorRuntimePollIntervalMs,
-    runtimeBotUserId: gatewayConnectorRuntimeBotUserIdInputRef.current?.value ?? gatewayConnectorRuntimeBotUserId,
-  });
-
-  const syncAppConnectorTextFields = (values: {
-    createName?: string;
-    accountId?: string;
-    baseUrl?: string;
-    notes?: string;
-    metadataText?: string;
-    secret?: string;
-    oauthClientId?: string;
-    oauthClientSecret?: string;
-    oauthScopes?: string;
-    webhookUrl?: string;
-  }) => {
-    if (values.createName !== undefined) {
-      setAppConnectorCreateName(values.createName);
-      setUncontrolledInputValue(appConnectorCreateNameInputRef, values.createName);
-    }
-    if (values.accountId !== undefined) {
-      setAppConnectorAccountId(values.accountId);
-      setUncontrolledInputValue(appConnectorAccountIdInputRef, values.accountId);
-    }
-    if (values.baseUrl !== undefined) {
-      setAppConnectorBaseUrl(values.baseUrl);
-      setUncontrolledInputValue(appConnectorBaseUrlInputRef, values.baseUrl);
-    }
-    if (values.notes !== undefined) {
-      setAppConnectorNotes(values.notes);
-      setUncontrolledInputValue(appConnectorNotesInputRef, values.notes);
-    }
-    if (values.metadataText !== undefined) {
-      setAppConnectorMetadataText(values.metadataText);
-      setUncontrolledInputValue(appConnectorMetadataTextInputRef, values.metadataText);
-    }
-    if (values.secret !== undefined) {
-      setAppConnectorSecretInput(values.secret);
-      setUncontrolledInputValue(appConnectorSecretInputRef, values.secret);
-    }
-    if (values.oauthClientId !== undefined) {
-      setAppConnectorOauthClientId(values.oauthClientId);
-      setUncontrolledInputValue(appConnectorOauthClientIdInputRef, values.oauthClientId);
-    }
-    if (values.oauthClientSecret !== undefined) {
-      setAppConnectorOauthClientSecret(values.oauthClientSecret);
-      setUncontrolledInputValue(appConnectorOauthClientSecretInputRef, values.oauthClientSecret);
-    }
-    if (values.oauthScopes !== undefined) {
-      setAppConnectorOauthScopes(values.oauthScopes);
-      setUncontrolledInputValue(appConnectorOauthScopesInputRef, values.oauthScopes);
-    }
-    if (values.webhookUrl !== undefined) {
-      setAppConnectorWebhookUrl(values.webhookUrl);
-      setUncontrolledInputValue(appConnectorWebhookUrlInputRef, values.webhookUrl);
-    }
-  };
-
-  const readAppConnectorTextFields = () => ({
-    createName: appConnectorCreateNameInputRef.current?.value ?? appConnectorCreateName,
-    accountId: appConnectorAccountIdInputRef.current?.value ?? appConnectorAccountId,
-    baseUrl: appConnectorBaseUrlInputRef.current?.value ?? appConnectorBaseUrl,
-    notes: appConnectorNotesInputRef.current?.value ?? appConnectorNotes,
-    metadataText: appConnectorMetadataTextInputRef.current?.value ?? appConnectorMetadataText,
-    secret: appConnectorSecretInputRef.current?.value ?? appConnectorSecretInput,
-    oauthClientId: appConnectorOauthClientIdInputRef.current?.value ?? appConnectorOauthClientId,
-    oauthClientSecret: appConnectorOauthClientSecretInputRef.current?.value ?? appConnectorOauthClientSecret,
-    oauthScopes: appConnectorOauthScopesInputRef.current?.value ?? appConnectorOauthScopes,
-    webhookUrl: appConnectorWebhookUrlInputRef.current?.value ?? appConnectorWebhookUrl,
-  });
-
   const syncUserSkillTextFields = (values: {
     newSkillId?: string;
     newSkillName?: string;
@@ -7171,6 +6603,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   };
 
   const resetAgentForm = () => {
+    setCreatingAgentProfile(false);
     setAgentFormId(null);
     setAgentName('');
     setAgentRoleName('');
@@ -7204,6 +6637,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     setAgentAlwaysOnEnabled(false);
     setAgentWorkboardDispatchEnabled(false);
     setAgentWorkboardDispatchProjectIds([]);
+    setAgentToolsetIds([...AGENT_BUILDER_DEFAULT_TOOLSET_IDS]);
     setAgentDeferredToolDiscoveryEnabled(false);
     setAgentSkillAutomationMode('automatic');
     setAgentMemoryWriteMode('automatic');
@@ -7297,6 +6731,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     setAgentAlwaysOnEnabled(agent.alwaysOnEnabled === true);
     setAgentWorkboardDispatchEnabled(agent.alwaysOnWorkboardDispatchEnabled === true);
     setAgentWorkboardDispatchProjectIds([...(agent.alwaysOnWorkboardProjectIds || [])]);
+    setAgentToolsetIds([...(agent.toolsetIds ?? AGENT_BUILDER_DEFAULT_TOOLSET_IDS)]);
     setAgentDeferredToolDiscoveryEnabled(agent.deferredToolDiscoveryEnabled === true);
     const resolvedSkillMode =
       agent.skillAutomationMode === 'automatic' || agent.skillAutomationMode === 'approval' || agent.skillAutomationMode === 'off'
@@ -7602,6 +7037,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       avatarFrame: agentAvatarFrameValue !== 'none' ? agentAvatarFrameValue : undefined,
       accentColor: appearanceAccentColorValue || undefined,
       answerStyle: agentAnswerStyleValue !== 'balanced' ? agentAnswerStyleValue : undefined,
+      chatRichAnswers: agents.find(a=>a.id===agentFormId)?.appearance?.chatRichAnswers,
+      buildRichAnswers: agents.find(a=>a.id===agentFormId)?.appearance?.buildRichAnswers,
       chatBackgroundId: agentChatBackgroundIdValue !== DEFAULT_CHAT_BACKGROUND_ID ? agentChatBackgroundIdValue : undefined,
       showAvatarOnAnswers: agentShowAvatarOnAnswersValue ? undefined : false,
       presenceAnimation: agentPresenceAnimationValue !== 'none' ? agentPresenceAnimationValue : undefined,
@@ -7629,7 +7066,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     setAgentSaving(true);
     setAgentError(null);
     try {
-      await upsertAgent({
+      const savedAgent = await upsertAgent({
         id: agentFormId || undefined,
         name: trimmedName,
         roleName: roleNameValue || undefined,
@@ -7657,6 +7094,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         alwaysOnEnabled: agentAlwaysOnEnabled,
         alwaysOnWorkboardDispatchEnabled: agentWorkboardDispatchEnabled,
         alwaysOnWorkboardProjectIds: agentWorkboardDispatchProjectIds,
+        toolsetIds: agentToolsetIds,
         deferredToolDiscoveryEnabled: agentDeferredToolDiscoveryEnabled,
         autoSkillEnabled: agentSkillAutomationMode !== 'off',
         autoSkillAutoPromoteLowRisk: agentSkillAutomationMode === 'automatic',
@@ -7679,6 +7117,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       });
       await refreshAlwaysOnStatus();
       await refreshPermissionPolicyOpenCodePreview(agentFormId || activeAgentId || undefined);
+      selectWorkspaceAgent(savedAgent.id);
       resetAgentForm();
     } catch (err) {
       setAgentError(err instanceof Error ? err.message : 'Unable to save agent.');
@@ -7741,6 +7180,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   };
 
   const handleRunChatToolCompatibilityCheck = async (agent: AgentProfile) => {
+    setCompatibilityAgentId(agent.id);
+    setChatToolCompatibilityResult(null);
     const model = agent.id === agentFormId
       ? (agentModelOverrideEnabled ? normalizeAgentSelectedModel() : selectedModel)
       : (agent.selectedModel ?? selectedModel);
@@ -7754,7 +7195,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     }
 
     setChatToolCompatibilityRunningAgentId(agent.id);
-    setChatToolCompatibilityResult(null);
     setChatToolCompatibilityError(null);
     try {
       const accomplish = getAccomplish();
@@ -7887,15 +7327,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     applyAgentBuilderCloneSource(source);
   };
 
-  const toggleAgentBuilderToolset = (toolsetId: ToolsetId, enabled: boolean) => {
-    setAgentBuilderToolsetIds((prev) => {
-      if (enabled) {
-        return prev.includes(toolsetId) ? prev : [...prev, toolsetId];
-      }
-      return prev.filter((entry) => entry !== toolsetId);
-    });
-  };
-
   const handleSelectAgentBuilderWorkspace = async () => {
     const accomplish = getAccomplish();
     try {
@@ -8024,6 +7455,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     try {
       const savedAgent = await upsertAgent(config);
       await refreshAlwaysOnStatus();
+      selectWorkspaceAgent(savedAgent.id);
+      setAgentBuilderExpanded(false);
       setAgentBuilderStatus(`${savedAgent.name} created. It is available in the agent list.`);
       resetAgentBuilderDraft({ preserveStatus: true });
     } catch (err) {
@@ -8058,18 +7491,19 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     }
   };
 
-  const refreshSchedules = async () => {
+  const refreshSchedules = async (silent = false) => {
     const accomplish = getAccomplish();
-    setLoadingSchedules(true);
+    if (!silent) setLoadingSchedules(true);
     try {
       const scheduleList = await accomplish.listSchedules();
-      setSchedules(Array.isArray(scheduleList) ? (scheduleList as ScheduledTask[]) : []);
-      setScheduleError(null);
+      const next = Array.isArray(scheduleList) ? scheduleList as ScheduledTask[] : [];
+      setSchedules(previous => silent && JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+      if (!silent) setScheduleError(null);
     } catch (err) {
       console.error('Failed to load schedules:', err);
       setScheduleError('Unable to load schedules.');
     } finally {
-      setLoadingSchedules(false);
+      if (!silent) setLoadingSchedules(false);
     }
   };
 
@@ -8173,6 +7607,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       sessionId: schedule.sessionId || '',
     });
     setScheduleReuseSession(Boolean(schedule.reuseSession));
+    setAutomationDraftResult(null);
+    setAdvancedSchedule(true);
   };
 
   const saveAutomationDraft = async () => {
@@ -8201,6 +7637,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   };
 
   const resetScheduleForm = () => {
+    setAdvancedSchedule(false);
     setEditingScheduleId(null);
     syncScheduleFormValues({
       name: '',
@@ -8214,6 +7651,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   };
 
   const handleEditSchedule = (schedule: ScheduledTask) => {
+    setAutomationDraftResult(null);
     setEditingScheduleId(schedule.id);
     syncScheduleFormValues({
       name: schedule.name || '',
@@ -8249,11 +7687,12 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       agentId: activeAgentId || undefined,
       reuseSession: scheduleReuseSession,
       sessionId: formValues.sessionId.trim() || undefined,
-      enabled: true,
+      enabled: schedules.find(item => item.id === editingScheduleId)?.enabled ?? true,
     };
     try {
       await accomplish.upsertSchedule(payload, editingScheduleId || undefined);
       resetScheduleForm();
+      setAutomationDraftResult(null);
       await refreshSchedules();
     } catch (err) {
       console.error('Failed to save schedule:', err);
@@ -8290,6 +7729,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     const accomplish = getAccomplish();
     try {
       await accomplish.deleteSchedule(scheduleId);
+      if (editingScheduleId === scheduleId) resetScheduleForm();
       await refreshSchedules();
     } catch (err) {
       console.error('Failed to delete schedule:', err);
@@ -8301,455 +7741,10 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     const accomplish = getAccomplish();
     try {
       await accomplish.runScheduleNow(scheduleId);
+      await refreshSchedules();
     } catch (err) {
       console.error('Failed to run schedule:', err);
       setScheduleError('Unable to run schedule.');
-    }
-  };
-
-  const refreshDiscordStatus = async () => {
-    const accomplish = getAccomplish();
-    try {
-      const info = await accomplish.getDiscordConfig();
-      setDiscordStatus(info.status || null);
-      setDiscordTokenSet(Boolean(info.tokenSet));
-    } catch (err) {
-      console.error('Failed to refresh Discord status:', err);
-    }
-  };
-
-  const refreshDiscordPairing = async () => {
-    const accomplish = getAccomplish();
-    setDiscordPairingLoading(true);
-    try {
-      const pending = await accomplish.listDiscordPairingRequests();
-      setDiscordPairingRequests(pending || []);
-    } catch (err) {
-      console.error('Failed to refresh Discord pairing requests:', err);
-    } finally {
-      setDiscordPairingLoading(false);
-    }
-  };
-
-  const handleCopyDiscordPairingCode = async (code: string, userId: string, suffix?: string) => {
-    try {
-      await navigator.clipboard.writeText(code);
-      const key = suffix ? `${userId}-${suffix}` : userId;
-      setDiscordPairingCopied(key);
-      setTimeout(() => setDiscordPairingCopied(null), 1500);
-    } catch (err) {
-      console.warn('Failed to copy pairing code:', err);
-    }
-  };
-
-  const handleApproveDiscordPairing = async (userId: string, code: string) => {
-    const accomplish = getAccomplish();
-    setDiscordPairingApproving(userId);
-    setDiscordError(null);
-    try {
-      const result = await accomplish.approveDiscordPairing(userId, code);
-      if (result?.approved) {
-        setDiscordDmAllowlist((prev) => {
-          const entries = parseAllowlist(prev);
-          if (!entries.includes(userId)) {
-            entries.push(userId);
-          }
-          return entries.join(', ');
-        });
-        await refreshDiscordPairing();
-      } else {
-        setDiscordError('Pairing code did not match or expired.');
-      }
-    } catch (err) {
-      setDiscordError(err instanceof Error ? err.message : 'Unable to approve pairing request.');
-    } finally {
-      setDiscordPairingApproving(null);
-    }
-  };
-
-  const handleSaveDiscordConfig = async () => {
-    const accomplish = getAccomplish();
-    setDiscordSaving(true);
-    setDiscordError(null);
-    try {
-      const commandPrefixInput = discordCommandPrefixRef.current?.value ?? discordCommandPrefix;
-      const channelAllowlistInput = discordChannelAllowlistRef.current?.value ?? discordChannelAllowlist;
-      const guildAllowlistInput = discordGuildAllowlistRef.current?.value ?? discordGuildAllowlist;
-      const dmAllowlistInput = discordDmAllowlistRef.current?.value ?? discordDmAllowlist;
-      const commandPrefix = commandPrefixInput.trim();
-      const payload: DiscordConnectorConfig = {
-        enabled: discordEnabled,
-        allowDms: discordDmPolicy !== 'disabled',
-        dmPolicy: discordDmPolicy,
-        requireMention: discordRequireMention,
-        commandPrefix: commandPrefix || undefined,
-        channelAllowlist: parseAllowlist(channelAllowlistInput),
-        guildAllowlist: parseAllowlist(guildAllowlistInput),
-        dmAllowlist: parseAllowlist(dmAllowlistInput),
-        agentId: discordAgentId || undefined,
-      };
-      await accomplish.setDiscordConfig(payload);
-      setDiscordCommandPrefix(commandPrefixInput);
-      setDiscordChannelAllowlist(channelAllowlistInput);
-      setDiscordGuildAllowlist(guildAllowlistInput);
-      setDiscordDmAllowlist(dmAllowlistInput);
-      await refreshDiscordStatus();
-      await refreshGatewayConnectorExtensions({ silent: true });
-    } catch (err) {
-      setDiscordError(err instanceof Error ? err.message : 'Unable to save Discord config.');
-    } finally {
-      setDiscordSaving(false);
-    }
-  };
-
-  const handleSaveDiscordToken = async () => {
-    const accomplish = getAccomplish();
-    const tokenInput = discordTokenInputRef.current?.value ?? discordTokenInput;
-    const token = tokenInput.trim();
-    if (!token) {
-      setDiscordError('Discord bot token is required.');
-      return;
-    }
-    setDiscordTokenSaving(true);
-    setDiscordError(null);
-    try {
-      await accomplish.setDiscordToken(token);
-      setDiscordTokenInput('');
-      if (discordTokenInputRef.current) {
-        discordTokenInputRef.current.value = '';
-      }
-      await refreshDiscordStatus();
-      await refreshGatewayConnectorExtensions({ silent: true });
-    } catch (err) {
-      setDiscordError(err instanceof Error ? err.message : 'Unable to save Discord token.');
-    } finally {
-      setDiscordTokenSaving(false);
-    }
-  };
-
-  const handleClearDiscordToken = async () => {
-    const accomplish = getAccomplish();
-    setDiscordTokenSaving(true);
-    setDiscordError(null);
-    try {
-      await accomplish.clearDiscordToken();
-      setDiscordTokenInput('');
-      if (discordTokenInputRef.current) {
-        discordTokenInputRef.current.value = '';
-      }
-      await refreshDiscordStatus();
-      await refreshGatewayConnectorExtensions({ silent: true });
-    } catch (err) {
-      setDiscordError(err instanceof Error ? err.message : 'Unable to clear Discord token.');
-    } finally {
-      setDiscordTokenSaving(false);
-    }
-  };
-
-  const refreshTelegramStatus = async () => {
-    const accomplish = getAccomplish();
-    try {
-      const info = await accomplish.getTelegramConfig();
-      setTelegramStatus(info.status || null);
-      setTelegramTokenSet(Boolean(info.tokenSet));
-    } catch (err) {
-      console.error('Failed to refresh Telegram status:', err);
-    }
-  };
-
-  const refreshTelegramPairing = async () => {
-    const accomplish = getAccomplish();
-    setTelegramPairingLoading(true);
-    try {
-      const pending = await accomplish.listTelegramPairingRequests();
-      setTelegramPairingRequests(pending || []);
-    } catch (err) {
-      console.error('Failed to refresh Telegram pairing requests:', err);
-    } finally {
-      setTelegramPairingLoading(false);
-    }
-  };
-
-  const handleCopyTelegramPairingCode = async (code: string, userId: string, suffix?: string) => {
-    try {
-      await navigator.clipboard.writeText(code);
-      const key = suffix ? `${userId}-${suffix}` : userId;
-      setTelegramPairingCopied(key);
-      setTimeout(() => setTelegramPairingCopied(null), 1500);
-    } catch (err) {
-      console.warn('Failed to copy pairing code:', err);
-    }
-  };
-
-  const handleApproveTelegramPairing = async (userId: string, code: string) => {
-    const accomplish = getAccomplish();
-    setTelegramPairingApproving(userId);
-    setTelegramError(null);
-    try {
-      const result = await accomplish.approveTelegramPairing(userId, code);
-      if (result?.approved) {
-        const previous = telegramDmAllowlistRef.current?.value ?? telegramDmAllowlist;
-        const entries = parseAllowlist(previous);
-        if (!entries.includes(userId)) {
-          entries.push(userId);
-        }
-        const nextAllowlist = entries.join(', ');
-        setTelegramDmAllowlist(nextAllowlist);
-        if (telegramDmAllowlistRef.current) {
-          telegramDmAllowlistRef.current.value = nextAllowlist;
-        }
-        await refreshTelegramPairing();
-      } else {
-        setTelegramError('Pairing code did not match or expired.');
-      }
-    } catch (err) {
-      setTelegramError(err instanceof Error ? err.message : 'Unable to approve pairing request.');
-    } finally {
-      setTelegramPairingApproving(null);
-    }
-  };
-
-  const handleSaveTelegramConfig = async () => {
-    const accomplish = getAccomplish();
-    setTelegramSaving(true);
-    setTelegramError(null);
-    try {
-      const commandPrefixInput = telegramCommandPrefixRef.current?.value ?? telegramCommandPrefix;
-      const channelAllowlistInput = telegramChannelAllowlistRef.current?.value ?? telegramChannelAllowlist;
-      const groupAllowlistInput = telegramGroupAllowlistRef.current?.value ?? telegramGroupAllowlist;
-      const dmAllowlistInput = telegramDmAllowlistRef.current?.value ?? telegramDmAllowlist;
-      const payload: TelegramConnectorConfig = {
-        enabled: telegramEnabled,
-        allowDms: telegramDmPolicy !== 'disabled',
-        dmPolicy: telegramDmPolicy,
-        requireMention: telegramRequireMention,
-        commandPrefix: commandPrefixInput.trim() || undefined,
-        channelAllowlist: parseAllowlist(channelAllowlistInput),
-        groupAllowlist: parseAllowlist(groupAllowlistInput),
-        dmAllowlist: parseAllowlist(dmAllowlistInput),
-        agentId: telegramAgentId || undefined,
-      };
-      await accomplish.setTelegramConfig(payload);
-      setTelegramCommandPrefix(commandPrefixInput);
-      setTelegramChannelAllowlist(channelAllowlistInput);
-      setTelegramGroupAllowlist(groupAllowlistInput);
-      setTelegramDmAllowlist(dmAllowlistInput);
-      await refreshTelegramStatus();
-      await refreshGatewayConnectorExtensions({ silent: true });
-    } catch (err) {
-      setTelegramError(err instanceof Error ? err.message : 'Unable to save Telegram config.');
-    } finally {
-      setTelegramSaving(false);
-    }
-  };
-
-  const handleSaveTelegramAccessPolicy = async () => {
-    const accomplish = getAccomplish();
-    setTelegramSaving(true);
-    setTelegramError(null);
-    try {
-      const commandPrefixInput = telegramCommandPrefixRef.current?.value ?? telegramCommandPrefix;
-      const channelAllowlistInput = telegramChannelAllowlistRef.current?.value ?? telegramChannelAllowlist;
-      const groupAllowlistInput = telegramGroupAllowlistRef.current?.value ?? telegramGroupAllowlist;
-      const dmAllowlistInput = telegramDmAllowlistRef.current?.value ?? telegramDmAllowlist;
-      const payload: TelegramConnectorConfig = {
-        enabled: gatewayConnectorEnabled,
-        allowDms: telegramDmPolicy !== 'disabled',
-        dmPolicy: telegramDmPolicy,
-        requireMention: telegramRequireMention,
-        commandPrefix: commandPrefixInput.trim() || undefined,
-        channelAllowlist: parseAllowlist(channelAllowlistInput),
-        groupAllowlist: parseAllowlist(groupAllowlistInput),
-        dmAllowlist: parseAllowlist(dmAllowlistInput),
-        agentId: gatewayConnectorAgentId.trim() || telegramAgentId || undefined,
-      };
-      await accomplish.setTelegramConfig(payload);
-      setTelegramEnabled(payload.enabled);
-      setTelegramAgentId(payload.agentId || '');
-      setTelegramChannelAllowlist(channelAllowlistInput);
-      setTelegramGroupAllowlist(groupAllowlistInput);
-      setTelegramDmAllowlist(dmAllowlistInput);
-      setGatewayConnectorEnabled(payload.enabled);
-      await Promise.all([
-        refreshTelegramStatus(),
-        refreshGatewayConnectorExtensions({ silent: true }),
-        refreshGatewayBindings(),
-      ]);
-    } catch (err) {
-      setTelegramError(err instanceof Error ? err.message : 'Unable to save Telegram access policy.');
-    } finally {
-      setTelegramSaving(false);
-    }
-  };
-
-  const handleSaveTelegramToken = async () => {
-    const accomplish = getAccomplish();
-    const tokenInput = telegramTokenInputRef.current?.value ?? telegramTokenInput;
-    const token = tokenInput.trim();
-    if (!token) {
-      setTelegramError('Telegram bot token is required.');
-      return;
-    }
-    setTelegramTokenSaving(true);
-    setTelegramError(null);
-    try {
-      await accomplish.setTelegramToken(token);
-      setTelegramTokenInput('');
-      if (telegramTokenInputRef.current) {
-        telegramTokenInputRef.current.value = '';
-      }
-      await refreshTelegramStatus();
-      await refreshGatewayConnectorExtensions({ silent: true });
-    } catch (err) {
-      setTelegramError(err instanceof Error ? err.message : 'Unable to save Telegram token.');
-    } finally {
-      setTelegramTokenSaving(false);
-    }
-  };
-
-  const handleClearTelegramToken = async () => {
-    const accomplish = getAccomplish();
-    setTelegramTokenSaving(true);
-    setTelegramError(null);
-    try {
-      await accomplish.clearTelegramToken();
-      setTelegramTokenInput('');
-      if (telegramTokenInputRef.current) {
-        telegramTokenInputRef.current.value = '';
-      }
-      await refreshTelegramStatus();
-      await refreshGatewayConnectorExtensions({ silent: true });
-    } catch (err) {
-      setTelegramError(err instanceof Error ? err.message : 'Unable to clear Telegram token.');
-    } finally {
-      setTelegramTokenSaving(false);
-    }
-  };
-
-  const refreshVoiceWake = async () => {
-    const accomplish = getAccomplish();
-    try {
-      const [config, keyStatus] = await Promise.all([
-        accomplish.getVoiceWakeConfig(),
-        accomplish.getVoiceWakeAccessKeyStatus(),
-      ]);
-      setVoiceWakeConfigState(config as VoiceWakeConfig);
-      setVoiceWakeEnabled(Boolean(config.enabled));
-      setVoiceWakeAutoStart(Boolean(config.autoStart));
-      setVoiceWakeTriggers(formatAllowlist(config.triggers));
-      setVoiceWakeTalkModeEnabled(config.talkModeEnabled !== false);
-      setVoiceWakeAutoSubmit(Boolean(config.autoSubmit));
-      setVoiceWakeInsertMode(config.insertMode === 'replace' ? 'replace' : 'append');
-      setVoiceWakeStopPhrases(formatAllowlist(config.stopPhrases));
-      setVoiceWakeSilenceMs(String(config.silenceTimeoutMs ?? 900));
-      setVoiceWakeEarconEnabled(config.earconEnabled !== false);
-      setVoiceWakeSttEngine(config.sttEngine === 'web-speech' ? 'web-speech' : 'whisper');
-      setVoiceWakeWhisperBinPath(config.whisperBinPath ?? '');
-      setVoiceWakeWhisperModelPath(config.whisperModelPath ?? '');
-      setVoiceWakeWhisperLanguage(config.whisperLanguage ?? 'en');
-      setVoiceWakeAccessKeySet(Boolean((keyStatus as { accessKeySet?: boolean })?.accessKeySet));
-      setVoiceWakeFormVersion((prev) => prev + 1);
-    } catch (err) {
-      console.error('Failed to refresh voice wake config:', err);
-    }
-  };
-
-  const handleSaveVoiceWake = async () => {
-    const accomplish = getAccomplish();
-    setVoiceWakeSaving(true);
-    setVoiceWakeError(null);
-    try {
-      const triggersInput = voiceWakeTriggersRef.current?.value ?? voiceWakeTriggers;
-      const stopPhrasesInput = voiceWakeStopPhrasesRef.current?.value ?? voiceWakeStopPhrases;
-      const silenceMsInput = voiceWakeSilenceMsRef.current?.value ?? voiceWakeSilenceMs;
-      const whisperBinPathInput = voiceWakeWhisperBinPathRef.current?.value ?? voiceWakeWhisperBinPath;
-      const whisperModelPathInput = voiceWakeWhisperModelPathRef.current?.value ?? voiceWakeWhisperModelPath;
-      const whisperLanguageInput = voiceWakeWhisperLanguageRef.current?.value ?? voiceWakeWhisperLanguage;
-      setVoiceWakeTriggers(triggersInput);
-      setVoiceWakeStopPhrases(stopPhrasesInput);
-      setVoiceWakeSilenceMs(silenceMsInput);
-      setVoiceWakeWhisperBinPath(whisperBinPathInput);
-      setVoiceWakeWhisperModelPath(whisperModelPathInput);
-      setVoiceWakeWhisperLanguage(whisperLanguageInput);
-      const parsedSilenceMs = Number.parseInt(silenceMsInput, 10);
-      const payload: VoiceWakeConfig = {
-        enabled: voiceWakeEnabled,
-        autoStart: voiceWakeAutoStart,
-        triggers: parseAllowlist(triggersInput),
-        updatedAtMs: voiceWakeConfig?.updatedAtMs ?? 0,
-        talkModeEnabled: voiceWakeTalkModeEnabled,
-        autoSubmit: voiceWakeAutoSubmit,
-        insertMode: voiceWakeInsertMode,
-        stopPhrases: parseAllowlist(stopPhrasesInput),
-        silenceTimeoutMs: Number.isFinite(parsedSilenceMs) ? parsedSilenceMs : undefined,
-        earconEnabled: voiceWakeEarconEnabled,
-        sttEngine: voiceWakeSttEngine,
-        whisperBinPath: whisperBinPathInput.trim(),
-        whisperModelPath: whisperModelPathInput.trim(),
-        whisperLanguage: whisperLanguageInput.trim() || 'en',
-      };
-      const saved = await accomplish.setVoiceWakeConfig(payload);
-      setVoiceWakeConfigState(saved as VoiceWakeConfig);
-      setVoiceWakeEnabled(Boolean(saved.enabled));
-      setVoiceWakeAutoStart(Boolean(saved.autoStart));
-      setVoiceWakeTriggers(formatAllowlist(saved.triggers));
-      setVoiceWakeTalkModeEnabled(saved.talkModeEnabled !== false);
-      setVoiceWakeAutoSubmit(Boolean(saved.autoSubmit));
-      setVoiceWakeInsertMode(saved.insertMode === 'replace' ? 'replace' : 'append');
-      setVoiceWakeStopPhrases(formatAllowlist(saved.stopPhrases));
-      setVoiceWakeSilenceMs(String(saved.silenceTimeoutMs ?? 900));
-      setVoiceWakeEarconEnabled(saved.earconEnabled !== false);
-      setVoiceWakeSttEngine(saved.sttEngine === 'web-speech' ? 'web-speech' : 'whisper');
-      setVoiceWakeWhisperBinPath(saved.whisperBinPath ?? '');
-      setVoiceWakeWhisperModelPath(saved.whisperModelPath ?? '');
-      setVoiceWakeWhisperLanguage(saved.whisperLanguage ?? 'en');
-      setVoiceWakeFormVersion((prev) => prev + 1);
-    } catch (err) {
-      setVoiceWakeError(err instanceof Error ? err.message : 'Unable to save voice wake settings.');
-    } finally {
-      setVoiceWakeSaving(false);
-    }
-  };
-
-  const handleSaveVoiceWakeAccessKey = async () => {
-    const accomplish = getAccomplish();
-    const accessKeyInput = voiceWakeAccessKeyInputRef.current?.value ?? voiceWakeAccessKeyInput;
-    const key = accessKeyInput.trim();
-    if (!key) {
-      setVoiceWakeError('Access key is required.');
-      return;
-    }
-    setVoiceWakeAccessKeySaving(true);
-    setVoiceWakeError(null);
-    try {
-      await accomplish.setVoiceWakeAccessKey(key);
-      setVoiceWakeAccessKeyInput('');
-      if (voiceWakeAccessKeyInputRef.current) {
-        voiceWakeAccessKeyInputRef.current.value = '';
-      }
-      setVoiceWakeAccessKeySet(true);
-    } catch (err) {
-      setVoiceWakeError(err instanceof Error ? err.message : 'Unable to save access key.');
-    } finally {
-      setVoiceWakeAccessKeySaving(false);
-    }
-  };
-
-  const handleClearVoiceWakeAccessKey = async () => {
-    const accomplish = getAccomplish();
-    setVoiceWakeAccessKeySaving(true);
-    setVoiceWakeError(null);
-    try {
-      await accomplish.clearVoiceWakeAccessKey();
-      setVoiceWakeAccessKeyInput('');
-      if (voiceWakeAccessKeyInputRef.current) {
-        voiceWakeAccessKeyInputRef.current.value = '';
-      }
-      setVoiceWakeAccessKeySet(false);
-    } catch (err) {
-      setVoiceWakeError(err instanceof Error ? err.message : 'Unable to clear access key.');
-    } finally {
-      setVoiceWakeAccessKeySaving(false);
     }
   };
 
@@ -9898,446 +8893,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     }
   };
 
-  const refreshGatewayConnectorExtensions = async (options?: { silent?: boolean }) => {
-    const accomplish = getAccomplish();
-    const silent = options?.silent === true;
-    if (!silent) {
-      setGatewayConnectorLoading(true);
-    }
-    setGatewayConnectorError(null);
-    try {
-      const [states, discovery, runtimes] = await Promise.all([
-        accomplish.listGatewayConnectorExtensions(),
-        accomplish.listGatewayConnectorDiscovery(),
-        accomplish.listGatewayConnectorRuntimeStatuses(),
-      ]);
-      const list = Array.isArray(states) ? (states as GatewayConnectorExtensionState[]) : [];
-      const observed = Array.isArray(discovery) ? (discovery as GatewayConnectorDiscoverySnapshot[]) : [];
-      const runtimeStatuses = Array.isArray(runtimes) ? (runtimes as GatewayConnectorRuntimeStatus[]) : [];
-      setGatewayConnectorExtensions(list);
-      setGatewayConnectorDiscovery(observed);
-      setGatewayConnectorRuntimeStatuses(runtimeStatuses);
-      setGatewayConnectorSelectedId((prev) => {
-        if (prev && list.some((entry) => entry.runtimeKey === prev)) {
-          return prev;
-        }
-        return list[0]?.runtimeKey || '';
-      });
-      setGatewayConnectorCreateType((prev) => prev || list[0]?.definition.id || 'discord');
-    } catch (err) {
-      console.error('Failed to refresh gateway connector extensions:', err);
-      setGatewayConnectorError('Unable to refresh messaging connector extensions.');
-    } finally {
-      if (!silent) {
-        setGatewayConnectorLoading(false);
-      }
-    }
-  };
-
-  const formatGatewayConnectorMetadataText = (
-    metadata: Record<string, string>,
-    preferredKeyOrder: string[]
-  ): string => {
-    const orderedLines: string[] = [];
-    const seen = new Set<string>();
-    for (const key of preferredKeyOrder) {
-      const value = metadata[key];
-      if (!value) continue;
-      orderedLines.push(`${key}=${value}`);
-      seen.add(key);
-    }
-    for (const [key, value] of Object.entries(metadata)) {
-      if (!key || !value || seen.has(key)) continue;
-      orderedLines.push(`${key}=${value}`);
-    }
-    return orderedLines.join('\n');
-  };
-
-  const handleMergeGatewayConnectorMetadataTemplate = () => {
-    if (!selectedGatewayConnectorMetadataTemplate) return;
-    const currentMetadataText = readGatewayConnectorTextFields().metadataText;
-    const existing = parseGatewayConnectorMetadata(currentMetadataText) ?? {};
-    const next = { ...existing };
-    let added = 0;
-    for (const [key, value] of selectedGatewayConnectorMetadataTemplate.lines) {
-      if (!next[key]) {
-        next[key] = value;
-        added += 1;
-      }
-    }
-    const preferredKeyOrder = selectedGatewayConnectorMetadataTemplate.lines.map(([key]) => key);
-    syncGatewayConnectorTextFields({ metadataText: formatGatewayConnectorMetadataText(next, preferredKeyOrder) });
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(
-      added > 0
-        ? `Added ${added} template key${added === 1 ? '' : 's'} to metadata.`
-        : 'Template keys are already present.'
-    );
-  };
-
-  const handleReplaceGatewayConnectorMetadataTemplate = () => {
-    if (!selectedGatewayConnectorMetadataTemplate) return;
-    syncGatewayConnectorTextFields({ metadataText: selectedGatewayConnectorMetadataTemplateText });
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus('Replaced metadata with connector template.');
-  };
-
-  const handleSaveGatewayConnectorConfig = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedGatewayConnector) return;
-    setGatewayConnectorSaving(true);
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(null);
-    try {
-      const formValues = readGatewayConnectorTextFields();
-      syncGatewayConnectorTextFields(formValues);
-      const metadataObject = parseGatewayConnectorMetadata(formValues.metadataText) ?? {};
-      if (selectedGatewayConnectorHasRuntimeControls) {
-        const commandPrefix = formValues.runtimeCommandPrefix.trim();
-        if (commandPrefix) {
-          metadataObject.command_prefix = commandPrefix;
-        } else {
-          delete metadataObject.command_prefix;
-        }
-        const pollIntervalMs = formValues.runtimePollIntervalMs.trim();
-        if (pollIntervalMs) {
-          metadataObject.poll_interval_ms = pollIntervalMs;
-        } else {
-          delete metadataObject.poll_interval_ms;
-        }
-        metadataObject.require_mention = gatewayConnectorRuntimeRequireMention ? 'true' : 'false';
-        if (selectedGatewayConnector.definition.id === 'msteams') {
-          const botUserId = formValues.runtimeBotUserId.trim();
-          if (botUserId) {
-            metadataObject.bot_user_id = botUserId;
-          } else {
-            delete metadataObject.bot_user_id;
-          }
-        }
-      }
-      const metadata = Object.keys(metadataObject).length > 0 ? metadataObject : undefined;
-      const result = await accomplish.setGatewayConnectorExtensionConfig({
-        id: selectedGatewayConnector.definition.id,
-        instanceId: selectedGatewayConnector.config.instanceId,
-        name: selectedGatewayConnector.config.name,
-        enabled: gatewayConnectorEnabled,
-        autoBindRouting: gatewayConnectorAutoBindRouting,
-        recordObservedIds: gatewayConnectorRecordObservedIds,
-        accessPolicyMode: gatewayConnectorAccessPolicyMode,
-        allowedUserIds: parseAllowlist(formValues.allowedUserIds),
-        allowedGroupIds: parseAllowlist(formValues.allowedGroupIds),
-        allowedChannelIds: parseAllowlist(formValues.allowedChannelIds),
-        allowedAccountIds: parseAllowlist(formValues.allowedAccountIds),
-        agentId: gatewayConnectorAgentId.trim() || undefined,
-        accountId: formValues.accountId.trim() || undefined,
-        bridgeUrl: formValues.bridgeUrl.trim() || undefined,
-        notes: formValues.notes.trim() || undefined,
-        metadata,
-      });
-      setGatewayConnectorStatus(
-        `Saved ${selectedGatewayConnector.definition.name} connector${result.bindingId ? ` (binding: ${result.bindingId})` : ''}.`
-      );
-      if (selectedGatewayConnector.definition.id === 'discord') {
-        await refreshDiscordStatus();
-      } else if (selectedGatewayConnector.definition.id === 'telegram') {
-        await refreshTelegramStatus();
-      }
-      await Promise.all([refreshGatewayConnectorExtensions({ silent: true }), refreshGatewayBindings()]);
-    } catch (err) {
-      setGatewayConnectorError(err instanceof Error ? err.message : 'Unable to save connector settings.');
-    } finally {
-      setGatewayConnectorSaving(false);
-    }
-  };
-
-  const handleSaveGatewayConnectorSecret = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedGatewayConnector) return;
-    const secret = readGatewayConnectorTextFields().secret.trim();
-    if (!secret) {
-      setGatewayConnectorError('Enter a shared secret before saving.');
-      return;
-    }
-    setGatewayConnectorSecretSaving(true);
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(null);
-    try {
-      await accomplish.setGatewayConnectorExtensionSecret(
-        selectedGatewayConnector.definition.id,
-        secret,
-        selectedGatewayConnector.config.instanceId
-      );
-      syncGatewayConnectorTextFields({ secret: '' });
-      setGatewayConnectorStatus(`Secret saved for ${selectedGatewayConnector.definition.name}.`);
-      await refreshGatewayConnectorExtensions({ silent: true });
-    } catch (err) {
-      setGatewayConnectorError(err instanceof Error ? err.message : 'Unable to save connector secret.');
-    } finally {
-      setGatewayConnectorSecretSaving(false);
-    }
-  };
-
-  const handleGenerateGatewayConnectorSecret = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedGatewayConnector) return;
-    setGatewayConnectorSecretSaving(true);
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(null);
-    try {
-      const result = await accomplish.generateGatewayConnectorExtensionSecret(
-        selectedGatewayConnector.definition.id,
-        selectedGatewayConnector.config.instanceId
-      );
-      if (result?.secret) {
-        syncGatewayConnectorTextFields({ secret: result.secret });
-        await navigator.clipboard.writeText(result.secret);
-      }
-      setGatewayConnectorStatus(`Secret generated for ${selectedGatewayConnector.definition.name} and copied.`);
-      await refreshGatewayConnectorExtensions({ silent: true });
-    } catch (err) {
-      setGatewayConnectorError(err instanceof Error ? err.message : 'Unable to generate connector secret.');
-    } finally {
-      setGatewayConnectorSecretSaving(false);
-    }
-  };
-
-  const handleClearGatewayConnectorSecret = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedGatewayConnector) return;
-    setGatewayConnectorSecretSaving(true);
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(null);
-    try {
-      await accomplish.clearGatewayConnectorExtensionSecret(
-        selectedGatewayConnector.definition.id,
-        selectedGatewayConnector.config.instanceId
-      );
-      syncGatewayConnectorTextFields({ secret: '' });
-      setGatewayConnectorStatus(`Secret cleared for ${selectedGatewayConnector.definition.name}.`);
-      await refreshGatewayConnectorExtensions({ silent: true });
-    } catch (err) {
-      setGatewayConnectorError(err instanceof Error ? err.message : 'Unable to clear connector secret.');
-    } finally {
-      setGatewayConnectorSecretSaving(false);
-    }
-  };
-
-  const handleClearGatewayConnectorDiscovery = async (scope: 'selected' | 'all' = 'selected') => {
-    const accomplish = getAccomplish();
-    setGatewayConnectorDiscoveryClearing(true);
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(null);
-    try {
-      const connectorId = scope === 'selected' ? selectedGatewayConnector?.definition.id : undefined;
-      const connectorInstanceId = scope === 'selected' ? selectedGatewayConnector?.config.instanceId : undefined;
-      if (scope === 'selected' && !connectorId) return;
-      await accomplish.clearGatewayConnectorDiscovery(connectorId, connectorInstanceId);
-      await refreshGatewayConnectorExtensions({ silent: true });
-      setGatewayConnectorStatus(
-        scope === 'selected'
-          ? `Cleared observed IDs for ${selectedGatewayConnector?.definition.name ?? 'connector'}.`
-          : 'Cleared observed IDs for all connectors.'
-      );
-    } catch (err) {
-      setGatewayConnectorError(err instanceof Error ? err.message : 'Unable to clear observed connector IDs.');
-    } finally {
-      setGatewayConnectorDiscoveryClearing(false);
-    }
-  };
-
-  const handleRestartGatewayConnectorRuntime = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedGatewayConnector) return;
-    setGatewayConnectorRuntimeRestarting(true);
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(null);
-    try {
-      await accomplish.restartGatewayConnectorRuntime(
-        selectedGatewayConnector.definition.id,
-        selectedGatewayConnector.config.instanceId
-      );
-      await refreshGatewayConnectorExtensions({ silent: true });
-      setGatewayConnectorStatus(`Restarted ${selectedGatewayConnector.definition.name} runtime.`);
-    } catch (err) {
-      setGatewayConnectorError(err instanceof Error ? err.message : 'Unable to restart connector runtime.');
-    } finally {
-      setGatewayConnectorRuntimeRestarting(false);
-    }
-  };
-
-  const handleTestGatewayConnectorRuntime = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedGatewayConnector) return;
-    setGatewayConnectorRuntimeTesting(true);
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(null);
-    try {
-      const result = await accomplish.testGatewayConnectorRuntime(
-        selectedGatewayConnector.definition.id,
-        selectedGatewayConnector.config.instanceId
-      );
-      setGatewayConnectorRuntimeTestResult(result);
-      setGatewayConnectorStatus(result.ok ? `${selectedGatewayConnector.definition.name} runtime test passed.` : null);
-      if (!result.ok) {
-        setGatewayConnectorError(result.detail);
-      }
-      await refreshGatewayConnectorExtensions({ silent: true });
-    } catch (err) {
-      setGatewayConnectorError(err instanceof Error ? err.message : 'Unable to test connector runtime.');
-    } finally {
-      setGatewayConnectorRuntimeTesting(false);
-    }
-  };
-
-  const handleDiscoverGatewayConnectorRuntimeTargets = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedGatewayConnector) return;
-    setGatewayConnectorRuntimeDiscovering(true);
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(null);
-    try {
-      const targets = await accomplish.discoverGatewayConnectorRuntimeTargets(
-        selectedGatewayConnector.definition.id,
-        selectedGatewayConnector.config.instanceId
-      );
-      const list = Array.isArray(targets) ? targets : [];
-      setGatewayConnectorRuntimeDiscoveryItems(list);
-      setGatewayConnectorStatus(`Discovered ${list.length} targets for ${selectedGatewayConnector.definition.name}.`);
-    } catch (err) {
-      setGatewayConnectorError(err instanceof Error ? err.message : 'Unable to discover connector targets.');
-    } finally {
-      setGatewayConnectorRuntimeDiscovering(false);
-    }
-  };
-
-  const handleCreateGatewayConnectorInstance = async () => {
-    const accomplish = getAccomplish();
-    const connectorId = gatewayConnectorCreateType.trim();
-    const createName = readGatewayConnectorTextFields().createName.trim();
-    if (!connectorId) return;
-    setGatewayConnectorInstanceCreating(true);
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(null);
-    try {
-      const result = await accomplish.createGatewayConnectorExtensionInstance(
-        connectorId,
-        createName || undefined
-      );
-      const runtimeKey = result?.state?.runtimeKey || '';
-      await refreshGatewayConnectorExtensions({ silent: true });
-      if (runtimeKey) {
-        setGatewayConnectorSelectedId(runtimeKey);
-      }
-      syncGatewayConnectorTextFields({ createName: '' });
-      setGatewayConnectorStatus(`Created ${result?.state?.definition?.name ?? connectorId} instance.`);
-    } catch (err) {
-      setGatewayConnectorError(err instanceof Error ? err.message : 'Unable to create connector instance.');
-    } finally {
-      setGatewayConnectorInstanceCreating(false);
-    }
-  };
-
-  const handleDeleteGatewayConnectorInstance = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedGatewayConnector) return;
-    setGatewayConnectorInstanceDeleting(true);
-    setGatewayConnectorError(null);
-    setGatewayConnectorStatus(null);
-    try {
-      await accomplish.deleteGatewayConnectorExtensionInstance(
-        selectedGatewayConnector.definition.id,
-        selectedGatewayConnector.config.instanceId
-      );
-      const removedRuntimeKey = selectedGatewayConnector.runtimeKey;
-      await refreshGatewayConnectorExtensions({ silent: true });
-      setGatewayConnectorSelectedId((prev) => (prev === removedRuntimeKey ? '' : prev));
-      setGatewayConnectorStatus(`Deleted instance for ${selectedGatewayConnector.definition.name}.`);
-    } catch (err) {
-      setGatewayConnectorError(err instanceof Error ? err.message : 'Unable to delete connector instance.');
-    } finally {
-      setGatewayConnectorInstanceDeleting(false);
-    }
-  };
-
-  const handleApplyDiscoveredTargetsToAllowlist = () => {
-    const ids = gatewayConnectorRuntimeDiscoveryItems
-      .map((item) => item.id?.trim())
-      .filter((value): value is string => Boolean(value));
-    if (ids.length === 0) return;
-    syncGatewayConnectorTextFields({ allowedChannelIds: ids.join(', ') });
-    setGatewayConnectorStatus(`Applied ${ids.length} discovered target IDs to Allowed channel IDs.`);
-  };
-
-  const refreshAppConnectorExtensions = async () => {
-    const accomplish = getAccomplish();
-    setAppConnectorLoading(true);
-    setAppConnectorError(null);
-    try {
-      const [states, runtimes] = await Promise.all([
-        accomplish.listAppConnectorExtensions(),
-        accomplish.listAppConnectorRuntimeStatuses(),
-      ]);
-      const list = Array.isArray(states) ? (states as AppConnectorExtensionState[]) : [];
-      const runtimeStatuses = Array.isArray(runtimes) ? (runtimes as AppConnectorRuntimeStatus[]) : [];
-      setAppConnectorExtensions(list);
-      setAppConnectorRuntimeStatuses(runtimeStatuses);
-      setAppConnectorSelectedId((prev) => {
-        if (prev && list.some((entry) => entry.runtimeKey === prev)) {
-          return prev;
-        }
-        return list[0]?.runtimeKey || '';
-      });
-      setAppConnectorCreateType((prev) => prev || list[0]?.definition.id || 'notion');
-    } catch (err) {
-      console.error('Failed to refresh app connector extensions:', err);
-      setAppConnectorError('Unable to refresh app connector extensions.');
-    } finally {
-      setAppConnectorLoading(false);
-    }
-  };
-
-  const stopAppConnectorOAuthPolling = () => {
-    if (appConnectorOauthPollTimerRef.current) {
-      clearInterval(appConnectorOauthPollTimerRef.current);
-      appConnectorOauthPollTimerRef.current = null;
-    }
-  };
-
-  const beginAppConnectorOAuthPolling = (flowId: string) => {
-    const accomplish = getAccomplish();
-    stopAppConnectorOAuthPolling();
-    setAppConnectorOauthPending(true);
-    setAppConnectorOauthFlowId(flowId);
-    appConnectorOauthPollTimerRef.current = setInterval(async () => {
-      try {
-        const status = await accomplish.getAppConnectorOAuthFlowStatus(flowId);
-        if (!status) {
-          stopAppConnectorOAuthPolling();
-          setAppConnectorOauthPending(false);
-          setAppConnectorError('OAuth flow not found. Please start again.');
-          return;
-        }
-        if (status.status === 'pending') {
-          return;
-        }
-        stopAppConnectorOAuthPolling();
-        setAppConnectorOauthPending(false);
-        if (status.status === 'completed') {
-          setAppConnectorStatus('OAuth connection complete and token stored.');
-          setAppConnectorError(null);
-          syncAppConnectorTextFields({ secret: '' });
-          await refreshAppConnectorExtensions();
-          return;
-        }
-        setAppConnectorError(status.detail || 'OAuth connection failed.');
-      } catch (err) {
-        stopAppConnectorOAuthPolling();
-        setAppConnectorOauthPending(false);
-        setAppConnectorError(err instanceof Error ? err.message : 'Failed to check OAuth flow status.');
-      }
-    }, 2000);
-  };
-
   const handleBuildDiffEnforcementModeChange = async (mode: BuildDiffEnforcementMode) => {
     const accomplish = getAccomplish();
     const previous = buildDiffEnforcementMode;
@@ -10353,411 +8908,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     }
   };
 
-  const handleSaveAppConnectorOAuthClientSecret = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector || selectedAppConnector.definition.authMethod !== 'oauth2') return;
-    const clientSecret = readAppConnectorTextFields().oauthClientSecret.trim();
-    if (!clientSecret) {
-      setAppConnectorError('Enter OAuth client secret before saving.');
-      return;
-    }
-    setAppConnectorOauthClientSecretSaving(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    try {
-      await accomplish.setAppConnectorOAuthClientSecret(
-        selectedAppConnector.definition.id,
-        clientSecret,
-        selectedAppConnector.config.instanceId
-      );
-      syncAppConnectorTextFields({ oauthClientSecret: '' });
-      setAppConnectorOauthClientSecretStored(true);
-      setAppConnectorStatus('OAuth client secret stored securely.');
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to save OAuth client secret.');
-    } finally {
-      setAppConnectorOauthClientSecretSaving(false);
-    }
-  };
-
-  const handleClearAppConnectorOAuthClientSecret = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector || selectedAppConnector.definition.authMethod !== 'oauth2') return;
-    setAppConnectorOauthClientSecretSaving(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    try {
-      await accomplish.clearAppConnectorOAuthClientSecret(
-        selectedAppConnector.definition.id,
-        selectedAppConnector.config.instanceId
-      );
-      syncAppConnectorTextFields({ oauthClientSecret: '' });
-      setAppConnectorOauthClientSecretStored(false);
-      setAppConnectorStatus('OAuth client secret cleared.');
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to clear OAuth client secret.');
-    } finally {
-      setAppConnectorOauthClientSecretSaving(false);
-    }
-  };
-
-  const handleStartAppConnectorOAuth = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector || selectedAppConnector.definition.authMethod !== 'oauth2') return;
-    const connectorId = selectedAppConnector.definition.id;
-    const formValues = readAppConnectorTextFields();
-    syncAppConnectorTextFields(formValues);
-    const clientId = formValues.oauthClientId.trim()
-      || getGatewayConnectorMetadataValue(selectedAppConnector.config.metadata, 'oauth_client_id')
-      || '';
-    if (!clientId) {
-      setAppConnectorError('OAuth client ID is required.');
-      return;
-    }
-    const typedClientSecret = formValues.oauthClientSecret.trim();
-    const providerRequiresClientSecret = connectorId === 'notion' || connectorId === 'slack';
-    if (providerRequiresClientSecret && !typedClientSecret && !appConnectorOauthClientSecretStored) {
-      setAppConnectorError('This provider requires OAuth client secret. Save it first.');
-      return;
-    }
-    const redirectMode: 'auto' | 'desktop' | 'loopback' | 'public' = appConnectorOauthRedirectMode;
-    if (redirectMode === 'public' && !oauthPublicCallbackUrl) {
-      setAppConnectorError('Public callback URL is not available. Configure Gateway public URL/Tailscale or use loopback mode.');
-      return;
-    }
-    const redirectUriOverride = redirectMode === 'public' ? oauthPublicCallbackUrl : undefined;
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    setAppConnectorOauthAuthorizeUrl('');
-    setAppConnectorOauthPending(true);
-    try {
-      if (typedClientSecret) {
-        await accomplish.setAppConnectorOAuthClientSecret(
-          connectorId,
-          typedClientSecret,
-          selectedAppConnector.config.instanceId
-        );
-        setAppConnectorOauthClientSecretStored(true);
-        syncAppConnectorTextFields({ oauthClientSecret: '' });
-      }
-      const flow = await accomplish.startAppConnectorOAuthFlow({
-        connectorId,
-        connectorInstanceId: selectedAppConnector.config.instanceId,
-        clientId,
-        clientSecret: typedClientSecret || undefined,
-        scopes: formValues.oauthScopes.trim() || undefined,
-        redirectMode,
-        redirectUri: redirectUriOverride,
-      });
-      setAppConnectorOauthAuthorizeUrl(flow.authorizeUrl || '');
-      setAppConnectorStatus('OAuth browser flow started. If browser did not open, use Open OAuth URL.');
-      beginAppConnectorOAuthPolling(flow.flowId);
-    } catch (err) {
-      setAppConnectorOauthPending(false);
-      setAppConnectorOauthAuthorizeUrl('');
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to start OAuth flow.');
-    }
-  };
-
-  const handleDisconnectAppConnectorOAuth = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector || selectedAppConnector.definition.authMethod !== 'oauth2') return;
-    setAppConnectorOauthDisconnecting(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    stopAppConnectorOAuthPolling();
-      setAppConnectorOauthPending(false);
-      try {
-        const result = await accomplish.disconnectAppConnectorOAuth({
-        connectorId: selectedAppConnector.definition.id,
-        connectorInstanceId: selectedAppConnector.config.instanceId,
-        remoteRevoke: true,
-      });
-      setAppConnectorOauthFlowId('');
-      setAppConnectorOauthAuthorizeUrl('');
-      syncAppConnectorTextFields({ secret: '' });
-      setAppConnectorStatus(result?.detail || 'OAuth token disconnected.');
-      await refreshAppConnectorExtensions();
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to disconnect OAuth token.');
-    } finally {
-      setAppConnectorOauthDisconnecting(false);
-    }
-  };
-
-  const handleSelectObsidianVaultFolder = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector || selectedAppConnector.definition.id !== 'obsidian') return;
-    setAppConnectorObsidianSelecting(true);
-    setAppConnectorError(null);
-    try {
-      const folder = await accomplish.selectFolder();
-      if (!folder) return;
-      syncAppConnectorTextFields({ baseUrl: folder });
-      setAppConnectorStatus('Selected Obsidian vault path. Save connector settings to apply.');
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to select vault folder.');
-    } finally {
-      setAppConnectorObsidianSelecting(false);
-    }
-  };
-
-  const handleSendEmailTriggerTestEvent = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector || selectedAppConnector.definition.id !== 'email-triggers') return;
-    const webhookUrl = readAppConnectorTextFields().webhookUrl.trim();
-    setAppConnectorWebhookUrl(webhookUrl);
-    if (!webhookUrl) {
-      setAppConnectorError('Webhook URL is required before sending a test event.');
-      return;
-    }
-    setAppConnectorWebhookTesting(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    try {
-      const result = await accomplish.executeAppConnector({
-        connectorId: selectedAppConnector.definition.id,
-        connectorInstanceId: selectedAppConnector.config.instanceId,
-        action: 'send_test_event',
-        args: {
-          webhookUrl,
-          subject: 'Settings test event',
-        },
-      }) as { detail?: string } | null;
-      setAppConnectorStatus(result?.detail || `Sent test event to ${webhookUrl}.`);
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to send webhook test event.');
-    } finally {
-      setAppConnectorWebhookTesting(false);
-    }
-  };
-
-  const handleSaveAppConnectorConfig = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector) return;
-    const isHydrated = appConnectorFormHydratedRef.current;
-    setAppConnectorSaving(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    try {
-      const formValues = readAppConnectorTextFields();
-      syncAppConnectorTextFields(formValues);
-      const existingMetadata = selectedAppConnector.config.metadata || {};
-      const metadataObject = parseGatewayConnectorMetadata(formValues.metadataText) ?? {};
-      if (selectedAppConnector.definition.authMethod === 'oauth2') {
-        const oauthClientId = formValues.oauthClientId.trim();
-        const oauthClientSecret = formValues.oauthClientSecret.trim();
-        const oauthScopes = formValues.oauthScopes.trim();
-        const oauthRedirectMode = appConnectorOauthRedirectMode;
-        const existingOauthClientId = getGatewayConnectorMetadataValue(existingMetadata, 'oauth_client_id') || '';
-        const existingOauthScopes = getGatewayConnectorMetadataValue(existingMetadata, 'oauth_scopes') || '';
-        const existingOauthRedirectMode = getGatewayConnectorMetadataValue(existingMetadata, 'oauth_redirect_mode') || '';
-        if (oauthClientId) {
-          metadataObject.oauth_client_id = oauthClientId;
-        } else if (!isHydrated && existingOauthClientId) {
-          metadataObject.oauth_client_id = existingOauthClientId;
-        } else {
-          delete metadataObject.oauth_client_id;
-        }
-        if (oauthScopes) {
-          metadataObject.oauth_scopes = oauthScopes;
-        } else if (!isHydrated && existingOauthScopes) {
-          metadataObject.oauth_scopes = existingOauthScopes;
-        } else {
-          delete metadataObject.oauth_scopes;
-        }
-        if (oauthRedirectMode !== 'auto') {
-          metadataObject.oauth_redirect_mode = oauthRedirectMode;
-        } else if (!isHydrated && existingOauthRedirectMode) {
-          metadataObject.oauth_redirect_mode = existingOauthRedirectMode;
-        } else {
-          delete metadataObject.oauth_redirect_mode;
-        }
-        if (oauthClientSecret) {
-          await accomplish.setAppConnectorOAuthClientSecret(
-            selectedAppConnector.definition.id,
-            oauthClientSecret,
-            selectedAppConnector.config.instanceId
-          );
-          syncAppConnectorTextFields({ oauthClientSecret: '' });
-          setAppConnectorOauthClientSecretStored(true);
-        }
-      }
-      if (selectedAppConnector.definition.id === 'email-triggers') {
-        const webhookUrl = formValues.webhookUrl.trim();
-        if (webhookUrl) {
-          metadataObject.webhook_url = webhookUrl;
-        } else {
-          delete metadataObject.webhook_url;
-        }
-      }
-      const metadata = Object.keys(metadataObject).length > 0 ? metadataObject : undefined;
-      await accomplish.setAppConnectorExtensionConfig({
-        id: selectedAppConnector.definition.id,
-        instanceId: selectedAppConnector.config.instanceId,
-        name: selectedAppConnector.config.name,
-        enabled: isHydrated ? appConnectorEnabled : Boolean(selectedAppConnector.config.enabled),
-        autoBindTools: isHydrated ? appConnectorAutoBindTools : selectedAppConnector.config.autoBindTools !== false,
-        agentId: appConnectorAgentId.trim() || undefined,
-        accountId: formValues.accountId.trim() || undefined,
-        baseUrl: formValues.baseUrl.trim() || undefined,
-        notes: formValues.notes.trim() || undefined,
-        metadata,
-      });
-      setAppConnectorStatus(`Saved ${selectedAppConnector.definition.name} connector.`);
-      await refreshAppConnectorExtensions();
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to save app connector settings.');
-    } finally {
-      setAppConnectorSaving(false);
-    }
-  };
-
-  const handleSaveAppConnectorSecret = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector) return;
-    const secret = readAppConnectorTextFields().secret.trim();
-    if (!secret) {
-      setAppConnectorError('Enter a token/secret before saving.');
-      return;
-    }
-    setAppConnectorSecretSaving(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    try {
-      await accomplish.setAppConnectorExtensionSecret(
-        selectedAppConnector.definition.id,
-        secret,
-        selectedAppConnector.config.instanceId
-      );
-      syncAppConnectorTextFields({ secret: '' });
-      setAppConnectorStatus(`Secret saved for ${selectedAppConnector.definition.name}.`);
-      await refreshAppConnectorExtensions();
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to save app connector secret.');
-    } finally {
-      setAppConnectorSecretSaving(false);
-    }
-  };
-
-  const handleGenerateAppConnectorSecret = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector) return;
-    setAppConnectorSecretSaving(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    try {
-      const result = await accomplish.generateAppConnectorExtensionSecret(
-        selectedAppConnector.definition.id,
-        selectedAppConnector.config.instanceId
-      );
-      if (result?.secret) {
-        syncAppConnectorTextFields({ secret: result.secret });
-        await navigator.clipboard.writeText(result.secret);
-      }
-      setAppConnectorStatus(`Generated secret for ${selectedAppConnector.definition.name}.`);
-      await refreshAppConnectorExtensions();
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to generate app connector secret.');
-    } finally {
-      setAppConnectorSecretSaving(false);
-    }
-  };
-
-  const handleClearAppConnectorSecret = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector) return;
-    setAppConnectorSecretSaving(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    try {
-      await accomplish.clearAppConnectorExtensionSecret(
-        selectedAppConnector.definition.id,
-        selectedAppConnector.config.instanceId
-      );
-      syncAppConnectorTextFields({ secret: '' });
-      setAppConnectorStatus(`Secret cleared for ${selectedAppConnector.definition.name}.`);
-      await refreshAppConnectorExtensions();
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to clear app connector secret.');
-    } finally {
-      setAppConnectorSecretSaving(false);
-    }
-  };
-
-  const handleTestAppConnectorRuntime = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector) return;
-    setAppConnectorRuntimeTesting(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    try {
-      const result = await accomplish.testAppConnectorRuntime(
-        selectedAppConnector.definition.id,
-        selectedAppConnector.config.instanceId
-      );
-      setAppConnectorRuntimeTestResult(result);
-      setAppConnectorStatus(result.ok ? `${selectedAppConnector.definition.name} test passed.` : null);
-      if (!result.ok) {
-        setAppConnectorError(result.detail);
-      }
-      await refreshAppConnectorExtensions();
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to test app connector runtime.');
-    } finally {
-      setAppConnectorRuntimeTesting(false);
-    }
-  };
-
-  const handleCreateAppConnectorInstance = async () => {
-    const accomplish = getAccomplish();
-    const connectorId = appConnectorCreateType.trim();
-    const createName = readAppConnectorTextFields().createName.trim();
-    if (!connectorId) return;
-    setAppConnectorInstanceCreating(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    try {
-      const result = await accomplish.createAppConnectorExtensionInstance(
-        connectorId,
-        createName || undefined
-      );
-      const runtimeKey = result?.state?.runtimeKey || '';
-      await refreshAppConnectorExtensions();
-      if (runtimeKey) {
-        setAppConnectorSelectedId(runtimeKey);
-      }
-      syncAppConnectorTextFields({ createName: '' });
-      setAppConnectorStatus(`Created ${result?.state?.definition?.name ?? connectorId} instance.`);
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to create app connector instance.');
-    } finally {
-      setAppConnectorInstanceCreating(false);
-    }
-  };
-
-  const handleDeleteAppConnectorInstance = async () => {
-    const accomplish = getAccomplish();
-    if (!selectedAppConnector) return;
-    setAppConnectorInstanceDeleting(true);
-    setAppConnectorError(null);
-    setAppConnectorStatus(null);
-    try {
-      await accomplish.deleteAppConnectorExtensionInstance(
-        selectedAppConnector.definition.id,
-        selectedAppConnector.config.instanceId
-      );
-      const removedRuntimeKey = selectedAppConnector.runtimeKey;
-      await refreshAppConnectorExtensions();
-      setAppConnectorSelectedId((prev) => (prev === removedRuntimeKey ? '' : prev));
-      setAppConnectorStatus(`Deleted instance for ${selectedAppConnector.definition.name}.`);
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to delete app connector instance.');
-    } finally {
-      setAppConnectorInstanceDeleting(false);
-    }
-  };
-
   const allowTailscaleToggleDisabled = gatewayTailscaleMode !== 'serve' || gatewayAuthMode === 'password';
   const localGatewayUrl =
     gatewayStatus?.localUrl || automationInfo?.localUrl || automationInfo?.webhookUrl || 'http://127.0.0.1:18888';
@@ -10766,9 +8916,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const publicWebhookUrl = automationInfo?.publicUrl ?? null;
   const publicOAuthBaseUrl = publicWebhookUrl || gatewayStatus?.tailscaleUrl || null;
   const oauthCallbackPath = '/api/opendeskmate/callback';
-  const oauthDesktopCallbackUrl = 'accomplish://callback';
-  const oauthLoopbackBaseUrl = localWebhookUrl || 'http://127.0.0.1:18888';
-  const oauthLoopbackCallbackUrl = `${oauthLoopbackBaseUrl.replace(/\/+$/, '')}${oauthCallbackPath}`;
   const oauthPublicCallbackUrl = publicOAuthBaseUrl
     ? `${publicOAuthBaseUrl.replace(/\/+$/, '')}${oauthCallbackPath}`
     : '';
@@ -10780,46 +8927,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       await navigator.clipboard.writeText(url);
     } catch (err) {
       console.warn('Failed to copy webhook URL', err);
-    }
-  };
-
-  const handleCopyAppConnectorOAuthRedirectUris = async () => {
-    const redirectUris = [
-      oauthDesktopCallbackUrl,
-      oauthLoopbackCallbackUrl,
-      ...(oauthPublicCallbackUrl ? [oauthPublicCallbackUrl] : []),
-      'https://your-host/api/opendeskmate/callback',
-      'https://your-tailnet-host/api/opendeskmate/callback',
-      'https://203.0.113.10/api/opendeskmate/callback',
-    ];
-    try {
-      await navigator.clipboard.writeText(redirectUris.join('\n'));
-      setAppConnectorError(null);
-      setAppConnectorStatus('Copied OAuth redirect URIs to clipboard.');
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Failed to copy OAuth redirect URIs.');
-    }
-  };
-
-  const handleOpenAppConnectorOAuthAuthorizeUrl = async () => {
-    const url = appConnectorOauthAuthorizeUrl.trim();
-    if (!url) return;
-    try {
-      await getAccomplish().openExternal(url);
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to open OAuth authorize URL.');
-    }
-  };
-
-  const handleCopyAppConnectorOAuthAuthorizeUrl = async () => {
-    const url = appConnectorOauthAuthorizeUrl.trim();
-    if (!url) return;
-    try {
-      await navigator.clipboard.writeText(url);
-      setAppConnectorError(null);
-      setAppConnectorStatus('Copied OAuth authorize URL.');
-    } catch (err) {
-      setAppConnectorError(err instanceof Error ? err.message : 'Unable to copy OAuth authorize URL.');
     }
   };
 
@@ -11035,7 +9142,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       const status = gatewayConnectorRuntimeStatusById.get(entry.runtimeKey);
       const boundAgentName = entry.config.agentId
         ? agents.find((agent) => agent.id === entry.config.agentId)?.name ?? entry.config.agentId
-        : 'Unbound';
+        : agents.find((agent) => agent.id === defaultAgentId)?.name ?? 'Default agent';
       return {
         key: `gateway-${entry.runtimeKey}`,
         name: entry.config.name || entry.definition.name,
@@ -11050,9 +9157,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     .filter((entry) => entry.config.enabled || entry.secretSet || entry.config.agentId)
     .map((entry) => {
       const status = appConnectorRuntimeStatusById.get(entry.runtimeKey);
-      const boundAgentName = entry.config.agentId
-        ? agents.find((agent) => agent.id === entry.config.agentId)?.name ?? entry.config.agentId
-        : 'Unbound';
+      const owner = entry.config.agentId || defaultAgentId;
+      const boundAgentName = agents.find((agent) => agent.id === owner)?.name ?? owner;
       return {
         key: `app-${entry.runtimeKey}`,
         name: entry.config.name || entry.definition.name,
@@ -11128,18 +9234,13 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   };
 
   const usageProviders = remoteModelProviders.map((entry) => ({ id: entry.id, name: entry.name }));
-  const usageCurrencies = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'] as const;
-  const getUsageInputHitCost = (row?: UsagePricingSettings['providers'][number] | null) =>
-    typeof row?.inputHitCostPer1m === 'number' ? row.inputHitCostPer1m : null;
   const getUsageInputMissCost = (row?: UsagePricingSettings['providers'][number] | null) =>
     typeof row?.inputMissCostPer1m === 'number'
       ? row.inputMissCostPer1m
       : (typeof row?.inputCostPer1m === 'number' ? row.inputCostPer1m : null);
-  const formatUsagePer1kCost = (value: number | null) =>
-    typeof value === 'number' ? (value / 1000).toFixed(4) : '—';
-
   const updateUsagePricing = (updater: (prev: UsagePricingSettings) => UsagePricingSettings) => {
     setUsagePricingError(null);
+    setPricingDirty(true);
     setUsagePricing((prev) => {
       const base: UsagePricingSettings =
         prev ?? { currency: 'USD', updatedAt: new Date().toISOString(), providers: [] };
@@ -11157,6 +9258,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         updatedAt: new Date().toISOString(),
       });
       setUsagePricing(saved);
+      setPricingSavedAt(saved.updatedAt);
+      setPricingDirty(false);
     } catch (err) {
       console.error('Failed to save usage pricing:', err);
       setUsagePricingError('Unable to save pricing settings.');
@@ -11186,7 +9289,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     try {
       const targets = usageAutofillTargets.size > 0
         ? Array.from(usageAutofillTargets.values()).map((t) => {
-          const [provider, model] = t.split(':', 2);
+          const [provider, ...parts] = t.split(':');
+            const model = parts.join(':');
           return { provider, model: model === 'default' ? null : model };
         })
         : [];
@@ -11297,21 +9401,16 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         const bindLabel = webhookBindMode === 'all' ? 'all interfaces' : 'localhost only';
         return `${schedules.length} schedule${schedules.length === 1 ? '' : 's'} • ${gatewayAuthMode} auth • ${bindLabel}`;
       }
-      case 'Discord (pilot)':
-        return `${discordEnabled ? 'Enabled' : 'Disabled'} • Token ${discordTokenSet ? 'set' : 'missing'}`;
-      case 'Telegram (pilot)':
-        return `${telegramEnabled ? 'Enabled' : 'Disabled'} • Token ${telegramTokenSet ? 'set' : 'missing'}`;
       case 'Messaging Connector Extensions': {
         const secretCount = gatewayConnectorExtensions.filter((entry) => entry.secretSet).length;
-        return `${gatewayConnectorEnabledCount}/${gatewayConnectorExtensions.length} enabled • ${secretCount} secret${secretCount === 1 ? '' : 's'} set`;
+        return `${gatewayConnectorEnabledCount}/${gatewayConnectorExtensions.length} enabled • ${secretCount} credential${secretCount === 1 ? '' : 's'} set`;
       }
       case 'App Connector Extensions': {
-        const secretCount = appConnectorExtensions.filter((entry) => entry.secretSet).length;
-        return `${appConnectorEnabledCount}/${appConnectorExtensions.length} enabled • ${secretCount} secret${secretCount === 1 ? '' : 's'} set`;
+        const verified = appConnectorRuntimeStatuses.filter((status) => status.health === 'verified').length;
+        return `${appConnectorEnabledCount}/${appConnectorExtensions.length} enabled • ${verified} verified`;
       }
       case 'Voice Wake + Talk Mode': {
-        const enabledToggles = [voiceWakeEnabled, voiceWakeTalkModeEnabled, voiceWakeAutoStart].filter(Boolean).length;
-        return `${enabledToggles} wake/talk toggle${enabledToggles === 1 ? '' : 's'} on • ${voiceWakeSttEngine} STT`;
+        return voiceWakeConfig ? [voiceWakeConfig.enabled ? 'Voice wake on' : 'Voice wake off', voiceWakeConfig.sttEngine === 'web-speech' ? 'Web Speech' : 'Local Whisper'].join(' · ') : 'Wake words and dictation';
       }
       case 'Mobile node companions (pilot)': {
         const pairedCount = nodePairing?.paired?.length ?? 0;
@@ -11351,11 +9450,11 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         return `${rowCount} pricing row${rowCount === 1 ? '' : 's'} • ${(usagePricing?.currency || 'USD').toUpperCase()}`;
       }
       case 'Saved Prompts & Recipes':
-        return 'Manage saved prompts, bundled recipes, and prompt categories';
+        return 'Create reusable prompts or start with a built-in recipe.';
       case 'Browser Profile':
         return browserProfile === 'default' ? 'Using default profile' : `Profile: ${browserProfile}`;
       case 'Permission Policy':
-        return `${permissionPolicyAllowWorkspaceWritesWithoutPrompt ? 'Workspace writes auto-allow' : 'Workspace writes prompt'} • tool default ${permissionPolicyRuntimeDefaultToolDecision} • ${permissionPolicyAuditEntries.length} audit entr${permissionPolicyAuditEntries.length === 1 ? 'y' : 'ies'}`;
+        return `${permissionPolicyAllowWorkspaceWritesWithoutPrompt ? 'Workspace writes auto-allow' : 'Workspace writes follow policy'} • tool default ${permissionPolicyRuntimeDefaultToolDecision} • ${permissionPolicyAuditEntries.length} audit entr${permissionPolicyAuditEntries.length === 1 ? 'y' : 'ies'}`;
       case 'Developer':
         return debugMode ? 'Debug mode enabled' : 'Debug mode disabled';
       case 'Doctor': {
@@ -11370,81 +9469,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       default:
         return null;
     }
-  };
-
-  const getActiveMonthlyUsageBudget = (settings: UsageBudgetSettings | null = usageBudgets) =>
-    settings?.limits.find((limit) => (limit.agentId ?? null) === (activeAgentId ?? null) && limit.period === 'month');
-
-  const createUsageBudgetSettings = (
-    current: UsageBudgetSettings | null,
-    amountText: string,
-    modeOverride?: 'warn' | 'block'
-  ): UsageBudgetSettings | null => {
-    const amount = amountText.trim() ? Number(amountText) : null;
-    if (amount !== null && (!Number.isFinite(amount) || amount < 0)) {
-      return null;
-    }
-    const base: UsageBudgetSettings = current ?? { limits: [], updatedAt: new Date().toISOString() };
-    const existing = base.limits.find((limit) => (limit.agentId ?? null) === (activeAgentId ?? null) && limit.period === 'month');
-    const nextLimit = {
-      id: existing?.id || `budget_${activeAgentId || 'global'}_month`,
-      agentId: activeAgentId || null,
-      period: 'month' as const,
-      amount,
-      currency: usagePricing?.currency,
-      enabled: amount !== null,
-      mode: modeOverride ?? existing?.mode ?? 'warn' as const,
-    };
-    return {
-      limits: [
-        ...base.limits.filter((limit) => limit.id !== nextLimit.id),
-        nextLimit,
-      ],
-      updatedAt: new Date().toISOString(),
-    };
-  };
-
-  const getUsageBudgetAmountInputValue = () => {
-    const currentAmount = getActiveMonthlyUsageBudget()?.amount;
-    return usageBudgetAmountInputRef.current?.value ?? (currentAmount == null ? '' : String(currentAmount));
-  };
-
-  const syncUsageBudgetAmountInput = (settings: UsageBudgetSettings | null) => {
-    const amount = getActiveMonthlyUsageBudget(settings)?.amount;
-    if (usageBudgetAmountInputRef.current) {
-      usageBudgetAmountInputRef.current.value = amount == null ? '' : String(amount);
-    }
-  };
-
-  const handleSaveUsageBudgets = async () => {
-    const accomplish = getAccomplish();
-    const base = createUsageBudgetSettings(usageBudgets, getUsageBudgetAmountInputValue());
-    if (!base) {
-      setUsagePricingError('Enter a valid non-negative budget amount.');
-      return;
-    }
-    setUsageBudgetSaving(true);
-    setUsagePricingError(null);
-    try {
-      const saved = await accomplish.setUsageBudgets(base);
-      setUsageBudgets(saved);
-      syncUsageBudgetAmountInput(saved);
-      const statuses = await accomplish.getUsageBudgetStatus({ agentId: activeAgentId });
-      setUsageBudgetStatuses(statuses);
-    } catch (err) {
-      console.error('Failed to save usage budgets:', err);
-      setUsagePricingError('Unable to save usage budgets.');
-    } finally {
-      setUsageBudgetSaving(false);
-    }
-  };
-
-  const updateUsageBudgetAmount = (amountText: string) => {
-    setUsageBudgets((current) => createUsageBudgetSettings(current, amountText) ?? current);
-  };
-
-  const updateUsageBudgetMode = (mode: 'warn' | 'block') => {
-    setUsageBudgets((current) => createUsageBudgetSettings(current, getUsageBudgetAmountInputValue(), mode) ?? current);
   };
 
   const basicSettingsSectionHeadings = new Set([
@@ -11784,7 +9808,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                       settingsSectionRefs.current[section.sectionId] = element;
                     }}
                     key={section.key}
-                    className={['overflow-hidden rounded-lg border border-border bg-card', section.sectionClass]
+                    className={[section.headingText === 'Permission Policy' ? 'overflow-clip' : 'overflow-hidden', 'rounded-lg border border-border bg-card', section.sectionClass]
                       .filter(Boolean)
                       .join(' ')}
                   >
@@ -11808,10 +9832,19 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                         <div className="min-w-0">
                           {section.heading}
                           {section.summary && (
-                            <p className="mt-1 truncate text-xs text-muted-foreground">{section.summary}</p>
+                            <p className="mt-1 truncate text-xs text-muted-foreground">
+                              {section.headingText === 'Model & API settings' ? 'Choose a default model and manage your connections.'
+                                : section.headingText === 'Permission Policy' ? 'Choose when agents can act and when they need to ask.'
+                                : section.headingText === 'Messaging Connector Extensions' ? 'Connect messaging apps and choose which agents handle incoming messages.'
+                                : section.headingText === 'Skills' ? 'Manage the playbooks your agents use.'
+                                : section.summary}
+                            </p>
                           )}
                         </div>
                       </div>
+                      {section.headingText === 'Skills' && isExpanded && (
+                        <SkillActions onImport={() => setImportingUserSkillZip(true)} onNew={() => setCreatingUserSkill(true)} />
+                      )}
                       {!isForcedExpanded && (
                         <Button
                           type="button"
@@ -11865,60 +9898,47 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
           <section>
             <h2 className="mb-4 text-base font-medium text-foreground">
               Model & API settings
-              <InfoTip text="Select the default model used for new tasks. Requires a valid API key (or local provider like Ollama). If you choose Ollama, install Ollama and run it locally first." />
+              <InfoTip text="Choose a default model from a subscription, API provider or local Ollama server." />
             </h2>
             <SettingsPanel render={() => (
             <>
-            <div className="rounded-lg border border-border bg-card p-5">
-              <div className="flex gap-2 mb-5">
-                <ButtonTip text="Use cloud providers (requires API keys).">
-                  <button
-                    onClick={() => setActiveTab('cloud')}
-                    className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                      activeTab === 'cloud'
-                        ? 'bg-primary text-primary-foreground'
-                        : 'bg-muted text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    Cloud Providers
-                  </button>
-                </ButtonTip>
-                <ButtonTip text="Use local models (requires Ollama running).">
-                  <button
-                    onClick={() => setActiveTab('local')}
-                    className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                      activeTab === 'local'
-                        ? 'bg-primary text-primary-foreground'
-                        : 'bg-muted text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    Local Models
-                  </button>
-                </ButtonTip>
+            <div>
+              <div className="mb-4 flex gap-4 border-b border-border" role="group" aria-label="Model source">
+                {(['cloud', 'local'] as const).map(tab => {
+                  const Icon = tab === 'cloud' ? Cloud : Server;
+                  return (
+                    <ButtonTip key={tab} text={tab === 'cloud' ? 'Use a subscription or cloud API.' : 'Use models running on Ollama.'}>
+                      <button type="button" aria-pressed={activeTab === tab} onClick={() => setActiveTab(tab)}
+                        className="flex items-center gap-2 border-b-2 border-transparent px-2 pb-3 text-sm font-medium text-muted-foreground hover:text-foreground aria-pressed:border-sky-500 aria-pressed:text-foreground">
+                        <Icon className="h-4 w-4" />{tab === 'cloud' ? 'Cloud Providers' : 'Local Models'}
+                      </button>
+                    </ButtonTip>
+                  );
+                })}
               </div>
 
               {activeTab === 'cloud' ? (
-                <>
-                  <p className="mb-4 text-sm text-muted-foreground leading-relaxed">
-                    Select a cloud AI model. Requires an API key for the provider.
-                  </p>
+                <div className="rounded-xl border border-border bg-muted/25 p-4">
+                  <div className="grid items-end gap-4 min-[1100px]:grid-cols-[minmax(0,1.5fr)_minmax(16rem,1fr)]">
                   {loadingModel ? (
                     <div className="h-10 animate-pulse rounded-md bg-muted" />
                   ) : (
-                    <div className="grid gap-1">
-                      <label className="text-xs text-muted-foreground">
-                        Cloud model
-                        <InfoTip text="Choose the default cloud model. Ensure its provider API key is configured." />
-                      </label>
-                      <select
-                        data-testid="settings-model-select"
-                        value={selectedModel?.provider !== 'ollama' ? selectedModel?.model || '' : ''}
-                        onChange={(e) => handleModelChange(e.target.value)}
-                        className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      >
+                    <div className="grid min-w-0 gap-2">
+                      <div className="flex items-center gap-1 font-semibold">
+                        <label htmlFor="settings-cloud-model">Default model</label>
+                        <InfoTip text="Choose the default model for agents that do not override it." />
+                      </div>
+                      <div className="relative">
+                        {cloudProvider && <span className="pointer-events-none absolute left-3 top-2.5"><ProviderMark id={cloudProvider.id} /></span>}
+                        <select id="settings-cloud-model" aria-label="Default model"
+                          data-testid="settings-model-select"
+                          value={cloudModel?.fullId ?? ''}
+                          onChange={(e) => void handleModelChange(e.target.value)}
+                          className={'h-10 w-full truncate rounded-md border border-input bg-background pr-3 text-sm ' + (cloudProvider ? 'pl-10' : 'pl-3')}
+                        >
                         <option value="" disabled>Select a model...</option>
                         {remoteModelProviders.map((provider) => {
-                          const hasApiKey =
+                          const hasApiKey = !provider.requiresApiKey ||
                             apiKeyStatus?.[provider.id]?.exists ||
                             savedKeys.some((k) => k.provider === provider.id);
                           return (
@@ -11928,34 +9948,40 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                                   key={model.fullId}
                                   value={model.fullId}
                                 >
-                                  {model.displayName}{!hasApiKey ? ' (No API key)' : ''}
+                                  {model.displayName} · {isPlan(provider.id) ? (provider.id === 'chatgpt-plan' ? 'ChatGPT subscription' : 'Gemini subscription') : provider.requiresApiKey ? 'API key' : provider.name}{!hasApiKey ? ' (No API key)' : ''}
                                 </option>
                               ))}
                             </optgroup>
                           );
                         })}
-                      </select>
+                        </select>
+                      </div>
                     </div>
                   )}
-                  {modelStatusMessage && (
-                    <p className="mt-3 text-sm text-success">{modelStatusMessage}</p>
-                  )}
-                  <div className="mt-4 grid gap-1">
-                    <label className="text-xs text-muted-foreground">
-                      Speed mode
-                      <InfoTip text="Fast prioritizes speed, Balanced uses stronger models for complex prompts, and Deep favors quality. Build checks token usage between calls. Each run pauses at 250k in Fast, 500k in Balanced or 1M in Deep. Reported cache reads are excluded from these limits and still appear in usage totals. Send a follow-up to continue after a pause." />
-                    </label>
-                    <select
-                      value={agentSpeedMode}
-                      onChange={(e) => void handleSpeedModeChange(e.target.value as 'fast' | 'balanced' | 'deep')}
-                      className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      disabled={agentSpeedModeSaving}
-                    >
-                      <option value="fast">Fast (lowest latency)</option>
-                      <option value="balanced">Balanced</option>
-                      <option value="deep">Deep (best quality)</option>
-                    </select>
+                    <div className="grid gap-2">
+                      <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                        Speed mode
+                        <InfoTip text="Fast prioritizes speed, Balanced uses stronger models for complex prompts, and Deep favors quality. Build runs have separate token allowances for each mode." />
+                      </div>
+                      <div role="group" aria-label="Speed mode" className="grid h-10 grid-cols-3 rounded-md border border-input bg-background p-0.5">
+                        {(['fast', 'balanced', 'deep'] as const).map(mode => (
+                          <button key={mode} type="button" disabled={agentSpeedModeSaving}
+                            aria-pressed={agentSpeedMode === mode} onClick={() => void handleSpeedModeChange(mode)}
+                            className="rounded px-2 text-sm font-medium capitalize text-muted-foreground hover:bg-muted aria-pressed:bg-sky-600 aria-pressed:text-white disabled:opacity-60">
+                            {mode}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <Gauge className="h-4 w-4" /> Context window
+                    {cloudContext != null && <span className="font-medium tabular-nums text-foreground">{cloudContext.toLocaleString()} tokens</span>}
+                    <button type="button" onClick={openModelLimits} className="ml-1 flex items-center gap-1.5 border-l border-border pl-3 font-medium text-sky-600 hover:underline dark:text-sky-300">
+                      <Pencil className="h-3.5 w-3.5" /> Edit limits
+                    </button>
+                  </div>
+                  {modelStatusMessage && <p role="status" className="mt-2 text-xs">{modelStatusMessage}</p>}
                   {selectedModel
                     && selectedModel.provider !== 'ollama'
                     && remoteModelProviders.find((entry) => entry.id === selectedModel.provider)?.requiresApiKey
@@ -11968,22 +9994,10 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                     </p>
                   )}
 
-                  <div className="mt-4 flex items-center justify-between rounded-lg border border-border bg-muted/30 px-3 py-2">
-                    <div className="text-xs text-muted-foreground">
-                      Context limits are editable per model (defaults are conservative).
-                    </div>
-                    <button
-                      type="button"
-                      onClick={openModelLimits}
-                      className="text-xs font-medium text-primary hover:underline"
-                    >
-                      Edit limits
-                    </button>
-                  </div>
                   {modelLimitsError && (
                     <p className="mt-2 text-xs text-destructive">{modelLimitsError}</p>
                   )}
-                </>
+                </div>
               ) : (
                 <>
                   <p className="mb-4 text-sm text-muted-foreground leading-relaxed">
@@ -12269,155 +10283,99 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
           </Dialog>
           )}
 
-          <div className="mt-4">
-              <h3 className="mb-3 text-sm font-medium text-foreground">
-                Bring Your Own Model/API Key
-                <InfoTip text="Add API keys for providers (OpenAI/Anthropic/Google/etc.). Required for cloud models. Keys are stored locally on this machine." />
-              </h3>
-            {activeTab === 'cloud' ? (
-            <div className="rounded-lg border border-border bg-card p-5">
-              <p className="mb-5 text-sm text-muted-foreground leading-relaxed">
-                Setup the API key and model for your own AI coworker.
-              </p>
-
-              <div className="mb-5">
-                <label className="mb-2.5 block text-sm font-medium text-foreground">
-                  Provider
-                  <InfoTip text="Select which provider this API key belongs to." />
-                </label>
-                {apiKeyProviders.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">
-                    No cloud providers available. Add one in the custom providers section below.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-2 gap-3">
-                    {apiKeyProviders.map((p) => (
-                      <ButtonTip key={p.id} text={`Choose ${p.name} as the provider for this key.`}>
-                        <button
-                          onClick={() => {
-                            analytics.trackSelectProvider(getApiKeyProviderLabel(String(p.id), p.name || String(p.id)));
-                            setProvider(String(p.id));
-                          }}
-                          className={`rounded-xl border p-4 text-center transition-all duration-200 ease-accomplish ${
-                            provider === p.id
-                              ? 'border-primary bg-muted'
-                              : 'border-border hover:border-ring'
-                          }`}
-                        >
-                          <div className="font-medium text-foreground">
-                            {getApiKeyProviderLabel(String(p.id), p.name)}
-                          </div>
-                        </button>
-                      </ButtonTip>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="mb-5">
-                <label className="mb-2.5 block text-sm font-medium text-foreground">
-                  {getProviderDisplayName(provider)} API Key
-                  <InfoTip text="Paste the provider API key. Required for cloud models." />
-                </label>
-                <input
-                  data-testid="settings-api-key-input"
-                  type="password"
-                  key={`api-key-${provider}`}
-                  ref={apiKeyInputRef}
-                  defaultValue={apiKey}
-                  onBlur={(e) => setApiKey(e.target.value)}
-                  placeholder={KNOWN_API_KEY_FORMATS[provider]?.placeholder || 'Paste API key'}
-                  className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                />
-              </div>
-
-              {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
-              {statusMessage && (
-                <p className="mb-4 text-sm text-success">{statusMessage}</p>
-              )}
-
-              <ButtonTip text="Save this API key locally.">
-                <button
-                  className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-                  onClick={handleSaveApiKey}
-                  disabled={isSaving || apiKeyProviders.length === 0}
-                >
-                  {isSaving ? 'Saving...' : 'Save API Key'}
+          {activeTab === 'cloud' && (
+            <div className="mt-5 space-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <h3 className="font-semibold">Provider connections</h3>
+                <span className="text-xs font-medium text-emerald-600 dark:text-emerald-300">{connectedCount} connected</span>
+                <button type="button" onClick={() => { if (editingCustomProviderId) resetCustomProviderForm(); openCustomPanel(); }}
+                  className="ml-auto flex items-center gap-1 rounded-md bg-emerald-300 px-3 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-200">
+                  <Plus className="h-4 w-4" /> Add provider
                 </button>
-              </ButtonTip>
-
-              {loadingKeys ? (
-                <div className="mt-6 animate-pulse">
-                  <div className="h-4 w-24 rounded bg-muted mb-3" />
-                  <div className="h-14 rounded-xl bg-muted" />
-                </div>
-              ) : savedKeys.length > 0 && (
-                <div className="mt-6">
-                  <h3 className="mb-3 text-sm font-medium text-foreground">Saved Keys</h3>
-                  <div className="space-y-2">
-                    {savedKeys.map((key) => {
-                      const providerConfig = modelProviders.find((p) => p.id === key.provider);
-                      return (
-                        <div
-                          key={key.id}
-                          className="flex items-center justify-between rounded-xl border border-border bg-muted p-3.5"
-                        >
-                          <div className="flex items-center gap-3">
-                            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10">
-                              <span className="text-xs font-bold text-primary">
-                                {providerConfig?.name.charAt(0) || key.provider.charAt(0).toUpperCase()}
-                              </span>
-                            </div>
-                            <div>
-                              <div className="text-sm font-medium text-foreground">
-                                {providerConfig?.name || key.provider}
-                              </div>
-                              <div className="text-xs text-muted-foreground font-mono">
-                                {key.keyPrefix}
-                              </div>
-                            </div>
+              </div>
+              <div className="overflow-x-auto rounded-xl border border-border bg-background/40">
+                <div className="min-w-[530px]">
+                  <ProviderHeader />
+                  <SubscriptionAccounts providers={modelProviders} selected={selectedModel?.model}
+                    onChange={(providers, selection) => {
+                      setModelProviders(providers);
+                      if (selection) {
+                        setSelectedModel(selection);
+                        emitSelectedModelChanged(selection);
+                        onApiKeySaved?.();
+                      }
+                    }} />
+                  {connectionRows.map(entry => (
+                    <ProviderConnection key={entry.id} id={entry.id} name={getApiKeyProviderLabel(entry.id, entry.name)}
+                      kind={entry.requiresApiKey ? 'API key' : 'Custom'}
+                      connected={!entry.requiresApiKey || hasSavedKey(entry.id)}
+                      expanded={entry.requiresApiKey && keyEditorOpen && provider === entry.id}
+                      disabled={isSaving}
+                      onToggle={() => {
+                        if (!entry.requiresApiKey) {
+                          handleEditCustomProvider(entry);
+                          openCustomPanel();
+                          return;
+                        }
+                        analytics.trackSelectProvider(getApiKeyProviderLabel(entry.id, entry.name));
+                        setKeyEditorOpen(!keyEditorOpen || provider !== entry.id);
+                        setProvider(entry.id);
+                        setKeyToDelete(null);
+                        setError(null);
+                        setStatusMessage(null);
+                      }}>
+                      {provider === entry.id && keyEditorOpen && (
+                        <>
+                          {renderSavedKeys(savedKeys.filter(key => key.provider === entry.id))}
+                          <div className="mb-5">
+                            <label className="mb-2.5 block text-sm font-medium text-foreground">
+                              {getProviderDisplayName(provider)} API Key
+                              <InfoTip text="Paste the API key for this provider. Subscription sign-in is separate." />
+                            </label>
+                            <input
+                              data-testid="settings-api-key-input"
+                              type="password"
+                              key={`api-key-${provider}`}
+                              ref={apiKeyInputRef}
+                              aria-label={getProviderDisplayName(provider) + ' API Key'}
+                              autoComplete="off"
+                              placeholder={KNOWN_API_KEY_FORMATS[provider]?.placeholder || 'Paste API key'}
+                              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                            />
                           </div>
-                          {keyToDelete === key.id ? (
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs text-muted-foreground">Are you sure?</span>
-                              <button
-                                onClick={() => {
-                                  handleDeleteApiKey(key.id, key.provider);
-                                  setKeyToDelete(null);
-                                }}
-                                className="rounded px-2 py-1 text-xs font-medium bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors"
-                              >
-                                Yes
-                              </button>
-                              <button
-                                onClick={() => setKeyToDelete(null)}
-                                className="rounded px-2 py-1 text-xs font-medium bg-muted text-muted-foreground hover:bg-muted/80 transition-colors"
-                              >
-                                No
-                              </button>
-                            </div>
-                          ) : (
-                            <ButtonTip text="Remove API key.">
-                              <button
-                                onClick={() => setKeyToDelete(key.id)}
-                                aria-label="Remove API key"
-                                title="Remove API key"
-                                className="rounded-lg p-2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors duration-200 ease-accomplish"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </ButtonTip>
+
+                          {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
+                          {statusMessage && (
+                            <p className="mb-4 text-sm text-success">{statusMessage}</p>
                           )}
-                        </div>
-                      );
-                    })}
+
+                          <ButtonTip text="Save this API key locally.">
+                            <button
+                              className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                              data-testid="settings-add-api-key-button"
+                              onClick={handleSaveApiKey}
+                              disabled={isSaving || apiKeyProviders.length === 0}
+                            >
+                              {isSaving ? 'Saving...' : 'Save API Key'}
+                            </button>
+                          </ButtonTip>
+
+                        </>
+                      )}
+                    </ProviderConnection>
+                  ))}
+                  <div className="flex items-center gap-2 border-t border-border px-4 py-3 text-xs text-muted-foreground">
+                    <Lock className="h-3.5 w-3.5" /> API keys are stored securely on this device.
                   </div>
                 </div>
-              )}
-
-              <div className="mt-6 rounded-xl border border-border bg-background/50 p-4 space-y-3">
+              </div>
+              {loadingKeys ? (
+                <div className="h-10 animate-pulse rounded-lg bg-muted" />
+              ) : renderSavedKeys(savedKeys.filter(key => !apiKeyProviders.some(entry => entry.id === key.provider)))}
+              <details className="rounded-lg border border-border">
+                <summary className="cursor-pointer p-3 text-sm font-medium">Additional built-in provider models</summary>
+              <div className="space-y-3 p-4 pt-0">
                 <div>
-                  <h3 className="text-sm font-medium text-foreground">Additional built-in provider models</h3>
                   <p className="mt-1 text-xs text-muted-foreground">
                     Add models to existing built-in providers such as Google, OpenAI, Anthropic, or xAI. These models keep the provider id, API key, native routing, and pricing behavior of the selected provider.
                   </p>
@@ -12584,9 +10542,12 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 </div>
               </div>
 
-              <div className="mt-6 rounded-xl border border-border bg-background/50 p-4 space-y-3">
+              </details>
+              <details ref={customPanel} className="rounded-lg border border-border">
+                <summary className="cursor-pointer p-3 text-sm font-medium">Custom providers</summary>
+                <div className="space-y-3 p-4 pt-0">
                 <div>
-                  <h3 className="text-sm font-medium text-foreground">Custom providers</h3>
+                  <h3 className="sr-only">Custom providers</h3>
                   <p className="mt-1 text-xs text-muted-foreground">
                     Add OpenAI-compatible providers and models. Model format: one per line as
                     <code className="mx-1 rounded bg-muted px-1 py-0.5">id|display name|context window|max output|vision(true/false)</code>
@@ -12749,7 +10710,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                     onClick={() => void handleSaveCustomProvider()}
                     disabled={customProviderSaving}
                   >
-                    {customProviderSaving ? 'Saving...' : editingCustomProviderId ? 'Update provider' : 'Add provider'}
+                    {customProviderSaving ? 'Saving...' : editingCustomProviderId ? 'Update provider' : 'Save provider'}
                   </Button>
                   {editingCustomProviderId && (
                     <Button
@@ -12810,13 +10771,9 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                   )}
                 </div>
               </div>
+              </details>
             </div>
-            ) : (
-            <div className="rounded-md border border-dashed border-border/70 px-3 py-2 text-xs text-muted-foreground">
-              Switch to Cloud Providers in the model tab to manage API keys and custom providers.
-            </div>
-            )}
-          </div>
+          )}
             </>
             )} />
           </section>
@@ -12824,417 +10781,28 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
           <section>
             <h2 className="mb-4 text-base font-medium text-foreground">
               API usage estimate
-              <InfoTip text="Optional: configure token prices to estimate cost across all chats. This is informational only." />
+              <InfoTip text="Estimate usage costs using provider defaults or model-specific prices. These estimates are independent of provider billing." />
             </h2>
             <SettingsPanel render={() => (
-            <div className="rounded-lg border border-border bg-card p-5 space-y-5">
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="font-medium text-foreground">Pricing</div>
-                  <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
-                    Set input cache hit, input cache miss, and output prices per 1,000,000 tokens for each provider. Cost is hidden until pricing is set.
-                  </p>
-                </div>
-                <div className="shrink-0">
-                  <label className="text-xs text-muted-foreground">Currency</label>
-                  <select
-                    value={usagePricing?.currency ?? 'USD'}
-                    onChange={(e) =>
-                      updateUsagePricing((prev) => ({
-                        ...prev,
-                        currency: e.target.value as UsagePricingSettings['currency'],
-                        updatedAt: new Date().toISOString(),
-                      }))
-                    }
-                    className="mt-1 w-28 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    disabled={usagePricingLoading || usagePricingSaving}
-                  >
-                    {usageCurrencies.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {usagePricingLoading && !usagePricing ? (
-                <div className="h-10 animate-pulse rounded-md bg-muted" />
-              ) : (
-                <div className="space-y-3">
-                  {usageProviders.map((p) => {
-                    const allRows = usagePricing?.providers ?? [];
-                    const getLatestRow = (model: string | null) => {
-                      return allRows
-                        .filter((r) => r.provider === p.id && (r.model ?? null) === model)
-                        .slice()
-                        .sort((a, b) => {
-                          const aMs = a.effectiveFrom ? Date.parse(a.effectiveFrom) : 0;
-                          const bMs = b.effectiveFrom ? Date.parse(b.effectiveFrom) : 0;
-                          return bMs - aMs;
-                        })[0];
-                    };
-
-                    const upsertRow = (model: string | null, patch: Partial<UsagePricingSettings['providers'][number]>) => {
-                      updateUsagePricing((prev) => {
-                        const existing = prev.providers.filter((r) => r.provider === p.id && (r.model ?? null) === model).slice().sort((a, b) => {
-                          const aMs = a.effectiveFrom ? Date.parse(a.effectiveFrom) : 0;
-                          const bMs = b.effectiveFrom ? Date.parse(b.effectiveFrom) : 0;
-                          return bMs - aMs;
-                        })[0];
-
-                        const nextRow: UsagePricingSettings['providers'][number] = {
-                          provider: p.id,
-                          model,
-                          inputHitCostPer1m: existing?.inputHitCostPer1m ?? null,
-                          inputMissCostPer1m: getUsageInputMissCost(existing) ?? null,
-                          outputCostPer1m: existing?.outputCostPer1m ?? null,
-                          effectiveFrom: existing?.effectiveFrom ?? null,
-                          pricingSource: existing?.pricingSource ?? 'manual',
-                          pricingUpdatedAt: new Date().toISOString(),
-                          createdAt: existing?.createdAt ?? new Date().toISOString(),
-                          ...patch,
-                        };
-
-                        // Remove only the exact provider+model+effectiveFrom row we are replacing.
-                        const nextProviders = prev.providers.filter((r) => !(
-                          r.provider === p.id &&
-                          (r.model ?? null) === model &&
-                          (r.effectiveFrom ?? null) === (nextRow.effectiveFrom ?? null)
-                        ));
-                        nextProviders.push(nextRow);
-                        return { ...prev, providers: nextProviders, updatedAt: new Date().toISOString() };
-                      });
-                    };
-
-                    const providerDefaultRow = getLatestRow(null);
-                    const providerDefaultInputHitCost = getUsageInputHitCost(providerDefaultRow);
-                    const providerDefaultInputMissCost = getUsageInputMissCost(providerDefaultRow);
-                    const modelsUsed = usageModelsUsed?.[p.id] ?? [];
-
-                    return (
-                      <div key={p.id} className="rounded-lg border border-border bg-background p-4 space-y-3">
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="font-medium text-foreground">Pricing: {p.name}</div>
-                          <div className="text-xs text-muted-foreground">{p.id}</div>
-                        </div>
-                        <div className="text-xs text-muted-foreground">
-                          Provider default (fallback)
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div className="grid gap-1">
-                            <label className="text-xs leading-5 text-muted-foreground whitespace-nowrap">Input hit / 1M</label>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              key={`pricing-${p.id}-default-input-hit-${providerDefaultInputHitCost ?? ''}`}
-                              defaultValue={providerDefaultInputHitCost ?? ''}
-                              onBlur={(e) => {
-                                const raw = e.target.value.trim();
-                                if (!raw) {
-                                  upsertRow(null, { inputHitCostPer1m: null });
-                                  return;
-                                }
-                                const next = Number(raw);
-                                if (!Number.isFinite(next) || next < 0) return;
-                                upsertRow(null, { inputHitCostPer1m: next });
-                              }}
-                              className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              placeholder="e.g. 0.30"
-                              disabled={usagePricingSaving}
-                            />
-                            <div className="text-[11px] text-muted-foreground">
-                              per 1k: {formatUsagePer1kCost(providerDefaultInputHitCost)}
-                            </div>
-                          </div>
-                          <div className="grid gap-1">
-                            <label className="text-xs leading-5 text-muted-foreground whitespace-nowrap">Input miss / 1M</label>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              key={`pricing-${p.id}-default-input-miss-${providerDefaultInputMissCost ?? ''}`}
-                              defaultValue={providerDefaultInputMissCost ?? ''}
-                              onBlur={(e) => {
-                                const raw = e.target.value.trim();
-                                if (!raw) {
-                                  upsertRow(null, { inputMissCostPer1m: null });
-                                  return;
-                                }
-                                const next = Number(raw);
-                                if (!Number.isFinite(next) || next < 0) return;
-                                upsertRow(null, { inputMissCostPer1m: next });
-                              }}
-                              className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              placeholder="e.g. 3.00"
-                              disabled={usagePricingSaving}
-                            />
-                            <div className="text-[11px] text-muted-foreground">
-                              per 1k: {formatUsagePer1kCost(providerDefaultInputMissCost)}
-                            </div>
-                          </div>
-                          <div className="grid gap-1">
-                            <label className="text-xs leading-5 text-muted-foreground whitespace-nowrap">Output / 1M</label>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              key={`pricing-${p.id}-default-output-${providerDefaultRow?.outputCostPer1m ?? ''}`}
-                              defaultValue={providerDefaultRow?.outputCostPer1m ?? ''}
-                              onBlur={(e) => {
-                                const raw = e.target.value.trim();
-                                if (!raw) {
-                                  upsertRow(null, { outputCostPer1m: null });
-                                  return;
-                                }
-                                const next = Number(raw);
-                                if (!Number.isFinite(next) || next < 0) return;
-                                upsertRow(null, { outputCostPer1m: next });
-                              }}
-                              className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              placeholder="e.g. 15.00"
-                              disabled={usagePricingSaving}
-                            />
-                            <div className="text-[11px] text-muted-foreground">
-                              per 1k:{' '}
-                              {typeof providerDefaultRow?.outputCostPer1m === 'number'
-                                ? (providerDefaultRow.outputCostPer1m / 1000).toFixed(4)
-                                : '—'}
-                            </div>
-                          </div>
-                          <div className="grid gap-1">
-                            <label className="text-xs leading-5 text-muted-foreground whitespace-nowrap">Effective from (optional)</label>
-                            <input
-                              type="date"
-                              key={`pricing-${p.id}-default-date-${providerDefaultRow?.effectiveFrom ?? ''}`}
-                              defaultValue={providerDefaultRow?.effectiveFrom ?? ''}
-                              onBlur={(e) => {
-                                const next = e.target.value.trim();
-                                upsertRow(null, { effectiveFrom: next || null });
-                              }}
-                              className="mt-0.5 h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              disabled={usagePricingSaving}
-                            />
-                            <div className="text-[11px] text-muted-foreground">
-                              Used for historical pricing changes.
-                            </div>
-                          </div>
-                        </div>
-
-                        {modelsUsed.length > 0 && (
-                          <div className="pt-2 space-y-2">
-                            <div className="text-xs text-muted-foreground">Per-model overrides (used models)</div>
-                            <div className="space-y-2">
-                              {modelsUsed.map((modelId) => {
-                                const row = getLatestRow(modelId);
-                                const rowInputHitCost = getUsageInputHitCost(row);
-                                const rowInputMissCost = getUsageInputMissCost(row);
-                                return (
-                                  <div key={modelId} className="rounded-md border border-border bg-muted/30 p-3 space-y-2">
-                                    <div className="text-xs font-medium text-foreground break-words">{modelId}</div>
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                      <div className="grid gap-1">
-                                        <label className="text-xs leading-5 text-muted-foreground whitespace-nowrap">Input hit / 1M</label>
-                                        <input
-                                          type="number"
-                                          min="0"
-                                          step="0.01"
-                                          key={`pricing-${p.id}-${modelId}-input-hit-${rowInputHitCost ?? ''}`}
-                                          defaultValue={rowInputHitCost ?? ''}
-                                          onBlur={(e) => {
-                                            const raw = e.target.value.trim();
-                                            if (!raw) {
-                                              upsertRow(modelId, { inputHitCostPer1m: null });
-                                              return;
-                                            }
-                                            const next = Number(raw);
-                                            if (!Number.isFinite(next) || next < 0) return;
-                                            upsertRow(modelId, { inputHitCostPer1m: next });
-                                          }}
-                                          className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                          placeholder="(inherit)"
-                                          disabled={usagePricingSaving}
-                                        />
-                                        <div className="text-[11px] text-muted-foreground">
-                                          per 1k: {formatUsagePer1kCost(rowInputHitCost)}
-                                        </div>
-                                      </div>
-                                      <div className="grid gap-1">
-                                        <label className="text-xs leading-5 text-muted-foreground whitespace-nowrap">Input miss / 1M</label>
-                                        <input
-                                          type="number"
-                                          min="0"
-                                          step="0.01"
-                                          key={`pricing-${p.id}-${modelId}-input-miss-${rowInputMissCost ?? ''}`}
-                                          defaultValue={rowInputMissCost ?? ''}
-                                          onBlur={(e) => {
-                                            const raw = e.target.value.trim();
-                                            if (!raw) {
-                                              upsertRow(modelId, { inputMissCostPer1m: null });
-                                              return;
-                                            }
-                                            const next = Number(raw);
-                                            if (!Number.isFinite(next) || next < 0) return;
-                                            upsertRow(modelId, { inputMissCostPer1m: next });
-                                          }}
-                                          className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                          placeholder="(inherit)"
-                                          disabled={usagePricingSaving}
-                                        />
-                                        <div className="text-[11px] text-muted-foreground">
-                                          per 1k: {formatUsagePer1kCost(rowInputMissCost)}
-                                        </div>
-                                      </div>
-                                      <div className="grid gap-1">
-                                        <label className="text-xs leading-5 text-muted-foreground whitespace-nowrap">Output / 1M</label>
-                                        <input
-                                          type="number"
-                                          min="0"
-                                          step="0.01"
-                                          key={`pricing-${p.id}-${modelId}-output-${row?.outputCostPer1m ?? ''}`}
-                                          defaultValue={row?.outputCostPer1m ?? ''}
-                                          onBlur={(e) => {
-                                            const raw = e.target.value.trim();
-                                            if (!raw) {
-                                              upsertRow(modelId, { outputCostPer1m: null });
-                                              return;
-                                            }
-                                            const next = Number(raw);
-                                            if (!Number.isFinite(next) || next < 0) return;
-                                            upsertRow(modelId, { outputCostPer1m: next });
-                                          }}
-                                          className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                          placeholder="(inherit)"
-                                          disabled={usagePricingSaving}
-                                        />
-                                        <div className="text-[11px] text-muted-foreground">
-                                          per 1k:{' '}
-                                          {typeof row?.outputCostPer1m === 'number'
-                                            ? (row.outputCostPer1m / 1000).toFixed(4)
-                                            : '—'}
-                                        </div>
-                                      </div>
-                                      <div className="grid gap-1">
-                                        <label className="text-xs leading-5 text-muted-foreground whitespace-nowrap">Effective from (optional)</label>
-                                        <input
-                                          type="date"
-                                          key={`pricing-${p.id}-${modelId}-date-${row?.effectiveFrom ?? ''}`}
-                                          defaultValue={row?.effectiveFrom ?? ''}
-                                          onBlur={(e) => {
-                                            const next = e.target.value.trim();
-                                            upsertRow(modelId, { effectiveFrom: next || null });
-                                          }}
-                                          className="mt-0.5 h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                          disabled={usagePricingSaving}
-                                        />
-                                        <div className="text-[11px] text-muted-foreground">
-                                          Used for historical pricing changes.
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="rounded-lg border border-border bg-background p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="font-medium text-foreground">Monthly usage budget</div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Budgets warn by default. Blocking is stored but not enabled unless you switch a budget to block mode.
-                    </p>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={handleSaveUsageBudgets}
-                    disabled={usageBudgetSaving}
-                  >
-                    {usageBudgetSaving ? 'Saving…' : 'Save budget'}
-                  </Button>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-[220px_180px_1fr]">
-                  <div className="grid gap-1">
-                    <label className="text-xs text-muted-foreground">Active agent monthly cost limit</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      key={`budget-amount-${activeAgentId || 'global'}-${getActiveMonthlyUsageBudget()?.amount ?? ''}`}
-                      ref={usageBudgetAmountInputRef}
-                      defaultValue={getActiveMonthlyUsageBudget()?.amount ?? ''}
-                      onBlur={(event) => updateUsageBudgetAmount(event.target.value)}
-                      className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      placeholder="No limit"
-                    />
-                  </div>
-                  <div className="grid gap-1">
-                    <label className="text-xs text-muted-foreground">Mode</label>
-                    <select
-                      value={getActiveMonthlyUsageBudget()?.mode ?? 'warn'}
-                      onChange={(event) => updateUsageBudgetMode(event.target.value === 'block' ? 'block' : 'warn')}
-                      className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    >
-                      <option value="warn">Warn only</option>
-                      <option value="block">Block new tasks</option>
-                    </select>
-                  </div>
-                  <div className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                    {usageBudgetStatuses.length === 0 ? (
-                      <span>No active budget status yet.</span>
-                    ) : (
-                      usageBudgetStatuses.map((status) => (
-                        <div key={status.id} className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium text-foreground">{status.period}</span>
-                          <span>
-                            spent {status.spent == null ? 'unknown' : status.spent.toFixed(4)}
-                            {status.currency ? ` ${status.currency}` : ''}
-                          </span>
-                          <span>
-                            limit {status.limit == null ? 'none' : status.limit.toFixed(2)}
-                          </span>
-                          {status.percent != null ? <span>{Math.round(status.percent)}%</span> : null}
-                          <span className={status.blocking ? 'text-destructive' : status.exceeded ? 'text-warning' : 'text-muted-foreground'}>
-                            {status.blocking ? 'blocking' : status.exceeded ? 'warning' : status.mode}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-3">
-                <div className="text-xs text-muted-foreground">
-                  Auto-fill provides estimates based on publicly available pricing. Please review before saving.
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button variant="outline" onClick={openAutoFillPicker} disabled={usagePricingSaving}>
-                    Auto-fill pricing with AI
-                  </Button>
-                  <Button onClick={handleSaveUsagePricing} disabled={usagePricingSaving || usagePricingLoading || !usagePricing}>
-                    {usagePricingSaving ? 'Saving…' : 'Save pricing'}
-                  </Button>
-                </div>
-              </div>
-              {usagePricingError && (
-                <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                  {usagePricingError}
-                </div>
-              )}
-            </div>
+              <>
+                {usagePricing && !usagePricingLoading ? (
+                  <UsageEstimateSettingsPanel
+                    agents={agents}
+                    activeAgentId={activeAgentId}
+                    providers={usageProviders}
+                    models={usageModelsUsed}
+                    pricing={usagePricing}
+                    saving={usagePricingSaving}
+                    dirty={pricingDirty}
+                    savedAt={pricingSavedAt}
+                    update={updateUsagePricing}
+                    save={handleSaveUsagePricing}
+                    autofill={openAutoFillPicker}
+                  />
+                ) : !usagePricingError && <p role="status">Loading usage settings…</p>}
+                {usagePricingError && <p role="alert" className="mt-2 text-sm text-destructive">{usagePricingError}</p>}
+              </>
             )} />
-          </section>
-
           {usageAutofillOpen && (
           <Dialog open={usageAutofillOpen} onOpenChange={setUsageAutofillOpen}>
             <DialogContent className="w-[92vw] max-w-lg">
@@ -13375,7 +10943,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
             </DialogContent>
           </Dialog>
           )}
-
+          </section>
 
           <section>
             <h2 className="mb-4 text-base font-medium text-foreground">
@@ -13389,91 +10957,271 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
 
 
           <section>
-            <h2 className="mb-4 text-base font-medium text-foreground">
-              Skills
-              <InfoTip text="Skills add tool integrations. Click Install to download missing skills (requires internet). If install fails, check your network and try again." />
-            </h2>
+            <h2 className="mb-4 text-base font-medium text-foreground">Skills</h2>
             <SettingsPanel render={() => (
             <>
-            <div className="rounded-lg border border-border bg-card p-5">
-              <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="font-medium text-foreground">Skill dependencies</div>
-                  <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
-                    Install or repair the skills Open Deskmate uses for browser automation and permissions.
-                  </p>
-                </div>
-                <ButtonTip text="Download and install all missing skills.">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={handleInstallAllSkills}
-                    disabled={installingAll || loadingSkills}
-                  >
-                    {installingAll ? 'Installing...' : 'Install all'}
-                  </Button>
-                </ButtonTip>
-              </div>
-
-              {loadingSkills ? (
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Checking skills...
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {skillsStatus.map((skill) => (
-                    <div key={skill.id} className="flex items-center justify-between rounded-xl border border-border/60 p-4">
-                      <div>
-                        <div className="text-sm font-medium text-foreground">{skill.name}</div>
-                        <p className="text-xs text-muted-foreground">
-                          {skill.description || 'Skill dependency bundle.'}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {skill.installed ? (
-                          <span className="inline-flex items-center gap-1 text-xs text-success">
-                            <CheckCircle2 className="h-4 w-4" />
-                            Installed
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs text-warning">
-                            <AlertCircle className="h-4 w-4" />
-                            Needs install
-                          </span>
-                        )}
-                        {skill.installable && !skill.installed && (
-                          <ButtonTip text="Download and install this skill.">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={installingSkill === skill.id || uninstallingSkill === skill.id}
-                              onClick={() => handleInstallSkill(skill.id)}
-                            >
-                              {installingSkill === skill.id ? 'Installing...' : 'Install'}
-                            </Button>
-                          </ButtonTip>
-                        )}
-                        {skill.installable && skill.installed && (
-                          <ButtonTip text="Remove this skill's dependencies (deletes node_modules).">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={installingSkill === skill.id || uninstallingSkill === skill.id}
-                              onClick={() => setUninstallConfirmSkillId(skill.id)}
-                            >
-                              {uninstallingSkill === skill.id ? 'Uninstalling...' : 'Uninstall'}
-                            </Button>
-                          </ButtonTip>
-                        )}
-                      </div>
+              <SkillsPanel
+                skills={userSkillsDepsReport?.skills ?? userSkillsReport?.skills ?? []}
+                agents={agents}
+                activeAgentId={activeAgentId}
+                directory={userSkillsReport?.managedSkillsDir}
+                loading={loadingUserSkills || loadingUserSkillsDeps}
+                error={userSkillsDepsError || userSkillsError}
+                missingCount={skillsStatus.filter(s => !s.installed).length}
+                installing={installingUserSkillDep}
+                rollingBack={rollingBackUserSkill}
+                visibility={getSkillVisibilityLabel}
+                access={getSkillAccessLabel}
+                learning={getSkillLearningMetadata}
+                onRefresh={() => void Promise.all([refreshUserSkills(), refreshUserSkillsDeps(), refreshSkills()])}
+                onAssistant={() => openSkillAssistantDialog({ mode: 'general' })}
+                onEdit={openEditUserSkill}
+                onShare={openShareUserSkill}
+                onConfigure={skill => void openConfigureUserSkill('eligible' in skill ? skill : toConfigurableUserSkill(skill))}
+                onRollback={handleRollbackUserSkillToLatest}
+                onInstall={handleInstallUserSkillDep}
+                onDelete={skill => setDeleteConfirmUserSkill({ skillId: skill.id, name: skill.name, source: skill.source })}
+                help={
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-border text-[10px] font-semibold text-muted-foreground hover:text-foreground"
+                          aria-label="About user skills"
+                        >
+                          i
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent className="max-w-sm text-xs leading-relaxed text-foreground" align="start">
+                        <div className="font-medium">What these buttons do</div>
+                        <div className="mt-2 space-y-2 text-muted-foreground">
+                          <div>
+                            <span className="font-medium text-foreground">Configure</span>: edit per-skill JSON config (stored by skillKey). Use this for API keys, toggles, or any skill-specific settings referenced by the playbook.
+                          </div>
+                          <div>
+                            <span className="font-medium text-foreground">Edit</span>: opens <code className="rounded bg-muted px-1 py-0.5">SKILL.md</code> so you can change the playbook text and metadata. Saving writes it back to disk.
+                          </div>
+                          <div>
+                            <span className="font-medium text-foreground">Install</span> / <span className="font-medium text-foreground">Run installer</span>: runs an install action declared in the playbook metadata (<code className="rounded bg-muted px-1 py-0.5">metadata.opendeskmate.install</code>) to set up missing dependencies (older playbooks are still supported).
+                          </div>
+                        </div>
+                        <div className="mt-3 border-t border-border pt-3 text-muted-foreground">
+                          <div className="font-medium text-foreground">Do I need to run installer?</div>
+                          <div className="mt-1">
+                            Only if the skill shows <span className="font-medium text-foreground">Setup needed</span> and offers installer buttons. If it’s <span className="font-medium text-foreground">Ready</span>, nothing to do.
+                          </div>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+                }
+                dependencies={
+                <div className="rounded-lg border border-border bg-card p-5">
+                  <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-foreground">Skill dependencies</div>
+                      <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
+                        Install or repair the skills Open Deskmate uses for browser automation and permissions.
+                      </p>
                     </div>
-                  ))}
-                </div>
-              )}
-              {skillsError && <p className="mt-3 text-xs text-destructive">{skillsError}</p>}
-            </div>
+                    <ButtonTip text="Download and install all missing skills.">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handleInstallAllSkills}
+                        disabled={installingAll || loadingSkills}
+                      >
+                        {installingAll ? 'Installing...' : 'Install all'}
+                      </Button>
+                    </ButtonTip>
+                  </div>
 
+                  {loadingSkills ? (
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Checking skills...
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {skillsStatus.map((skill) => (
+                        <div key={skill.id} className="flex items-center justify-between rounded-xl border border-border/60 p-4">
+                          <div>
+                            <div className="text-sm font-medium text-foreground">{skill.name}</div>
+                            <p className="text-xs text-muted-foreground">
+                              {skill.description || 'Skill dependency bundle.'}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {skill.installed ? (
+                              <span className="inline-flex items-center gap-1 text-xs text-success">
+                                <CheckCircle2 className="h-4 w-4" />
+                                Installed
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-xs text-warning">
+                                <AlertCircle className="h-4 w-4" />
+                                Needs install
+                              </span>
+                            )}
+                            {skill.installable && !skill.installed && (
+                              <ButtonTip text="Download and install this skill.">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={installingSkill === skill.id || uninstallingSkill === skill.id}
+                                  onClick={() => handleInstallSkill(skill.id)}
+                                >
+                                  {installingSkill === skill.id ? 'Installing...' : 'Install'}
+                                </Button>
+                              </ButtonTip>
+                            )}
+                            {skill.installable && skill.installed && (
+                              <ButtonTip text="Remove this skill's dependencies (deletes node_modules).">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={installingSkill === skill.id || uninstallingSkill === skill.id}
+                                  onClick={() => setUninstallConfirmSkillId(skill.id)}
+                                >
+                                  {uninstallingSkill === skill.id ? 'Uninstalling...' : 'Uninstall'}
+                                </Button>
+                              </ButtonTip>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {skillsError && <p className="mt-3 text-xs text-destructive">{skillsError}</p>}
+                </div>
+                }
+                history={
+                <div className="rounded-lg border border-border bg-card p-5">
+                  <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 font-medium text-foreground">
+                        <History className="h-4 w-4" />
+                        Skill learning history
+                      </div>
+                      <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                        Recent skill curator runs and rollback-ready skill versions.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void refreshSkillCuratorHistory()}
+                        disabled={loadingSkillCuratorHistory || runningSkillCurator}
+                      >
+                        {loadingSkillCuratorHistory ? 'Refreshing...' : 'Refresh'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleRunUserSkillCurator()}
+                        disabled={runningSkillCurator}
+                      >
+                        {runningSkillCurator ? 'Running...' : 'Run curator'}
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 lg:grid-cols-2">
+                    <div className="rounded-lg border border-border/60 bg-background/50 p-3">
+                      <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                        Curator runs
+                      </div>
+                      {skillCuratorHistory.length === 0 ? (
+                        <div className="rounded-md border border-dashed border-border/70 px-3 py-4 text-xs text-muted-foreground">
+                          No skill curator runs recorded yet.
+                        </div>
+                      ) : (
+                        <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                          {skillCuratorHistory.slice(0, 6).map((run) => {
+                            const appliedCount = run.actions.filter((action) => action.applied).length;
+                            return (
+                              <div key={run.id} className="rounded-md border border-border/60 bg-card px-3 py-2 text-[11px]">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-medium text-foreground">{formatIsoDateTime(run.finishedAt || run.startedAt)}</span>
+                                  <span className="rounded-full border border-border px-1.5 py-0.5 uppercase tracking-wide text-[10px] text-muted-foreground">
+                                    {run.dryRun ? 'dry run' : 'applied'}
+                                  </span>
+                                  <span>{run.scanned} scanned</span>
+                                  <span>{run.findings.length} findings</span>
+                                  <span>{appliedCount} applied</span>
+                                </div>
+                                {run.actions[0] && (
+                                  <div className="mt-1 line-clamp-2 text-muted-foreground">
+                                    {run.actions[0].message}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-lg border border-border/60 bg-background/50 p-3">
+                      <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                        Version rollback
+                      </div>
+                      {skillsWithRollbackVersions.length === 0 ? (
+                        <div className="rounded-md border border-dashed border-border/70 px-3 py-4 text-xs text-muted-foreground">
+                          No archived skill versions yet.
+                        </div>
+                      ) : (
+                        <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                          {skillsWithRollbackVersions.map((skill) => {
+                            const versions = skill.manifest?.versions || [];
+                            const latest = versions[versions.length - 1];
+                            const key = `${skill.source}:${skill.id}`;
+                            return (
+                              <div key={key} className="rounded-md border border-border/60 bg-card px-3 py-2 text-[11px]">
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="min-w-0">
+                                    <div className="truncate font-medium text-foreground">{skill.name}</div>
+                                    <div className="mt-1 flex flex-wrap items-center gap-2 text-muted-foreground">
+                                      <span>Current v{skill.manifest?.version}</span>
+                                      {latest && <span>Rollback to v{latest.version}</span>}
+                                      {latest?.sourceTaskId && (
+                                        <span>Task: <code className="rounded bg-muted px-1">{latest.sourceTaskId}</code></span>
+                                      )}
+                                      {latest?.confidence !== undefined && (
+                                        <span>Confidence: {Math.round(latest.confidence * 100)}%</span>
+                                      )}
+                                    </div>
+                                    {latest?.changeReason && (
+                                      <div className="mt-1 line-clamp-2 text-muted-foreground">
+                                        {latest.changeReason}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-[11px]"
+                                    disabled={rollingBackUserSkill === key || !skill.editable || Boolean(skill.visibilityOwnerAgentId && skill.visibilityOwnerAgentId !== activeAgentId)}
+                                    onClick={() => void handleRollbackUserSkillToLatest(skill)}
+                                  >
+                                    <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                                    {rollingBackUserSkill === key ? 'Rolling back...' : 'Rollback'}
+                                  </Button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {skillCuratorError && (
+                    <p className="mt-3 text-xs text-destructive">{skillCuratorError}</p>
+                  )}
+                </div>
+                }
+              />
             {Boolean(uninstallConfirmSkillId) && (
             <Dialog open={!!uninstallConfirmSkillId} onOpenChange={(open) => { if (!open) setUninstallConfirmSkillId(null); }}>
               <DialogContent className="sm:max-w-[420px]">
@@ -13541,503 +11289,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               </DialogContent>
             </Dialog>
             )}
-
-            <div className="mt-6 rounded-lg border border-border bg-card p-5">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <div className="font-medium text-foreground">User skills (playbooks)</div>
-                    <Popover>
-                      <PopoverTrigger asChild>
-                        <button
-                          type="button"
-                          className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-border text-[10px] font-semibold text-muted-foreground hover:text-foreground"
-                          aria-label="About user skills"
-                        >
-                          i
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent className="max-w-sm text-xs leading-relaxed text-foreground" align="start">
-                        <div className="font-medium">What these buttons do</div>
-                        <div className="mt-2 space-y-2 text-muted-foreground">
-                          <div>
-                            <span className="font-medium text-foreground">Configure</span>: edit per-skill JSON config (stored by skillKey). Use this for API keys, toggles, or any skill-specific settings referenced by the playbook.
-                          </div>
-                          <div>
-                            <span className="font-medium text-foreground">Edit</span>: opens <code className="rounded bg-muted px-1 py-0.5">SKILL.md</code> so you can change the playbook text and metadata. Saving writes it back to disk.
-                          </div>
-                          <div>
-                            <span className="font-medium text-foreground">Install</span> / <span className="font-medium text-foreground">Run installer</span>: runs an install action declared in the playbook metadata (<code className="rounded bg-muted px-1 py-0.5">metadata.opendeskmate.install</code>) to set up missing dependencies (older playbooks are still supported).
-                          </div>
-                        </div>
-                        <div className="mt-3 border-t border-border pt-3 text-muted-foreground">
-                          <div className="font-medium text-foreground">Do I need to run installer?</div>
-                          <div className="mt-1">
-                            Only if the skill shows <span className="font-medium text-foreground">Needs setup</span> and offers installer buttons. If it’s <span className="font-medium text-foreground">Ready</span>, nothing to do.
-                          </div>
-                        </div>
-                      </PopoverContent>
-                    </Popover>
-                  </div>
-                  <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
-                    Add and edit markdown skills. These are injected into the assistant on every run.
-                  </p>
-                  {userSkillsReport?.managedSkillsDir && (
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Stored in: <code className="rounded bg-muted px-1 py-0.5">{userSkillsReport.managedSkillsDir}</code>
-                    </p>
-                  )}
-                </div>
-                <div className="flex max-w-full flex-wrap items-center justify-end gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => openSkillAssistantDialog({ mode: 'general' })}
-                  >
-                    Skill Assistant
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setImportingUserSkillZip(true)}
-                  >
-                    Import ZIP
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setCreatingUserSkill(true)}
-                  >
-                    New skill
-                  </Button>
-                </div>
-              </div>
-
-              {loadingUserSkills || loadingUserSkillsDeps ? (
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Loading user skills...
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {(userSkillsDepsReport?.skills || userSkillsReport?.skills || []).length === 0 ? (
-                    <p className="text-sm text-muted-foreground">
-                      No user skills yet. Create one to teach the assistant a repeatable workflow.
-                    </p>
-                  ) : (
-                    (userSkillsDepsReport?.skills
-                      ? userSkillsDepsReport.skills.map((skill) => {
-                          const missingCount =
-                            skill.missing.bins.length +
-                            skill.missing.anyBins.length +
-                            skill.missing.env.length +
-                            skill.missing.config.length +
-                            skill.missing.os.length;
-                          const statusLabel = skill.disabled
-                            ? 'Disabled'
-                            : skill.eligible
-                              ? 'Ready'
-                              : 'Needs setup';
-                          const statusColor = skill.disabled
-                            ? 'text-muted-foreground'
-                            : skill.eligible
-                              ? 'text-success'
-                              : 'text-warning';
-                          const canManageSkill = !skill.visibilityOwnerAgentId || skill.visibilityOwnerAgentId === activeAgentId;
-                          const learning = getSkillLearningMetadata(skill);
-
-                          return (
-                            <div
-                              key={`${skill.source}:${skill.id}`}
-                              className="rounded-xl border border-border/60 p-4"
-                            >
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <div className="text-sm font-medium text-foreground truncate">
-                                      {skill.name}
-                                    </div>
-                                    <span className="text-[10px] uppercase tracking-wide text-muted-foreground rounded-full border border-border px-2 py-0.5">
-                                      {skill.source}
-                                    </span>
-                                    {skill.originLabel && (
-                                      <span className="text-[10px] tracking-wide text-sky-700 dark:text-sky-300 rounded-full border border-sky-300/60 px-2 py-0.5">
-                                        {skill.originLabel}
-                                      </span>
-                                    )}
-                                    <span className={`inline-flex items-center gap-1 text-xs ${statusColor}`}>
-                                      {skill.eligible ? (
-                                        <CheckCircle2 className="h-4 w-4" />
-                                      ) : (
-                                        <AlertCircle className="h-4 w-4" />
-                                      )}
-                                      {statusLabel}
-                                      {!skill.eligible && !skill.disabled && missingCount > 0 ? ` (${missingCount})` : ''}
-                                    </span>
-                                  </div>
-                                  <p className="mt-1 text-xs text-muted-foreground">
-                                    {skill.description || skill.bodyPreview || 'Skill playbook.'}
-                                  </p>
-                                  {skill.generatedByAgentName && (
-                                    <p className="mt-1 text-[11px] text-muted-foreground">
-                                      Created by agent:{' '}
-                                      <span className="font-medium text-foreground">
-                                        {skill.generatedByAgentName || 'Unknown'}
-                                      </span>
-                                    </p>
-                                  )}
-                                  <p className="mt-1 text-[11px] text-muted-foreground">
-                                    {getSkillVisibilityLabel(skill)}
-                                  </p>
-                                  <p className="mt-1 text-[11px] text-muted-foreground">
-                                    {getSkillAccessLabel(skill)}
-                                  </p>
-                                  {skill.manifest && (
-                                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                                      <span className="rounded border border-border px-1.5 py-0.5 text-foreground">
-                                        v{skill.manifest.version}
-                                      </span>
-                                      <span>Created: {formatIsoDateTime(skill.manifest.createdAt)}</span>
-                                      <span>Updated: {formatIsoDateTime(skill.manifest.updatedAt)}</span>
-                                    </div>
-                                  )}
-                                  {(learning.sourceTaskId || learning.confidence !== undefined || learning.reason) && (
-                                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                                      {learning.sourceTaskId && (
-                                        <span>Source task: <code className="rounded bg-muted px-1">{learning.sourceTaskId}</code></span>
-                                      )}
-                                      {learning.confidence !== undefined && (
-                                        <span>Confidence: {Math.round(learning.confidence * 100)}%</span>
-                                      )}
-                                      {learning.reason && (
-                                        <span className="max-w-full truncate">Reason: {learning.reason}</span>
-                                      )}
-                                    </div>
-                                  )}
-                                  {!skill.eligible && !skill.disabled && missingCount > 0 && (
-                                    <div className="mt-2 text-[11px] text-muted-foreground space-y-1">
-                                      {skill.missing.bins.length > 0 && (
-                                        <div>Missing binaries: <code className="rounded bg-muted px-1">{skill.missing.bins.join(', ')}</code></div>
-                                      )}
-                                      {skill.missing.anyBins.length > 0 && (
-                                        <div>Missing one of: <code className="rounded bg-muted px-1">{skill.missing.anyBins.join(', ')}</code></div>
-                                      )}
-                                      {skill.missing.env.length > 0 && (
-                                        <div>Missing env: <code className="rounded bg-muted px-1">{skill.missing.env.join(', ')}</code></div>
-                                      )}
-                                      {skill.missing.config.length > 0 && (
-                                        <div>Missing config: <code className="rounded bg-muted px-1">{skill.missing.config.join(', ')}</code></div>
-                                      )}
-                                      {skill.missing.os.length > 0 && (
-                                        <div>Unsupported OS: <code className="rounded bg-muted px-1">{skill.missing.os.join(', ')}</code></div>
-                                      )}
-                                    </div>
-                                  )}
-                                  {skill.install.length > 0 && (
-                                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                                      {skill.install.map((opt) => (
-                                        <Button
-                                          key={opt.id}
-                                          size="sm"
-                                          variant="outline"
-                                          disabled={(installingUserSkillDep?.skillId === skill.id && installingUserSkillDep?.installId === opt.id) || false}
-                                          onClick={() => void handleInstallUserSkillDep(skill, opt)}
-                                        >
-                                          {(installingUserSkillDep?.skillId === skill.id && installingUserSkillDep?.installId === opt.id)
-                                            ? 'Installing...'
-                                            : opt.label}
-                                        </Button>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={!canManageSkill}
-                                    onClick={() => openShareUserSkill(skill)}
-                                  >
-                                    Share
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => void openConfigureUserSkill(skill)}
-                                  >
-                                    Configure
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={!skill.editable || !canManageSkill}
-                                    onClick={() => void openEditUserSkill(skill)}
-                                  >
-                                    {skill.editable ? 'Edit' : 'View'}
-                                  </Button>
-                                  {skill.editable && canManageSkill && (skill.manifest?.versions?.length || 0) > 0 && (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      disabled={rollingBackUserSkill === `${skill.source}:${skill.id}`}
-                                      onClick={() => void handleRollbackUserSkillToLatest(skill)}
-                                    >
-                                      <RotateCcw className="mr-1 h-3.5 w-3.5" />
-                                      {rollingBackUserSkill === `${skill.source}:${skill.id}` ? 'Rolling back...' : 'Rollback'}
-                                    </Button>
-                                  )}
-                                  {skill.editable && canManageSkill && skill.source !== 'bundled' && (
-                                    <Button
-                                      size="sm"
-                                      variant="destructive"
-                                      onClick={() => setDeleteConfirmUserSkill({ skillId: skill.id, name: skill.name, source: skill.source })}
-                                    >
-                                      Delete
-                                    </Button>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })
-                      : (userSkillsReport?.skills || []).map((skill) => {
-                          const canManageSkill = !skill.visibilityOwnerAgentId || skill.visibilityOwnerAgentId === activeAgentId;
-                          const learning = getSkillLearningMetadata(skill);
-                          return (
-                          <div key={`${skill.source}:${skill.id}`} className="flex items-center justify-between rounded-xl border border-border/60 p-4">
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <div className="text-sm font-medium text-foreground truncate">{skill.name}</div>
-                                <span className="text-[10px] uppercase tracking-wide text-muted-foreground rounded-full border border-border px-2 py-0.5">
-                                  {skill.source}
-                                </span>
-                                {skill.originLabel && (
-                                  <span className="text-[10px] tracking-wide text-sky-700 dark:text-sky-300 rounded-full border border-sky-300/60 px-2 py-0.5">
-                                    {skill.originLabel}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-xs text-muted-foreground truncate">
-                                {skill.description || skill.bodyPreview || 'Skill playbook.'}
-                              </p>
-                              {skill.generatedByAgentName && (
-                                <p className="mt-1 text-[11px] text-muted-foreground truncate">
-                                  Created by agent:{' '}
-                                  <span className="font-medium text-foreground">
-                                    {skill.generatedByAgentName || 'Unknown'}
-                                  </span>
-                                </p>
-                              )}
-                              <p className="mt-1 text-[11px] text-muted-foreground truncate">
-                                {getSkillVisibilityLabel(skill)}
-                              </p>
-                              <p className="mt-1 text-[11px] text-muted-foreground">
-                                {getSkillAccessLabel(skill)}
-                              </p>
-                              {skill.manifest && (
-                                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                                  <span className="rounded border border-border px-1.5 py-0.5 text-foreground">
-                                    v{skill.manifest.version}
-                                  </span>
-                                  <span>Created: {formatIsoDateTime(skill.manifest.createdAt)}</span>
-                                  <span>Updated: {formatIsoDateTime(skill.manifest.updatedAt)}</span>
-                                </div>
-                              )}
-                              {(learning.sourceTaskId || learning.confidence !== undefined || learning.reason) && (
-                                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                                  {learning.sourceTaskId && (
-                                    <span>Source task: <code className="rounded bg-muted px-1">{learning.sourceTaskId}</code></span>
-                                  )}
-                                  {learning.confidence !== undefined && (
-                                    <span>Confidence: {Math.round(learning.confidence * 100)}%</span>
-                                  )}
-                                  {learning.reason && (
-                                    <span className="max-w-full truncate">Reason: {learning.reason}</span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={!canManageSkill}
-                                onClick={() => openShareUserSkill(skill)}
-                              >
-                                Share
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => void openConfigureUserSkill(toConfigurableUserSkill(skill))}
-                              >
-                                Configure
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={!skill.editable || !canManageSkill}
-                                onClick={() => void openEditUserSkill(skill)}
-                              >
-                                {skill.editable ? 'Edit' : 'View'}
-                              </Button>
-                              {skill.editable && canManageSkill && (skill.manifest?.versions?.length || 0) > 0 && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={rollingBackUserSkill === `${skill.source}:${skill.id}`}
-                                  onClick={() => void handleRollbackUserSkillToLatest(skill)}
-                                >
-                                  <RotateCcw className="mr-1 h-3.5 w-3.5" />
-                                  {rollingBackUserSkill === `${skill.source}:${skill.id}` ? 'Rolling back...' : 'Rollback'}
-                                </Button>
-                              )}
-                              {skill.editable && canManageSkill && skill.source !== 'bundled' && (
-                                <Button
-                                  size="sm"
-                                  variant="destructive"
-                                  onClick={() => setDeleteConfirmUserSkill({ skillId: skill.id, name: skill.name, source: skill.source })}
-                                >
-                                  Delete
-                                </Button>
-                              )}
-                            </div>
-                          </div>
-                          );
-                        }))
-                  )}
-                </div>
-              )}
-              {(userSkillsError || userSkillsDepsError) && (
-                <p className="mt-3 text-xs text-destructive">{userSkillsDepsError || userSkillsError}</p>
-              )}
-            </div>
-
-            <div className="mt-6 rounded-lg border border-border bg-card p-5">
-              <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2 font-medium text-foreground">
-                    <History className="h-4 w-4" />
-                    Skill learning history
-                  </div>
-                  <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-                    Recent skill curator runs and rollback-ready skill versions.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void refreshSkillCuratorHistory()}
-                    disabled={loadingSkillCuratorHistory || runningSkillCurator}
-                  >
-                    {loadingSkillCuratorHistory ? 'Refreshing...' : 'Refresh'}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void handleRunUserSkillCurator()}
-                    disabled={runningSkillCurator}
-                  >
-                    {runningSkillCurator ? 'Running...' : 'Run curator'}
-                  </Button>
-                </div>
-              </div>
-
-              <div className="grid gap-3 lg:grid-cols-2">
-                <div className="rounded-lg border border-border/60 bg-background/50 p-3">
-                  <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                    Curator runs
-                  </div>
-                  {skillCuratorHistory.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-border/70 px-3 py-4 text-xs text-muted-foreground">
-                      No skill curator runs recorded yet.
-                    </div>
-                  ) : (
-                    <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
-                      {skillCuratorHistory.slice(0, 6).map((run) => {
-                        const appliedCount = run.actions.filter((action) => action.applied).length;
-                        return (
-                          <div key={run.id} className="rounded-md border border-border/60 bg-card px-3 py-2 text-[11px]">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-medium text-foreground">{formatIsoDateTime(run.finishedAt || run.startedAt)}</span>
-                              <span className="rounded-full border border-border px-1.5 py-0.5 uppercase tracking-wide text-[10px] text-muted-foreground">
-                                {run.dryRun ? 'dry run' : 'applied'}
-                              </span>
-                              <span>{run.scanned} scanned</span>
-                              <span>{run.findings.length} findings</span>
-                              <span>{appliedCount} applied</span>
-                            </div>
-                            {run.actions[0] && (
-                              <div className="mt-1 line-clamp-2 text-muted-foreground">
-                                {run.actions[0].message}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="rounded-lg border border-border/60 bg-background/50 p-3">
-                  <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                    Version rollback
-                  </div>
-                  {skillsWithRollbackVersions.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-border/70 px-3 py-4 text-xs text-muted-foreground">
-                      No archived skill versions yet.
-                    </div>
-                  ) : (
-                    <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
-                      {skillsWithRollbackVersions.slice(0, 6).map((skill) => {
-                        const versions = skill.manifest?.versions || [];
-                        const latest = versions[versions.length - 1];
-                        const key = `${skill.source}:${skill.id}`;
-                        return (
-                          <div key={key} className="rounded-md border border-border/60 bg-card px-3 py-2 text-[11px]">
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <div className="truncate font-medium text-foreground">{skill.name}</div>
-                                <div className="mt-1 flex flex-wrap items-center gap-2 text-muted-foreground">
-                                  <span>Current v{skill.manifest?.version}</span>
-                                  {latest && <span>Rollback to v{latest.version}</span>}
-                                  {latest?.sourceTaskId && (
-                                    <span>Task: <code className="rounded bg-muted px-1">{latest.sourceTaskId}</code></span>
-                                  )}
-                                  {latest?.confidence !== undefined && (
-                                    <span>Confidence: {Math.round(latest.confidence * 100)}%</span>
-                                  )}
-                                </div>
-                                {latest?.changeReason && (
-                                  <div className="mt-1 line-clamp-2 text-muted-foreground">
-                                    {latest.changeReason}
-                                  </div>
-                                )}
-                              </div>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="h-7 px-2 text-[11px]"
-                                disabled={rollingBackUserSkill === key}
-                                onClick={() => void handleRollbackUserSkillToLatest(skill)}
-                              >
-                                <RotateCcw className="mr-1 h-3.5 w-3.5" />
-                                {rollingBackUserSkill === key ? 'Rolling back...' : 'Rollback'}
-                              </Button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {skillCuratorError && (
-                <p className="mt-3 text-xs text-destructive">{skillCuratorError}</p>
-              )}
-            </div>
             </>
             )} />
           </section>
@@ -14520,7 +11771,12 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               <InfoTip text="Use webhooks, remote WebChat, and schedules. LAN/public access may require binding to 0.0.0.0 or Tailscale. For public access, install Tailscale and enable Funnel." />
             </h2>
             <SettingsPanel render={() => (
-            <div className="rounded-lg border border-border bg-card p-5 space-y-6">
+            <AutomationsPanel
+              schedules={schedules} loading={loadingSchedules} error={scheduleError}
+              agent={activeAgent?.name || activeAgentId || 'main'} folder={scheduleFallbackWorkspace}
+              editing={editingScheduleId} onRefresh={refreshSchedules} onEdit={handleEditSchedule}
+              onRun={handleRunScheduleNow} onDelete={handleDeleteSchedule} onToggle={handleToggleSchedule}
+              webhooks={<div className="rounded-xl border border-border bg-card p-4">
               <div>
                 <div className="font-medium text-foreground">
                   Webhook endpoints
@@ -14633,8 +11889,9 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                   )}
                 </div>
               </div>
-
-              <div className="border-t border-border pt-5 space-y-4">
+              </div>}
+              gateway={<div className="space-y-5 rounded-xl border border-border bg-card p-4">
+              <div className="space-y-4">
                 <div>
                   <div className="font-medium text-foreground">
                     Remote WebChat (Tailscale)
@@ -15342,45 +12599,24 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                   </pre>
                 )}
               </div>
-
-              <div className="border-t border-border pt-5 space-y-4">
-                <div>
-                  <div className="font-medium text-foreground">Scheduled tasks</div>
-                  <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
-                    Run prompts on a cron schedule (e.g., “0 9 * * 1-5” for weekdays at 9am).
-                  </p>
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    Runs as agent: {activeAgent?.name || activeAgentId || 'main'}. Switch agents in the sidebar to schedule for another persona.
-                  </p>
-                </div>
-                <div className="rounded-xl border border-border/60 bg-muted/20 p-4 space-y-3">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <div className="text-sm font-medium text-foreground">Draft from plain English</div>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Describe what should run and when. The app previews the schedule before saving.
-                      </p>
-                    </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={handleDraftAutomationFromText}
-                      disabled={automationDraftLoading}
-                    >
-                      {automationDraftLoading ? 'Drafting...' : 'Draft'}
-                    </Button>
-                  </div>
-                  <textarea
-                    ref={automationDraftTextRef}
-                    defaultValue={automationDraftText}
-                    onBlur={(e) => setAutomationDraftText(e.target.value)}
-                    placeholder="Example: Every weekday at 9am check the latest project status and summarize blockers."
-                    className="w-full min-h-[72px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                  />
+              </div>}
+              description={<div className="flex flex-wrap items-center gap-2">
+                <textarea ref={automationDraftTextRef} defaultValue={automationDraftText}
+                  aria-label="Describe your schedule" rows={2} maxLength={2000}
+                  disabled={automationDraftLoading || automationDraftSaving}
+                  onChange={() => { if (automationDraftResult) setAutomationDraftResult(null); }}
+                  onBlur={e => setAutomationDraftText(e.target.value)}
+                  placeholder="Every weekday at 9 am, summarize my project blockers."
+                  className="min-w-48 flex-1 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm" />
+                <Button onClick={handleDraftAutomationFromText} disabled={automationDraftLoading || automationDraftSaving}>
+                  {automationDraftLoading ? 'Previewing…' : 'Preview'}
+                </Button>
+              </div>}
+              preview={<>
                   {automationDraftResult ? (
                     <div className="rounded-lg border border-border bg-background p-3 text-xs">
                       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                        <div className="font-medium text-foreground">Draft preview</div>
+                        <div className="font-medium text-foreground">{frequency(automationDraftResult.schedule.cron)}</div>
                         <div className="flex flex-wrap items-center gap-2">
                           <div className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
                             {automationDraftResult.source === 'ai'
@@ -15402,24 +12638,26 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                         <span className="text-muted-foreground">Timezone</span>
                         <span className="text-foreground">{automationDraftResult.schedule.timezone || 'system default'}</span>
                         <span className="text-muted-foreground">Prompt</span>
-                        <span className="whitespace-pre-wrap text-foreground">{automationDraftResult.schedule.prompt}</span>
+                        <span className="whitespace-pre-wrap break-words text-foreground">{automationDraftResult.schedule.prompt}</span>
                       </div>
                       {automationDraftResult.warnings.length > 0 ? (
-                        <div className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-amber-700">
+                        <div className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-amber-700 dark:text-amber-300">
                           {automationDraftResult.warnings.join(' ')}
                         </div>
                       ) : null}
                       <div className="mt-3 flex flex-wrap gap-2">
-                        <Button size="sm" variant="outline" onClick={applyAutomationDraftToForm}>
-                          Use in form
+                        <Button size="sm" variant="outline" onClick={applyAutomationDraftToForm} disabled={automationDraftSaving}>
+                          Edit details
                         </Button>
                         <Button size="sm" onClick={saveAutomationDraft} disabled={automationDraftSaving}>
-                          {automationDraftSaving ? 'Saving...' : 'Confirm and save'}
+                          {automationDraftSaving ? 'Saving...' : 'Save schedule'}
                         </Button>
                       </div>
                     </div>
                   ) : null}
-                </div>
+              </>}
+              expanded={advancedSchedule} onExpand={setAdvancedSchedule}
+              advanced={<>
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="grid gap-1">
                     <label className="text-xs text-muted-foreground">
@@ -15521,6 +12759,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                     </p>
                   </div>
                   <button
+                    role="switch" aria-label="Reuse session context" aria-checked={scheduleReuseSession}
                     onClick={() => setScheduleReuseSession((prev) => !prev)}
                     className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
                       scheduleReuseSession ? 'bg-primary' : 'bg-muted'
@@ -15535,7 +12774,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                 </div>
                 <div className="flex items-center gap-2">
                   <ButtonTip text="Create or update this schedule.">
-                    <Button onClick={handleCreateSchedule} disabled={savingSchedule}>
+                    <Button onClick={() => void handleCreateSchedule()} disabled={savingSchedule}>
                       {savingSchedule ? 'Saving...' : editingScheduleId ? 'Save changes' : 'Add schedule'}
                     </Button>
                   </ButtonTip>
@@ -15546,1582 +12785,37 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                       </Button>
                     </ButtonTip>
                   ) : null}
-                  <ButtonTip text="Reload saved schedules.">
-                    <Button variant="outline" onClick={refreshSchedules} disabled={loadingSchedules}>
-                      Refresh
-                    </Button>
-                  </ButtonTip>
                 </div>
-                {scheduleError && <p className="text-xs text-destructive">{scheduleError}</p>}
-              </div>
-
-              <div className="space-y-3">
-                {loadingSchedules ? (
-                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Loading schedules...
-                  </div>
-                ) : schedules.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No schedules yet.</p>
-                ) : (
-                  schedules.map((schedule) => (
-                    <div key={schedule.id} className="flex flex-col gap-3 rounded-xl border border-border/60 p-4">
-                      <div className="flex items-start justify-between gap-4">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <div className="text-sm font-medium text-foreground">{schedule.name}</div>
-                            {editingScheduleId === schedule.id ? (
-                              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] text-primary">Editing</span>
-                            ) : null}
-                          </div>
-                          <p className="text-xs text-muted-foreground">{schedule.prompt}</p>
-                          <p className="mt-2 text-xs text-muted-foreground">
-                            Cron: {schedule.cron}{schedule.timezone ? ` • ${schedule.timezone}` : ''}
-                          </p>
-                          {schedule.workingDirectory ? (
-                            <p className="text-xs text-muted-foreground">Folder: {schedule.workingDirectory}</p>
-                          ) : scheduleFallbackWorkspace ? (
-                            <p className="text-xs text-muted-foreground">Folder: {scheduleFallbackWorkspace} (default)</p>
-                          ) : null}
-                          {schedule.reuseSession && (
-                            <p className="text-xs text-muted-foreground">Session reuse enabled</p>
-                          )}
-                          {schedule.nextRunAt && (
-                            <p className="text-xs text-muted-foreground">Next run: {new Date(schedule.nextRunAt).toLocaleString()}</p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <ButtonTip text={schedule.enabled ? 'Disable this schedule.' : 'Enable this schedule.'}>
-                            <button
-                              onClick={() => handleToggleSchedule(schedule.id, !schedule.enabled)}
-                              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                                schedule.enabled ? 'bg-primary' : 'bg-muted'
-                              }`}
-                            >
-                              <span
-                                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                                  schedule.enabled ? 'translate-x-6' : 'translate-x-1'
-                                }`}
-                              />
-                            </button>
-                          </ButtonTip>
-                          <ButtonTip text="Run this schedule immediately.">
-                            <Button size="sm" variant="outline" onClick={() => handleRunScheduleNow(schedule.id)}>
-                              Run
-                            </Button>
-                          </ButtonTip>
-                          <ButtonTip text="Load this schedule into the form so you can edit it.">
-                            <Button size="sm" variant="outline" onClick={() => handleEditSchedule(schedule)}>
-                              Edit
-                            </Button>
-                          </ButtonTip>
-                          <ButtonTip text="Delete this schedule.">
-                            <Button size="sm" variant="destructive" onClick={() => handleDeleteSchedule(schedule.id)}>
-                              Delete
-                            </Button>
-                          </ButtonTip>
-                        </div>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+              </>}
+            />
             )} />
           </section>
 
           <section>
             <h2 className="mb-4 text-base font-medium text-foreground">
               Messaging Connector Extensions
-              <InfoTip text="Configure Clawdbot-style gateway channels for additional chat platforms. Some connectors are first-party runtimes, while bridge connectors use worker endpoints and then route through gateway sessions." />
+              <InfoTip text="Connect messaging accounts, route incoming messages and choose what each agent can do." />
             </h2>
             <SettingsPanel render={() => (
-              <div className="rounded-lg border border-border bg-card p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm text-muted-foreground">
-                    Added channels: Discord, Telegram, BlueBubbles, Google Chat, iMessage, LINE, Matrix, Mattermost,
-                    Microsoft Teams, Nextcloud Talk, Nostr, Signal, Slack, Tlon, WhatsApp, Zalo OA, Zalo User.
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={gatewayConnectorCreateType}
-                      onChange={(e) => setGatewayConnectorCreateType(e.target.value)}
-                      className="min-w-[140px] rounded-md border border-input bg-background px-2 py-1.5 text-xs"
-                    >
-                      {Array.from(
-                        new Map(
-                          gatewayConnectorExtensions.map((entry) => [entry.definition.id, entry.definition] as const)
-                        ).values()
-                      ).map((definition) => (
-                        <option key={definition.id} value={definition.id}>
-                          {definition.name}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      ref={gatewayConnectorCreateNameInputRef}
-                      defaultValue={gatewayConnectorCreateName}
-                      onBlur={(e) => setGatewayConnectorCreateName(e.target.value)}
-                      placeholder="New instance name (optional)"
-                      className="w-[180px] min-w-0 rounded-md border border-input bg-background px-2 py-1.5 text-xs"
-                    />
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void handleCreateGatewayConnectorInstance()}
-                      disabled={gatewayConnectorInstanceCreating || !gatewayConnectorCreateType}
-                    >
-                      {gatewayConnectorInstanceCreating ? 'Adding...' : 'Add instance'}
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => void refreshGatewayConnectorExtensions()} disabled={gatewayConnectorLoading}>
-                      {gatewayConnectorLoading ? 'Refreshing...' : 'Refresh'}
-                    </Button>
-                  </div>
-                </div>
-
-                {gatewayConnectorLoading ? (
-                  <p className="text-xs text-muted-foreground">Loading messaging connector extensions…</p>
-                ) : gatewayConnectorExtensions.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No messaging connector extensions found.</p>
-                ) : (
-                  <div className="grid gap-4 lg:grid-cols-[190px_minmax(0,1fr)]">
-                    <div className="space-y-2">
-                      {gatewayConnectorExtensions.map((entry) => {
-                        const isActive = selectedGatewayConnector?.runtimeKey === entry.runtimeKey;
-                        const runtimeStatus = gatewayConnectorRuntimeStatusById.get(
-                          entry.runtimeKey || `${entry.definition.id}:${entry.config.instanceId ?? 'default'}`
-                        );
-                        const runtimeLabel = formatGatewayConnectorRuntimeLabel(entry.definition.id, runtimeStatus);
-                        const requiresPublicWebUrl = BRIDGE_GATEWAY_RUNTIME_CONNECTOR_IDS.has(entry.definition.id);
-                        return (
-                          <button
-                            type="button"
-                            key={entry.runtimeKey || `${entry.definition.id}:${entry.config.instanceId ?? 'default'}`}
-                            onClick={() => setGatewayConnectorSelectedId(entry.runtimeKey || entry.definition.id)}
-                            className={`w-full rounded-lg border px-3 py-2 text-left transition ${
-                              isActive ? 'border-primary bg-primary/5' : 'border-border/70 bg-background/60 hover:bg-muted/40'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                                {renderMessagingConnectorIcon(entry.definition.id)}
-                                <span>{entry.definition.name}</span>
-                              </div>
-                              <span className="text-[10px] text-muted-foreground">{entry.config.enabled ? 'ON' : 'OFF'}</span>
-                            </div>
-                            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                              <span className="min-w-0 truncate">{entry.config.name || entry.config.instanceId || 'default'}</span>
-                              {requiresPublicWebUrl && (
-                                <span
-                                  title="This messaging channel only works when your app is deployed with a public HTTPS URL."
-                                  className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0 text-[9px] font-medium leading-4 text-amber-700"
-                                >
-                                  Public Web URL Required
-                                </span>
-                              )}
-                            </div>
-                            <div className="mt-1 text-[11px] text-muted-foreground">
-                              {entry.secretSet ? 'Secret set' : 'No secret'}
-                            </div>
-                            <div className="mt-1 text-[11px] text-muted-foreground">
-                              {runtimeLabel}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {selectedGatewayConnector && (
-                      <div className="min-w-0 space-y-4 rounded-xl border border-border/70 bg-background/40 p-4">
-                        <div>
-                          <div className="text-sm font-medium text-foreground">{selectedGatewayConnector.definition.name}</div>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Instance: <span className="font-mono">{selectedGatewayConnector.config.name || selectedGatewayConnector.config.instanceId || 'default'}</span>
-                          </p>
-                          <p className="mt-1 text-xs text-muted-foreground">{selectedGatewayConnector.definition.description}</p>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Channel ID: <span className="font-mono">{selectedGatewayConnector.definition.channel}</span> • Binding ID:{' '}
-                            <span className="font-mono">{selectedGatewayConnector.bindingId}</span>
-                          </p>
-                          {selectedGatewayConnectorRuntimeMode === 'native' && (
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              Native runtime enabled: this connector is handled directly by Open Deskmate.
-                            </p>
-                          )}
-                          {selectedGatewayConnectorRuntimeMode === 'first-party' && (
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              First-party runtime enabled: this connector is handled directly by Open Deskmate (no external bridge worker required).
-                            </p>
-                          )}
-                          {selectedGatewayConnectorRuntimeMode === 'external-bridge' && (
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              External bridge runtime: configure Bridge URL plus bridge endpoints/credentials for this connector.
-                            </p>
-                          )}
-                        </div>
-
-                        {selectedGatewayConnectorHasRuntimeControls && (
-                          <div className="space-y-3 rounded-lg border border-border/60 bg-background/60 p-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="text-sm font-medium text-foreground">
-                                Connector runtime status
-                                <InfoTip text="Shows whether this connector runtime is configured and running. Use Test, Discover, and Restart to validate credentials and connectivity." />
-                              </div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => void handleTestGatewayConnectorRuntime()}
-                                  disabled={gatewayConnectorRuntimeTesting}
-                                >
-                                  {gatewayConnectorRuntimeTesting ? 'Testing...' : 'Test connection'}
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => void handleDiscoverGatewayConnectorRuntimeTargets()}
-                                  disabled={gatewayConnectorRuntimeDiscovering}
-                                >
-                                  {gatewayConnectorRuntimeDiscovering ? 'Discovering...' : 'Discover targets'}
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => void handleRestartGatewayConnectorRuntime()}
-                                  disabled={gatewayConnectorRuntimeRestarting}
-                                >
-                                  {gatewayConnectorRuntimeRestarting ? 'Restarting...' : 'Restart runtime'}
-                                </Button>
-                              </div>
-                            </div>
-                            <p className="text-xs text-muted-foreground">
-                              Running: {selectedGatewayConnectorRuntimeStatus?.running ? 'Yes' : 'No'} • Configured:{' '}
-                              {selectedGatewayConnectorRuntimeStatus?.configured ? 'Yes' : 'No'}
-                              {selectedGatewayConnectorRuntimeStatus?.accountId
-                                ? ` • Account: ${selectedGatewayConnectorRuntimeStatus.accountId}`
-                                : ''}
-                              {selectedGatewayConnectorRuntimeStatus?.botUserId
-                                ? ` • Bot/User: ${selectedGatewayConnectorRuntimeStatus.botUserId}`
-                                : ''}
-                            </p>
-                            {selectedGatewayConnectorRuntimeStatus?.lastPollAt && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Last poll: {formatIsoDateTime(selectedGatewayConnectorRuntimeStatus.lastPollAt)}
-                              </p>
-                            )}
-                            {selectedGatewayConnectorRuntimeStatus?.lastError && (
-                              <p className="text-[11px] text-destructive">
-                                Last error: {selectedGatewayConnectorRuntimeStatus.lastError}
-                              </p>
-                            )}
-                            {selectedGatewayConnectorRuntimeStatus?.detail && (
-                              <p className="text-[11px] text-muted-foreground">
-                                {selectedGatewayConnectorRuntimeStatus.detail}
-                              </p>
-                            )}
-                            {gatewayConnectorRuntimeTestResult && (
-                              <p className={`text-[11px] ${gatewayConnectorRuntimeTestResult.ok ? 'text-emerald-600' : 'text-destructive'}`}>
-                                Test result: {gatewayConnectorRuntimeTestResult.detail}
-                              </p>
-                            )}
-                            {gatewayConnectorRuntimeDiscoveryItems.length > 0 && (
-                              <div className="rounded-md border border-border/50 p-2 space-y-2">
-                                <div className="flex items-center justify-between gap-2">
-                                  <p className="text-[11px] font-medium text-foreground">
-                                    Discovered targets: {gatewayConnectorRuntimeDiscoveryItems.length}
-                                  </p>
-                                  <Button size="sm" variant="outline" onClick={handleApplyDiscoveredTargetsToAllowlist}>
-                                    Use as allowlist
-                                  </Button>
-                                </div>
-                                <div className="max-h-40 overflow-auto space-y-1">
-                                  {gatewayConnectorRuntimeDiscoveryItems.slice(0, 30).map((item) => (
-                                    <div key={item.id} className="text-[11px] text-foreground">
-                                      <span className="font-mono">{item.id}</span>
-                                      <span className="ml-2 text-muted-foreground">{item.name} • {item.kind}</span>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                            <div className="grid gap-3 md:grid-cols-2">
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">
-                                  Command prefix
-                                  <InfoTip text="Prefix used to invoke bot commands in non-DM chats (for example !desk)." />
-                                </label>
-                                  <input
-                                    type="text"
-                                  ref={gatewayConnectorRuntimeCommandPrefixInputRef}
-                                  defaultValue={gatewayConnectorRuntimeCommandPrefix}
-                                  onBlur={(e) => setGatewayConnectorRuntimeCommandPrefix(e.target.value)}
-                                  placeholder="!desk"
-                                  className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                />
-                              </div>
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">
-                                  Poll interval (ms)
-                                  <InfoTip text="How often this runtime polls the provider API for new events. Lower values respond faster but increase API usage and rate-limit pressure." />
-                                </label>
-                                  <input
-                                    type="text"
-                                  ref={gatewayConnectorRuntimePollIntervalMsInputRef}
-                                  defaultValue={gatewayConnectorRuntimePollIntervalMs}
-                                  onBlur={(e) => setGatewayConnectorRuntimePollIntervalMs(e.target.value)}
-                                  placeholder="5000"
-                                  className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                />
-                              </div>
-                            </div>
-                            <div className="flex items-center justify-between rounded-md border border-border/50 px-3 py-2">
-                              <p className="text-xs text-muted-foreground">
-                                Require mention (non-DM)
-                                <InfoTip text="When enabled, non-DM messages must mention the bot to be dispatched." />
-                              </p>
-                              <button
-                                onClick={() => setGatewayConnectorRuntimeRequireMention((prev) => !prev)}
-                                className={`relative inline-flex h-6 w-11 shrink-0 items-center overflow-hidden rounded-full transition-colors duration-200 ease-accomplish ${
-                                  gatewayConnectorRuntimeRequireMention ? 'bg-primary' : 'bg-muted'
-                                }`}
-                              >
-                                <span
-                                  className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                                    gatewayConnectorRuntimeRequireMention ? 'translate-x-6' : 'translate-x-1'
-                                  }`}
-                                />
-                              </button>
-                            </div>
-                            {selectedGatewayConnectorId === 'msteams' && (
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">
-                                  Bot user ID (optional fallback)
-                                  <InfoTip text="Optional explicit bot account ID used for mention detection if provider metadata does not include it." />
-                                </label>
-                                  <input
-                                    type="text"
-                                  ref={gatewayConnectorRuntimeBotUserIdInputRef}
-                                  defaultValue={gatewayConnectorRuntimeBotUserId}
-                                  onBlur={(e) => setGatewayConnectorRuntimeBotUserId(e.target.value)}
-                                  placeholder="Graph user id"
-                                  className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                />
-                              </div>
-                            )}
-                            {selectedGatewayConnectorId === 'slack' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save Slack bot token as secret, set Allowed channel IDs to channel IDs, invite bot to those channels.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'matrix' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save Matrix access token as secret, set Bridge URL to client API base, set room IDs in Allowed channel IDs.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'msteams' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save Microsoft Graph bearer token as secret, set chat IDs in Allowed channel IDs.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'mattermost' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: set Bridge URL to Mattermost server base URL, save personal access token as secret, set channel IDs in Allowed channel IDs.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'googlechat' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save Google OAuth bearer token as secret, set space IDs (e.g. spaces/AAA...) in Allowed channel IDs.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'line' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save LINE Channel Access Token as secret, add metadata <code className="rounded bg-muted px-1 py-0.5">line_channel_secret</code>, and set Bridge URL to local runtime <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:9231</code> (default). Configure LINE webhook URL as <code className="rounded bg-muted px-1 py-0.5">https://your-public-host/connector/line/webhook</code> on the bridge host.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'whatsapp' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save WhatsApp Cloud API access token as secret, add metadata <code className="rounded bg-muted px-1 py-0.5">whatsapp_phone_number_id</code> + <code className="rounded bg-muted px-1 py-0.5">whatsapp_verify_token</code>, and set Bridge URL to <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:9231</code> (default). Configure webhook URL as <code className="rounded bg-muted px-1 py-0.5">https://your-public-host/connector/whatsapp/webhook</code> in Meta.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'signal' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save your Signal provider auth token as secret, set metadata <code className="rounded bg-muted px-1 py-0.5">signal_sender</code> + <code className="rounded bg-muted px-1 py-0.5">signal_provider_base_url</code>, and set Bridge URL to <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:9231</code> (default). Configure Signal provider webhook URL as <code className="rounded bg-muted px-1 py-0.5">https://your-public-host/connector/signal/webhook</code> on the bridge host.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'bluebubbles' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save your BlueBubbles API token as secret, set metadata <code className="rounded bg-muted px-1 py-0.5">bluebubbles_api_base_url</code>, and set Bridge URL to <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:9231</code> (default). Configure BlueBubbles webhook delivery to <code className="rounded bg-muted px-1 py-0.5">https://your-public-host/connector/bluebubbles/webhook</code> on the bridge host.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'imessage' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save your iMessage provider API token as secret, set metadata <code className="rounded bg-muted px-1 py-0.5">imessage_api_base_url</code>, and set Bridge URL to <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:9231</code> (default). Configure iMessage webhook delivery to <code className="rounded bg-muted px-1 py-0.5">https://your-public-host/connector/imessage/webhook</code> on the bridge host.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'nextcloud-talk' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save your Nextcloud app password/token as secret, set metadata <code className="rounded bg-muted px-1 py-0.5">nextcloud_api_base_url</code> plus auth fields (for app-password use <code className="rounded bg-muted px-1 py-0.5">nextcloud_auth_mode=basic</code> + <code className="rounded bg-muted px-1 py-0.5">nextcloud_username</code>), and set Bridge URL to <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:9231</code> (default). Configure webhook delivery to <code className="rounded bg-muted px-1 py-0.5">https://your-public-host/connector/nextcloud-talk/webhook</code>.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'nostr' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save your Nostr relay/worker auth token as secret, set metadata <code className="rounded bg-muted px-1 py-0.5">nostr_api_base_url</code>, and set Bridge URL to <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:9231</code> (default). Configure webhook delivery to <code className="rounded bg-muted px-1 py-0.5">https://your-public-host/connector/nostr/webhook</code> and tune send/auth fields in metadata.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'tlon' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save your Tlon/Urbit worker auth token as secret, set metadata <code className="rounded bg-muted px-1 py-0.5">tlon_api_base_url</code>, and set Bridge URL to <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:9231</code> (default). Configure webhook delivery to <code className="rounded bg-muted px-1 py-0.5">https://your-public-host/connector/tlon/webhook</code> and tune send/auth fields in metadata.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'zalo' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save your Zalo OA worker auth token as secret, set metadata <code className="rounded bg-muted px-1 py-0.5">zalo_api_base_url</code>, and set Bridge URL to <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:9231</code> (default). Configure webhook delivery to <code className="rounded bg-muted px-1 py-0.5">https://your-public-host/connector/zalo/webhook</code> and tune send/auth fields in metadata.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorId === 'zalouser' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: save your Zalo user-channel worker auth token as secret, set metadata <code className="rounded bg-muted px-1 py-0.5">zalouser_api_base_url</code>, and set Bridge URL to <code className="rounded bg-muted px-1 py-0.5">http://127.0.0.1:9231</code> (default). Configure webhook delivery to <code className="rounded bg-muted px-1 py-0.5">https://your-public-host/connector/zalouser/webhook</code> and tune send/auth fields in metadata.
-                              </p>
-                            )}
-                            {selectedGatewayConnectorUsesBridgeRuntime && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Setup: set Bridge URL, save bridge auth token as secret, and ensure bridge exposes `/connector/v1/health`, `/connector/v1/events`, `/connector/v1/send`, `/connector/v1/targets`. Optional metadata: `mention_tokens`, `events_endpoint`, `send_endpoint`, `discover_endpoint`.
-                              </p>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="space-y-3 rounded-xl border border-border/60 p-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                              <div className="text-sm font-medium text-foreground">
-                                Last seen IDs from incoming traffic
-                                <InfoTip text="Observed user/group/channel/account IDs from recent messages. Use this to populate allowlists safely." />
-                              </div>
-                              <p className="text-xs text-muted-foreground">
-                                Use these discovered IDs to fill allowlists. Last seen:{' '}
-                                <span className="font-mono">{formatIsoDateTime(selectedGatewayConnectorDiscovery?.lastSeenAt)}</span>
-                              </p>
-                            </div>
-                            <div className="flex flex-col items-stretch gap-2 sm:items-end">
-                              <div className="flex items-center gap-2">
-                                <span className="text-[11px] text-muted-foreground">
-                                  Record IDs
-                                  <InfoTip text="Per-connector switch for storing observed IDs from incoming traffic. Turn off to stop collecting new IDs for this connector." />
-                                </span>
-                                <button
-                                  onClick={() => setGatewayConnectorRecordObservedIds((prev) => !prev)}
-                                  className={`relative inline-flex h-6 w-11 shrink-0 items-center overflow-hidden rounded-full transition-colors duration-200 ease-accomplish ${
-                                    gatewayConnectorRecordObservedIds ? 'bg-primary' : 'bg-muted'
-                                  }`}
-                                >
-                                  <span
-                                    className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                                      gatewayConnectorRecordObservedIds ? 'translate-x-6' : 'translate-x-1'
-                                    }`}
-                                  />
-                                </button>
-                              </div>
-                              <p className="text-[11px] text-muted-foreground">Applies on Save connector settings.</p>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => void handleClearGatewayConnectorDiscovery('selected')}
-                                  disabled={gatewayConnectorDiscoveryClearing || !connectorDiscoveryHasAny}
-                                >
-                                  Clear this connector
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => void handleClearGatewayConnectorDiscovery('all')}
-                                  disabled={gatewayConnectorDiscoveryClearing || !gatewayConnectorDiscoveryHasAny}
-                                >
-                                  Clear all
-                                </Button>
-                              </div>
-                            </div>
-                          </div>
-
-                          {!gatewayRecordConnectorDiscovery ? (
-                            <p className="text-xs text-muted-foreground">
-                              Global discovery recording is disabled in Gateway settings.
-                            </p>
-                          ) : !gatewayConnectorRecordObservedIds ? (
-                            <p className="text-xs text-muted-foreground">
-                              Discovery recording is disabled for this connector.
-                            </p>
-                          ) : !connectorDiscoveryHasAny ? (
-                            <p className="text-xs text-muted-foreground">
-                              No IDs observed yet. Send a message through this connector to populate discovery.
-                            </p>
-                          ) : (
-                            <div className="grid gap-3 md:grid-cols-2">
-                              {selectedGatewayConnectorObservedGroups.map((group) => (
-                                <div key={group.key} className="rounded-md border border-border/50 p-2">
-                                  <p className="text-[11px] font-medium text-foreground">
-                                    {group.label}
-                                    <span className="ml-1 font-normal text-muted-foreground">({group.hint})</span>
-                                  </p>
-                                  {group.values.length === 0 ? (
-                                    <p className="mt-1 text-[11px] text-muted-foreground">None seen</p>
-                                  ) : (
-                                    <div className="mt-1 space-y-1">
-                                      {group.values.slice(0, 8).map((value) => (
-                                        <div key={value.id} className="text-[11px] text-foreground">
-                                          <span className="font-mono">{value.id}</span>
-                                          <span className="ml-2 text-muted-foreground">
-                                            seen {value.count}x • {formatIsoDateTime(value.lastSeenAt)}
-                                          </span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
-                          <div>
-                            <div className="text-sm font-medium text-foreground">
-                              Enable connector
-                              <InfoTip text="Master switch for this connector. Disabled connectors do not accept or route traffic." />
-                            </div>
-                            <p className="text-xs text-muted-foreground">Allows this extension channel in your gateway routing.</p>
-                          </div>
-                          <button
-                            onClick={() => setGatewayConnectorEnabled((prev) => !prev)}
-                            className={`relative inline-flex h-6 w-11 shrink-0 items-center overflow-hidden rounded-full transition-colors duration-200 ease-accomplish ${
-                              gatewayConnectorEnabled ? 'bg-primary' : 'bg-muted'
-                            }`}
-                          >
-                            <span
-                              className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                                gatewayConnectorEnabled ? 'translate-x-6' : 'translate-x-1'
-                              }`}
-                            />
-                          </button>
-                        </div>
-
-                        <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
-                          <div>
-                            <div className="text-sm font-medium text-foreground">
-                              Auto-bind gateway routing
-                              <InfoTip text="Automatically maintains channel binding so this connector routes to the selected agent/account scope." />
-                            </div>
-                            <p className="text-xs text-muted-foreground">Maintains a channel binding that routes this connector to one agent.</p>
-                          </div>
-                          <button
-                            onClick={() => setGatewayConnectorAutoBindRouting((prev) => !prev)}
-                            className={`relative inline-flex h-6 w-11 shrink-0 items-center overflow-hidden rounded-full transition-colors duration-200 ease-accomplish ${
-                              gatewayConnectorAutoBindRouting ? 'bg-primary' : 'bg-muted'
-                            }`}
-                          >
-                            <span
-                              className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                                gatewayConnectorAutoBindRouting ? 'translate-x-6' : 'translate-x-1'
-                              }`}
-                            />
-                          </button>
-                        </div>
-
-                        {selectedGatewayConnectorId === 'discord' && selectedGatewayConnector.config.instanceId === 'default' && (
-                          <div className="space-y-3 rounded-xl border border-border/60 p-3">
-                            <div className="text-sm font-medium text-foreground">
-                              Discord connector runtime
-                              <InfoTip text="First-party Discord runtime settings. Requires a Discord bot token and proper server/channel permissions." />
-                            </div>
-                            <p className="text-xs text-muted-foreground">
-                              Configured: {discordTokenSet ? 'Yes' : 'No'} • Running: {discordStatus?.running ? 'Yes' : 'No'}
-                              {discordStatus?.botUser?.tag ? ` • Bot: ${discordStatus?.botUser?.tag}` : ''}
-                            </p>
-                            {discordStatus?.lastError && (
-                              <p className="text-xs text-destructive">Last error: {discordStatus?.lastError}</p>
-                            )}
-                            <label className="text-xs text-muted-foreground">
-                              Discord bot token
-                              <InfoTip text="Create a Discord bot app, copy its bot token, and store it here. Regenerate in Discord Developer Portal if compromised." />
-                            </label>
-                            <input
-                              type="password"
-                              key={`discord-token-ext-${discordTokenSet ? 'set' : 'unset'}-${discordTokenInput.length}`}
-                              ref={discordTokenInputRef}
-                              defaultValue={discordTokenInput}
-                              onBlur={(e) => setDiscordTokenInput(e.target.value)}
-                              placeholder="Discord bot token"
-                              className="rounded-md border border-input bg-background px-3 py-2 text-sm w-full"
-                            />
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Button onClick={handleSaveDiscordToken} disabled={discordTokenSaving}>
-                                {discordTokenSaving ? 'Saving...' : 'Save token'}
-                              </Button>
-                              <Button variant="outline" onClick={handleClearDiscordToken} disabled={!discordTokenSet || discordTokenSaving}>
-                                Clear token
-                              </Button>
-                              <Button variant="outline" onClick={refreshDiscordStatus} disabled={discordSaving}>
-                                Refresh runtime
-                              </Button>
-                            </div>
-                          </div>
-                        )}
-
-                        {selectedGatewayConnectorId === 'telegram' && selectedGatewayConnector.config.instanceId === 'default' && (
-                          <div className="space-y-3 rounded-xl border border-border/60 p-3">
-                            <div className="text-sm font-medium text-foreground">
-                              Telegram connector runtime
-                              <InfoTip text="First-party Telegram runtime settings. Requires a BotFather token and webhook/polling access from this app." />
-                            </div>
-                            <p className="text-xs text-muted-foreground">
-                              Configured: {telegramTokenSet ? 'Yes' : 'No'} • Running: {telegramStatus?.running ? 'Yes' : 'No'}
-                              {telegramStatus?.botUser?.username ? ` • Bot: @${telegramStatus?.botUser?.username}` : ''}
-                            </p>
-                            {telegramStatus?.lastError && (
-                              <p className="text-xs text-destructive">Last error: {telegramStatus?.lastError}</p>
-                            )}
-                            <label className="text-xs text-muted-foreground">
-                              Telegram bot token
-                              <InfoTip text="Get the token from @BotFather and store it here. Use a dedicated bot token for production." />
-                            </label>
-                            <input
-                              type="password"
-                              key={`telegram-token-ext-${telegramTokenSet ? 'set' : 'unset'}-${telegramTokenInput.length}`}
-                              ref={telegramTokenInputRef}
-                              defaultValue={telegramTokenInput}
-                              onBlur={(e) => setTelegramTokenInput(e.target.value)}
-                              placeholder="Telegram bot token"
-                              className="rounded-md border border-input bg-background px-3 py-2 text-sm w-full"
-                            />
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Button onClick={handleSaveTelegramToken} disabled={telegramTokenSaving}>
-                                {telegramTokenSaving ? 'Saving...' : 'Save token'}
-                              </Button>
-                              <Button variant="outline" onClick={handleClearTelegramToken} disabled={!telegramTokenSet || telegramTokenSaving}>
-                                Clear token
-                              </Button>
-                              <Button variant="outline" onClick={refreshTelegramStatus} disabled={telegramSaving}>
-                                Refresh runtime
-                              </Button>
-                            </div>
-
-                            <div className="grid gap-2 rounded-lg border border-border/60 bg-muted/20 p-3">
-                              <label className="text-xs font-medium text-foreground">
-                                DM policy
-                                <InfoTip text="Pairing = users must pair first. Open = any DM user unless allowlist is set. Disabled = ignore DMs." />
-                              </label>
-                              <select
-                                value={telegramDmPolicy}
-                                onChange={(e) => setTelegramDmPolicy(e.target.value as 'pairing' | 'open' | 'disabled')}
-                                className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              >
-                                <option value="pairing">Pairing (recommended)</option>
-                                <option value="open">Open</option>
-                                <option value="disabled">Disabled</option>
-                              </select>
-
-                              <label className="text-xs font-medium text-foreground">
-                                Allowed Telegram group IDs (optional)
-                                <InfoTip text="Restrict bot interactions in groups/supergroups to these Telegram chat IDs." />
-                              </label>
-                              <textarea
-                                key={`telegram-group-ext-${telegramGroupAllowlist}`}
-                                ref={telegramGroupAllowlistRef}
-                                defaultValue={telegramGroupAllowlist}
-                                onBlur={(e) => setTelegramGroupAllowlist(e.target.value)}
-                                placeholder="e.g. -1001234567890"
-                                className="w-full min-w-0 min-h-[72px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                              />
-                              <p className="text-[11px] text-muted-foreground">
-                                Leave empty to allow all groups that satisfy DM/pairing policy and connector checks.
-                              </p>
-
-                              <label className="text-xs font-medium text-foreground">
-                                Allowed Telegram channel IDs (optional)
-                                <InfoTip text="Restrict channel traffic to these Telegram channel chat IDs." />
-                              </label>
-                              <textarea
-                                key={`telegram-channel-ext-${telegramChannelAllowlist}`}
-                                ref={telegramChannelAllowlistRef}
-                                defaultValue={telegramChannelAllowlist}
-                                onBlur={(e) => setTelegramChannelAllowlist(e.target.value)}
-                                placeholder="e.g. -1002223334445"
-                                className="w-full min-w-0 min-h-[72px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                              />
-                              <p className="text-[11px] text-muted-foreground">
-                                Leave empty to allow all channels that satisfy connector policy.
-                              </p>
-
-                              <label className="text-xs font-medium text-foreground">
-                                Allowed Telegram user IDs
-                                <InfoTip text="Only these Telegram user IDs can message the bot in DMs when policy permits DMs." />
-                              </label>
-                              <textarea
-                                key={`telegram-dm-ext-${telegramDmAllowlist}`}
-                                ref={telegramDmAllowlistRef}
-                                defaultValue={telegramDmAllowlist}
-                                onBlur={(e) => setTelegramDmAllowlist(e.target.value)}
-                                placeholder="e.g. 123456789, 987654321"
-                                className="w-full min-w-0 min-h-[72px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                              />
-                              <p className="text-[11px] text-muted-foreground">
-                                Enter one or more Telegram user IDs (comma or space separated). Only these users are allowed.
-                              </p>
-
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Button onClick={() => void handleSaveTelegramAccessPolicy()} disabled={telegramSaving}>
-                                  {telegramSaving ? 'Saving...' : 'Save Telegram access rules'}
-                                </Button>
-                              </div>
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="grid items-start gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-                          <div className="grid min-w-0 gap-1">
-                            <label className="flex items-center gap-1 text-xs text-muted-foreground">
-                              <span className="whitespace-nowrap">Agent routing</span>
-                              <InfoTip text="Select which agent handles traffic from this connector. Leave empty to use the global default agent." />
-                            </label>
-                            <select
-                              value={gatewayConnectorAgentId}
-                              onChange={(e) => setGatewayConnectorAgentId(e.target.value)}
-                              className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                            >
-                              <option value="">Use default agent</option>
-                              {agents.map((agent) => (
-                                <option key={agent.id} value={agent.id}>
-                                  {agent.name} ({agent.id})
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="grid min-w-0 gap-1">
-                            <label className="flex items-center gap-1 text-xs text-muted-foreground">
-                              <span className="whitespace-nowrap">Account match</span>
-                              <InfoTip text="Optional account scope used for routing/session key matching. Leave empty to match all accounts." />
-                            </label>
-                            <input
-                              type="text"
-                              ref={gatewayConnectorAccountIdInputRef}
-                              defaultValue={gatewayConnectorAccountId}
-                              onBlur={(e) => setGatewayConnectorAccountId(e.target.value)}
-                              placeholder="Leave empty for *"
-                              className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                            />
-                            {selectedGatewayConnectorId === 'telegram' && (
-                              <p className="text-[11px] text-muted-foreground">
-                                This is not a Telegram user ID. Use the Telegram user allowlist above.
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        {!isNativeConnectorSelected && (
-                          <>
-                            <div className="grid gap-2 rounded-lg border border-border/60 p-3">
-                              <label className="text-xs font-medium text-foreground">
-                                Access policy
-                                <InfoTip text="Controls who can talk to this connector. Use allowlist for strict per-user control." />
-                              </label>
-                              <select
-                                value={gatewayConnectorAccessPolicyMode}
-                                onChange={(e) =>
-                                  setGatewayConnectorAccessPolicyMode(
-                                    e.target.value === 'allowlist'
-                                      ? 'allowlist'
-                                      : e.target.value === 'disabled'
-                                        ? 'disabled'
-                                        : 'open'
-                                  )
-                                }
-                                className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              >
-                                <option value="open">Open</option>
-                                <option value="allowlist">Allowlist only</option>
-                                <option value="disabled">DM disabled</option>
-                              </select>
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">
-                                  Allowed user IDs
-                                  <InfoTip text="Comma, space, or newline-separated user IDs allowed to interact when using allowlist mode." />
-                                </label>
-                                <textarea
-                                  ref={gatewayConnectorAllowedUserIdsInputRef}
-                                  defaultValue={gatewayConnectorAllowedUserIds}
-                                  onBlur={(e) => setGatewayConnectorAllowedUserIds(e.target.value)}
-                                  placeholder="user_123, user_abc"
-                                  className="w-full min-w-0 min-h-[60px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                                />
-                              </div>
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">
-                                  Allowed group IDs (optional)
-                                  <InfoTip text="Optional group/team/thread IDs allowed for this connector when applicable to the provider." />
-                                </label>
-                                <textarea
-                                  ref={gatewayConnectorAllowedGroupIdsInputRef}
-                                  defaultValue={gatewayConnectorAllowedGroupIds}
-                                  onBlur={(e) => setGatewayConnectorAllowedGroupIds(e.target.value)}
-                                  placeholder="group_1, group_2"
-                                  className="w-full min-w-0 min-h-[60px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                                />
-                              </div>
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">
-                                  Allowed channel IDs (optional)
-                                  <InfoTip text="Optional channel/room IDs allowed for traffic. Commonly used for Slack/Discord/Matrix/Teams." />
-                                </label>
-                                <textarea
-                                  ref={gatewayConnectorAllowedChannelIdsInputRef}
-                                  defaultValue={gatewayConnectorAllowedChannelIds}
-                                  onBlur={(e) => setGatewayConnectorAllowedChannelIds(e.target.value)}
-                                  placeholder="channel_1, channel_2"
-                                  className="w-full min-w-0 min-h-[60px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                                />
-                              </div>
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">
-                                  Allowed account IDs (optional)
-                                  <InfoTip text="Optional provider account IDs permitted for this connector. Useful for multi-account bridge deployments." />
-                                </label>
-                                <textarea
-                                  ref={gatewayConnectorAllowedAccountIdsInputRef}
-                                  defaultValue={gatewayConnectorAllowedAccountIds}
-                                  onBlur={(e) => setGatewayConnectorAllowedAccountIds(e.target.value)}
-                                  placeholder="account_1, account_2"
-                                  className="w-full min-w-0 min-h-[60px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                                />
-                              </div>
-                              <p className="text-[11px] text-muted-foreground">
-                                These checks are enforced for both gateway `chat.send` and first-party connector runtime polling.
-                              </p>
-                            </div>
-
-                            <div className="grid gap-1">
-                              <label className="text-xs text-muted-foreground">
-                                {connectorBridgeUrlLabel}
-                                <InfoTip text="Base URL for this connector bridge endpoint. Must be reachable by Open Deskmate and expose required connector APIs." />
-                              </label>
-                              <input
-                                type="text"
-                                ref={gatewayConnectorBridgeUrlInputRef}
-                                defaultValue={gatewayConnectorBridgeUrl}
-                                onBlur={(e) => setGatewayConnectorBridgeUrl(e.target.value)}
-                                placeholder={connectorBridgeUrlPlaceholder}
-                                className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              />
-                            </div>
-
-                            <div className="grid gap-1 min-w-0">
-                              <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                                <label className="text-xs text-muted-foreground">
-                                  Metadata (key=value per line)
-                                  <InfoTip text="Advanced connector-specific overrides. One key=value pair per line. Leave empty unless you need to override runtime defaults." />
-                                </label>
-                                {selectedGatewayConnectorMetadataTemplate && (
-                                  <div className="flex min-w-0 flex-wrap items-center gap-2 sm:justify-end">
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="w-full sm:w-auto"
-                                      onClick={handleMergeGatewayConnectorMetadataTemplate}
-                                      disabled={gatewayConnectorSaving}
-                                    >
-                                      Merge template
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="w-full sm:w-auto"
-                                      onClick={handleReplaceGatewayConnectorMetadataTemplate}
-                                      disabled={gatewayConnectorSaving}
-                                    >
-                                      Replace template
-                                    </Button>
-                                  </div>
-                                )}
-                              </div>
-                              <textarea
-                                ref={gatewayConnectorMetadataTextInputRef}
-                                defaultValue={gatewayConnectorMetadataText}
-                                onBlur={(e) => setGatewayConnectorMetadataText(e.target.value)}
-                                placeholder={connectorMetadataPlaceholder}
-                                className="w-full min-w-0 min-h-[72px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                              />
-                              {selectedGatewayConnectorMetadataTemplate && (
-                                <>
-                                  <p className="text-[11px] text-muted-foreground">
-                                    {selectedGatewayConnectorMetadataTemplate.help}
-                                  </p>
-                                  <p className="text-[11px] text-muted-foreground">
-                                    Template keys:{' '}
-                                    <span className="font-mono">
-                                      {selectedGatewayConnectorMetadataTemplate.lines.map(([key]) => key).join(', ')}
-                                    </span>
-                                  </p>
-                                </>
-                              )}
-                            </div>
-
-                            <div className="grid gap-1">
-                              <label className="text-xs text-muted-foreground">
-                                Notes
-                                <InfoTip text="Internal setup notes for this connector. Stored locally for operators and not sent to providers." />
-                              </label>
-                              <textarea
-                                ref={gatewayConnectorNotesInputRef}
-                                defaultValue={gatewayConnectorNotes}
-                                onBlur={(e) => setGatewayConnectorNotes(e.target.value)}
-                                placeholder="Internal setup notes for this connector."
-                                className="w-full min-w-0 min-h-[72px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                              />
-                            </div>
-                          </>
-                        )}
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button onClick={() => void handleSaveGatewayConnectorConfig()} disabled={gatewayConnectorSaving}>
-                            {gatewayConnectorSaving ? 'Saving...' : 'Save connector settings'}
-                          </Button>
-                          <Button variant="outline" onClick={() => void refreshGatewayBindings()} disabled={gatewayBindingsLoading}>
-                            Refresh bindings
-                          </Button>
-                          <Button
-                            variant="outline"
-                            onClick={() => void handleDeleteGatewayConnectorInstance()}
-                            disabled={gatewayConnectorInstanceDeleting}
-                          >
-                            {gatewayConnectorInstanceDeleting ? 'Deleting...' : 'Delete instance'}
-                          </Button>
-                        </div>
-
-                        <>
-                            <div className="space-y-2 rounded-xl border border-border/60 p-3">
-                              <div className="text-sm font-medium text-foreground">
-                                Connector token / shared secret
-                                <InfoTip text="For Discord/Telegram this is the bot token. For other connectors this is the API token/secret used by the connector runtime or external bridge." />
-                              </div>
-                              <p className="text-xs text-muted-foreground">
-                                Current status:{' '}
-                                {selectedGatewayConnector.secretSet ? 'stored' : 'not set'}.
-                              </p>
-                              <label className="text-xs text-muted-foreground">
-                                Token / secret
-                                <InfoTip text="Paste your connector token here. For bridge connectors, this should match the bridge-side shared secret." />
-                              </label>
-                              <input
-                                type="password"
-                                ref={gatewayConnectorSecretInputRef}
-                                defaultValue={gatewayConnectorSecretInput}
-                                onBlur={(e) => setGatewayConnectorSecretInput(e.target.value)}
-                                placeholder="Connector token / shared secret"
-                                className="rounded-md border border-input bg-background px-3 py-2 text-sm w-full"
-                              />
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Button onClick={() => void handleSaveGatewayConnectorSecret()} disabled={gatewayConnectorSecretSaving}>
-                                  {gatewayConnectorSecretSaving ? 'Saving...' : 'Save secret'}
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  onClick={() => void handleGenerateGatewayConnectorSecret()}
-                                  disabled={gatewayConnectorSecretSaving || isNativeConnectorSelected}
-                                >
-                                  Generate
-                                </Button>
-                                <Button variant="outline" onClick={() => void handleClearGatewayConnectorSecret()} disabled={gatewayConnectorSecretSaving || !selectedGatewayConnector.secretSet}>
-                                  Clear secret
-                                </Button>
-                              </div>
-                            </div>
-
-                            {!isNativeConnectorSelected && (
-                              <div className="rounded-lg border border-border/60 bg-muted/30 p-3">
-                                <p className="text-xs text-muted-foreground">
-                                  Bridge workers should call <span className="font-mono">{localGatewayUrl}/gateway/rpc</span> using
-                                  method <span className="font-mono">chat.send</span> and set{' '}
-                                  <span className="font-mono">channel={selectedGatewayConnector.definition.channel}</span>.
-                                </p>
-                              </div>
-                            )}
-                        </>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {gatewayConnectorStatus && <p className="text-xs text-emerald-600">{gatewayConnectorStatus}</p>}
-                {gatewayConnectorError && <p className="text-xs text-destructive">{gatewayConnectorError}</p>}
-              </div>
+              <MessagingConnectorSettingsPanel
+                entries={gatewayConnectorExtensions} statuses={gatewayConnectorRuntimeStatusById}
+                observations={gatewayConnectorDiscovery} recordObservations={gatewayRecordConnectorDiscovery}
+                loading={gatewayConnectorLoading} error={gatewayConnectorError} icon={renderMessagingConnectorIcon}
+                agents={agents} defaultAgentId={defaultAgentId} gatewayUrl={localGatewayUrl}
+                refresh={refreshGatewayConnectorExtensions} refreshBindings={refreshGatewayBindings} />
             )} />
           </section>
 
           <section>
             <h2 className="mb-4 text-base font-medium text-foreground">
               App Connector Extensions
-              <InfoTip text="Connect agents to app APIs (Notion, Trello, GitHub, Slack, Dropbox, Google Workspace, Microsoft Outlook, and more). Configure credentials per connector instance and route each instance to an agent." />
+              <InfoTip text="Connect external apps, verify each account and choose which actions individual agents can use." />
             </h2>
             <SettingsPanel render={() => (
-              <div className="rounded-lg border border-border bg-card p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm text-muted-foreground">
-                    Add multiple instances per app (for example separate workspaces/accounts) and assign each one to a different agent.
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={appConnectorCreateType}
-                      onChange={(e) => setAppConnectorCreateType(e.target.value)}
-                      className="min-w-[180px] rounded-md border border-input bg-background px-2 py-1.5 text-xs"
-                    >
-                      {Array.from(
-                        new Map(
-                          appConnectorExtensions.map((entry) => [entry.definition.id, entry.definition] as const)
-                        ).values()
-                      ).map((definition) => (
-                        <option key={definition.id} value={definition.id}>
-                          {definition.name}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      ref={appConnectorCreateNameInputRef}
-                      defaultValue={appConnectorCreateName}
-                      onBlur={(e) => setAppConnectorCreateName(e.target.value)}
-                      placeholder="New instance name (optional)"
-                      className="w-[190px] min-w-0 rounded-md border border-input bg-background px-2 py-1.5 text-xs"
-                    />
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void handleCreateAppConnectorInstance()}
-                      disabled={appConnectorInstanceCreating || !appConnectorCreateType}
-                    >
-                      {appConnectorInstanceCreating ? 'Adding...' : 'Add instance'}
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => void refreshAppConnectorExtensions()} disabled={appConnectorLoading}>
-                      {appConnectorLoading ? 'Refreshing...' : 'Refresh'}
-                    </Button>
-                  </div>
-                </div>
-
-                {appConnectorLoading ? (
-                  <p className="text-xs text-muted-foreground">Loading app connector extensions…</p>
-                ) : appConnectorExtensions.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No app connector extensions found.</p>
-                ) : (
-                  <div className="grid gap-4 lg:grid-cols-[190px_minmax(0,1fr)]">
-                    <div className="space-y-2">
-                      {appConnectorExtensions.map((entry) => {
-                        const isActive = selectedAppConnector?.runtimeKey === entry.runtimeKey;
-                        const runtimeStatus = appConnectorRuntimeStatusById.get(
-                          entry.runtimeKey || `${entry.definition.id}:${entry.config.instanceId ?? 'default'}`
-                        );
-                        return (
-                          <button
-                            type="button"
-                            key={entry.runtimeKey || `${entry.definition.id}:${entry.config.instanceId ?? 'default'}`}
-                            onClick={() => setAppConnectorSelectedId(entry.runtimeKey || entry.definition.id)}
-                            className={`w-full rounded-lg border px-3 py-2 text-left transition ${
-                              isActive ? 'border-primary bg-primary/5' : 'border-border/70 bg-background/60 hover:bg-muted/40'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                                {renderAppConnectorIcon(entry.definition.id)}
-                                <span>{entry.definition.name}</span>
-                              </div>
-                              <span className="text-[10px] text-muted-foreground">{entry.config.enabled ? 'ON' : 'OFF'}</span>
-                            </div>
-                            <div className="mt-1 text-[11px] text-muted-foreground">
-                              {entry.config.name || entry.config.instanceId || 'default'}
-                            </div>
-                            <div className="mt-1 text-[11px] text-muted-foreground">
-                              {entry.secretSet ? 'Secret set' : 'No secret'}
-                            </div>
-                            <div className="mt-1 text-[11px] text-muted-foreground">
-                              {runtimeStatus?.running ? 'Runtime on' : 'Runtime off'}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {selectedAppConnector && (
-                      <div className="min-w-0 space-y-4 rounded-xl border border-border/70 bg-background/40 p-4">
-                        <div>
-                          <div className="text-sm font-medium text-foreground">{selectedAppConnector.definition.name}</div>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Instance: <span className="font-mono">{selectedAppConnector.config.name || selectedAppConnector.config.instanceId || 'default'}</span>
-                          </p>
-                          <p className="mt-1 text-xs text-muted-foreground">{selectedAppConnector.definition.description}</p>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Auth: <span className="font-mono">{selectedAppConnector.definition.authMethod}</span>
-                            {selectedAppConnectorRuntimeStatus?.mode
-                              ? ` • Runtime mode: ${selectedAppConnectorRuntimeStatus.mode}`
-                              : ''}
-                          </p>
-                          {selectedAppConnector.definition.oauthScopesHint && (
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              Suggested scopes: <span className="font-mono">{selectedAppConnector.definition.oauthScopesHint}</span>
-                            </p>
-                          )}
-                          <div className="mt-2 flex flex-wrap items-center gap-2">
-                            {selectedAppConnector.definition.docsUrl && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => void getAccomplish().openExternal(selectedAppConnector.definition.docsUrl)}
-                              >
-                                Open provider docs
-                              </Button>
-                            )}
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => void handleTestAppConnectorRuntime()}
-                              disabled={appConnectorRuntimeTesting}
-                            >
-                              {appConnectorRuntimeTesting ? 'Testing...' : 'Test connection'}
-                            </Button>
-                          </div>
-                          {selectedAppConnectorRuntimeStatus?.detail && (
-                            <p className="mt-2 text-[11px] text-muted-foreground">
-                              {selectedAppConnectorRuntimeStatus.detail}
-                            </p>
-                          )}
-                          {selectedAppConnectorRuntimeStatus?.lastError && (
-                            <p className="mt-1 text-[11px] text-destructive">
-                              Last error: {selectedAppConnectorRuntimeStatus.lastError}
-                            </p>
-                          )}
-                          {appConnectorRuntimeTestResult && (
-                            <p className={`mt-1 text-[11px] ${appConnectorRuntimeTestResult.ok ? 'text-emerald-600' : 'text-destructive'}`}>
-                              Test result: {appConnectorRuntimeTestResult.detail}
-                            </p>
-                          )}
-                          {selectedAppConnector.definition.authMethod === 'oauth2' && (
-                            <div className="mt-3 space-y-2 rounded-xl border border-border/60 p-3">
-                              <div className="text-sm font-medium text-foreground">
-                                OAuth connect
-                                <InfoTip text="Use OAuth to authorize this connector. Tokens are stored securely after callback." />
-                              </div>
-                              <div className="rounded-md border border-amber-300/60 bg-amber-50/60 p-2 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-100">
-                                <div className="font-medium">
-                                  Provider setup required
-                                  <InfoTip text="Register one or more callback URLs in the provider console. OpenDeskmate can use desktop protocol, local loopback, or public HTTPS callback modes." />
-                                </div>
-                                <p className="mt-1">Add these redirect URIs in your provider app registration:</p>
-                                <p className="mt-1 font-mono">{oauthDesktopCallbackUrl}</p>
-                                <p className="mt-1 font-mono">{oauthLoopbackCallbackUrl}</p>
-                                {oauthPublicCallbackUrl ? (
-                                  <p className="mt-1 font-mono">{oauthPublicCallbackUrl}</p>
-                                ) : (
-                                  <p className="mt-1">
-                                    Public URL not detected. Enable Gateway public URL (for example Tailscale) to use public callback mode.
-                                  </p>
-                                )}
-                                <p className="mt-1 text-[11px]">
-                                  Public callback format: <span className="font-mono">https://your-host/api/opendeskmate/callback</span>
-                                </p>
-                                <p className="mt-1 text-[11px]">
-                                  If you only have an IP, use <span className="font-mono">https://203.0.113.10/api/opendeskmate/callback</span> (or include your port). Some providers reject raw IP callbacks and require a domain.
-                                </p>
-                                <p className="mt-1 text-[11px]">
-                                  Public callbacks should use HTTPS. If HTTPS public callback is unavailable, use loopback mode.
-                                </p>
-                                <p className="mt-1 text-[11px]">
-                                  Over Tailscale/public URL, use <span className="font-mono">https://your-tailnet-host/api/opendeskmate/callback</span> as your public redirect URI.
-                                </p>
-                                <p className="mt-1 text-[11px]">
-                                  App connectors run inside this desktop app instance. Remote users can use them through agent tasks/webchat, but there is no direct public <span className="font-mono">/app-connectors/*</span> HTTP API.
-                                </p>
-                                <div className="mt-2">
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => void handleCopyAppConnectorOAuthRedirectUris()}
-                                  >
-                                    Copy redirect URIs
-                                  </Button>
-                                </div>
-                              </div>
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">
-                                  OAuth redirect mode
-                                  <InfoTip text="Auto prefers public callback when available, then local loopback. Use desktop to force accomplish://callback." />
-                                </label>
-                                <select
-                                  value={appConnectorOauthRedirectMode}
-                                  onChange={(e) => setAppConnectorOauthRedirectMode(e.target.value as 'auto' | 'desktop' | 'loopback' | 'public')}
-                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                >
-                                  <option value="auto">Auto (public if available, else loopback)</option>
-                                  <option value="loopback">Local loopback HTTP callback</option>
-                                  <option value="public">Public HTTPS callback</option>
-                                  <option value="desktop">Desktop protocol (accomplish://callback)</option>
-                                </select>
-                                <p className="text-[11px] text-muted-foreground">
-                                  Optional override: set <span className="font-mono">oauth_redirect_uri</span> in metadata for a fully custom callback URL.
-                                </p>
-                              </div>
-                              <div className="grid gap-3">
-                                <div className="grid gap-1">
-                                  <label className="text-xs text-muted-foreground">
-                                    OAuth client ID
-                                    <InfoTip text="Client ID from your app registration in the provider developer console." />
-                                  </label>
-                                  <input
-                                    type="text"
-                                    ref={appConnectorOauthClientIdInputRef}
-                                    defaultValue={appConnectorOauthClientId}
-                                    onBlur={(e) => setAppConnectorOauthClientId(e.target.value)}
-                                    placeholder="Client ID"
-                                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                  />
-                                </div>
-                              </div>
-                              <div className="grid gap-1">
-                                  <label className="text-xs text-muted-foreground">
-                                    OAuth client secret (if required)
-                                    <InfoTip text="Required for providers like Notion. Save once to keep it in local secure storage for future OAuth reconnects." />
-                                  </label>
-                                  <input
-                                    type="password"
-                                    ref={appConnectorOauthClientSecretInputRef}
-                                    defaultValue={appConnectorOauthClientSecret}
-                                    onBlur={(e) => setAppConnectorOauthClientSecret(e.target.value)}
-                                    placeholder="Client secret"
-                                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                  />
-                                  <p className="text-[11px] text-muted-foreground">
-                                    Stored status: {appConnectorOauthClientSecretStored ? 'saved in secure storage' : 'not saved'}.
-                                  </p>
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => void handleSaveAppConnectorOAuthClientSecret()}
-                                      disabled={appConnectorOauthClientSecretSaving}
-                                    >
-                                      {appConnectorOauthClientSecretSaving ? 'Saving...' : 'Save client secret'}
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => void handleClearAppConnectorOAuthClientSecret()}
-                                      disabled={appConnectorOauthClientSecretSaving || !appConnectorOauthClientSecretStored}
-                                    >
-                                      Clear saved secret
-                                    </Button>
-                                  </div>
-                              </div>
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">
-                                  OAuth scopes (optional override)
-                                  <InfoTip text="Space or comma separated scopes. Leave blank to use connector defaults/hints." />
-                                </label>
-                                <input
-                                  type="text"
-                                  ref={appConnectorOauthScopesInputRef}
-                                  defaultValue={appConnectorOauthScopes}
-                                  onBlur={(e) => setAppConnectorOauthScopes(e.target.value)}
-                                  placeholder="openid email profile"
-                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                />
-                              </div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Button
-                                  size="sm"
-                                  onClick={() => void handleStartAppConnectorOAuth()}
-                                  disabled={
-                                    appConnectorOauthPending
-                                    || appConnectorOauthDisconnecting
-                                    || appConnectorOauthClientSecretSaving
-                                    || (appConnectorOauthRedirectMode === 'public' && !oauthPublicCallbackUrl)
-                                  }
-                                >
-                                  {appConnectorOauthPending ? 'Waiting for callback...' : 'Connect OAuth'}
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => void handleDisconnectAppConnectorOAuth()}
-                                  disabled={appConnectorOauthPending || appConnectorOauthDisconnecting}
-                                >
-                                  {appConnectorOauthDisconnecting ? 'Disconnecting...' : 'Disconnect OAuth'}
-                                </Button>
-                              {appConnectorOauthFlowId && (
-                                  <span className="text-[11px] text-muted-foreground">
-                                    Flow ID: <span className="font-mono">{appConnectorOauthFlowId}</span>
-                                  </span>
-                                )}
-                              </div>
-                              {appConnectorOauthAuthorizeUrl && (
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => void handleOpenAppConnectorOAuthAuthorizeUrl()}
-                                  >
-                                    Open OAuth URL
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => void handleCopyAppConnectorOAuthAuthorizeUrl()}
-                                  >
-                                    Copy OAuth URL
-                                  </Button>
-                                </div>
-                              )}
-                              {appConnectorOauthRedirectMode === 'public' && !oauthPublicCallbackUrl && (
-                                <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                                  Public callback URL was not detected. Configure Gateway public URL/Tailscale or switch redirect mode to loopback.
-                                </p>
-                              )}
-                              {(selectedAppConnector.definition.id === 'slack' || selectedAppConnector.definition.id === 'notion') && (
-                                <p className="text-[11px] text-muted-foreground">
-                                  This provider requires OAuth client secret for token refresh.
-                                </p>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="space-y-3">
-                          <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
-                            <div>
-                              <div className="text-sm font-medium text-foreground">
-                                Enable connector
-                                <InfoTip text="Master switch for this app connector instance. Disabled instances cannot be used by agents." />
-                              </div>
-                              <p className="text-[11px] text-muted-foreground">
-                                After changing this toggle, click Save connector settings.
-                              </p>
-                            </div>
-                            <button
-                              onClick={() => setAppConnectorEnabled((prev) => !prev)}
-                              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                                appConnectorEnabled ? 'bg-primary' : 'bg-muted'
-                              }`}
-                            >
-                              <span
-                                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                                  appConnectorEnabled ? 'translate-x-6' : 'translate-x-1'
-                                }`}
-                              />
-                            </button>
-                          </div>
-
-                          <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
-                            <div>
-                              <div className="text-sm font-medium text-foreground">
-                                Auto-bind tools
-                                <InfoTip text="When enabled, agents can use this connector through app connector tools without manual runtime selection logic." />
-                              </div>
-                            </div>
-                            <button
-                              onClick={() => setAppConnectorAutoBindTools((prev) => !prev)}
-                              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                                appConnectorAutoBindTools ? 'bg-primary' : 'bg-muted'
-                              }`}
-                            >
-                              <span
-                                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                                  appConnectorAutoBindTools ? 'translate-x-6' : 'translate-x-1'
-                                }`}
-                              />
-                            </button>
-                          </div>
-
-                          <div className="grid gap-3 md:grid-cols-2">
-                            <div className="grid gap-1">
-                              <label className="text-xs text-muted-foreground">
-                                Route to agent (optional)
-                                <InfoTip text="Select which agent should own this connector instance. Leave empty to use default routing." />
-                              </label>
-                              <select
-                                value={appConnectorAgentId}
-                                onChange={(e) => setAppConnectorAgentId(e.target.value)}
-                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              >
-                                <option value="">Default agent</option>
-                                {agents.map((agent) => (
-                                  <option key={agent.id} value={agent.id}>
-                                    {agent.name}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <div className="grid gap-1">
-                              <label className="text-xs text-muted-foreground">
-                                Account match (optional)
-                                <InfoTip text="Optional account identifier for multi-tenant API setups." />
-                              </label>
-                              <input
-                                type="text"
-                                ref={appConnectorAccountIdInputRef}
-                                defaultValue={appConnectorAccountId}
-                                onBlur={(e) => setAppConnectorAccountId(e.target.value)}
-                                placeholder="workspace_1"
-                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="grid gap-1">
-                            <label className="text-xs text-muted-foreground">
-                              {isSelectedAppConnectorObsidian ? 'Vault path (required)' : 'Base URL (optional override)'}
-                              <InfoTip text={
-                                isSelectedAppConnectorObsidian
-                                  ? 'Set the local Obsidian vault folder path. Agents read and write notes in this folder.'
-                                  : 'Override API base URL for custom hosts, self-hosted endpoints, or regional variants.'
-                              }
-                              />
-                            </label>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <input
-                                type="text"
-                                ref={appConnectorBaseUrlInputRef}
-                                defaultValue={appConnectorBaseUrl}
-                                onBlur={(e) => setAppConnectorBaseUrl(e.target.value)}
-                                placeholder={
-                                  isSelectedAppConnectorObsidian
-                                    ? 'C:\\Users\\you\\Documents\\ObsidianVault'
-                                    : (selectedAppConnector.definition.defaultBaseUrl || 'https://api.example.com')
-                                }
-                                className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              />
-                              {isSelectedAppConnectorObsidian && (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => void handleSelectObsidianVaultFolder()}
-                                  disabled={appConnectorObsidianSelecting}
-                                >
-                                  {appConnectorObsidianSelecting ? 'Selecting...' : 'Select folder'}
-                                </Button>
-                              )}
-                            </div>
-                            {isSelectedAppConnectorObsidian && (
-                              <p className="text-[11px] text-muted-foreground">
-                                Choose the vault root folder. Save connector settings after selecting.
-                              </p>
-                            )}
-                          </div>
-
-                          {isSelectedAppConnectorEmailTriggers && (
-                            <div className="space-y-2 rounded-xl border border-border/60 p-3">
-                              <div className="text-sm font-medium text-foreground">
-                                Webhook endpoint
-                                <InfoTip text="URL that will receive email trigger events. This writes metadata.webhook_url for you." />
-                              </div>
-                              <input
-                                type="url"
-                                ref={appConnectorWebhookUrlInputRef}
-                                defaultValue={appConnectorWebhookUrl}
-                                onBlur={(e) => setAppConnectorWebhookUrl(e.target.value)}
-                                placeholder="https://example.com/webhooks/email-triggers"
-                                className="rounded-md border border-input bg-background px-3 py-2 text-sm w-full"
-                              />
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Button
-                                  type="button"
-                                  onClick={() => void handleSaveAppConnectorConfig()}
-                                  disabled={appConnectorSaving}
-                                >
-                                  {appConnectorSaving ? 'Saving...' : 'Save webhook URL'}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  onClick={() => void handleSendEmailTriggerTestEvent()}
-                                  disabled={appConnectorWebhookTesting || appConnectorSaving}
-                                >
-                                  {appConnectorWebhookTesting ? 'Sending test...' : 'Send test event'}
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-
-                          <div className="grid gap-1 min-w-0">
-                            <label className="text-xs text-muted-foreground">
-                              Metadata (key=value per line, advanced)
-                              <InfoTip text="Optional advanced overrides (for example oauth scopes, provider-specific headers, or custom endpoints). Most users can leave this empty." />
-                            </label>
-                            <textarea
-                              ref={appConnectorMetadataTextInputRef}
-                              defaultValue={appConnectorMetadataText}
-                              onBlur={(e) => setAppConnectorMetadataText(e.target.value)}
-                              placeholder="api_key_location=header&#10;api_key_name=x-api-key"
-                              className="w-full min-w-0 min-h-[72px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                            />
-                          </div>
-
-                          <div className="grid gap-1">
-                            <label className="text-xs text-muted-foreground">
-                              Notes
-                              <InfoTip text="Internal operator notes for this connector instance." />
-                            </label>
-                            <textarea
-                              ref={appConnectorNotesInputRef}
-                              defaultValue={appConnectorNotes}
-                              onBlur={(e) => setAppConnectorNotes(e.target.value)}
-                              placeholder="Internal notes"
-                              className="w-full min-w-0 min-h-[72px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                            />
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Button onClick={() => void handleSaveAppConnectorConfig()} disabled={appConnectorSaving}>
-                              {appConnectorSaving ? 'Saving...' : 'Save connector settings'}
-                            </Button>
-                            <Button variant="outline" onClick={() => void handleDeleteAppConnectorInstance()} disabled={appConnectorInstanceDeleting}>
-                              {appConnectorInstanceDeleting ? 'Deleting...' : 'Delete instance'}
-                            </Button>
-                          </div>
-                        </div>
-
-                        <div className="space-y-2 rounded-xl border border-border/60 p-3">
-                          <div className="text-sm font-medium text-foreground">
-                            Connector token / secret
-                            <InfoTip text="Store OAuth access token, API key, personal access token, or shared secret used by this connector." />
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            Current status: {selectedAppConnector.secretSet ? 'stored' : 'not set'}.
-                          </p>
-                          <input
-                            type="password"
-                            ref={appConnectorSecretInputRef}
-                            defaultValue={appConnectorSecretInput}
-                            onBlur={(e) => setAppConnectorSecretInput(e.target.value)}
-                            placeholder="Token / API key / secret"
-                            className="rounded-md border border-input bg-background px-3 py-2 text-sm w-full"
-                          />
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Button onClick={() => void handleSaveAppConnectorSecret()} disabled={appConnectorSecretSaving}>
-                              {appConnectorSecretSaving ? 'Saving...' : 'Save secret'}
-                            </Button>
-                            <Button variant="outline" onClick={() => void handleGenerateAppConnectorSecret()} disabled={appConnectorSecretSaving}>
-                              Generate
-                            </Button>
-                            <Button variant="outline" onClick={() => void handleClearAppConnectorSecret()} disabled={appConnectorSecretSaving || !selectedAppConnector.secretSet}>
-                              Clear secret
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {appConnectorStatus && <p className="text-xs text-emerald-600">{appConnectorStatus}</p>}
-                {appConnectorError && <p className="text-xs text-destructive">{appConnectorError}</p>}
-              </div>
+              <AppConnectorSettingsPanel entries={appConnectorExtensions} statuses={appConnectorRuntimeStatusById}
+                icon={renderAppConnectorIcon} loading={appConnectorLoading} error={appConnectorError}
+                defaultAgentId={defaultAgentId} agents={agents} publicCallback={oauthPublicCallbackUrl}
+                refresh={refreshAppConnectorExtensions} />
             )} />
           </section>
 
@@ -17131,332 +12825,9 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               <InfoTip text="Windows only. Requires a Picovoice access key for wake word detection. For transcription, install whisper.cpp and set binary + model paths, or use Web Speech if supported." />
             </h2>
             <SettingsPanel render={() => (
-            <div className="rounded-lg border border-border bg-card p-5 space-y-4">
-              <div>
-                <div className="font-medium text-foreground">Always listening trigger phrases</div>
-                <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
-                  Configure wake words that mobile or desktop companions can listen for. Windows-only mic capture.
-                </p>
-              </div>
-
-              <div className="grid gap-3">
-                <label className="text-xs text-muted-foreground">
-                  Picovoice access key
-                  <InfoTip text="Get a Picovoice access key from the Picovoice Console. Required for wake word detection." />
-                </label>
-                <input
-                  type="password"
-                  key={`voice-access-key-${voiceWakeFormVersion}-${voiceWakeAccessKeySet ? 'set' : 'unset'}`}
-                  ref={voiceWakeAccessKeyInputRef}
-                  defaultValue={voiceWakeAccessKeyInput}
-                  onBlur={(e) => setVoiceWakeAccessKeyInput(e.target.value)}
-                  placeholder="Picovoice access key"
-                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  disabled={!isWindows}
-                />
-                <div className="flex flex-wrap gap-2 items-center">
-                  <ButtonTip text="Save the Picovoice access key.">
-                    <Button onClick={handleSaveVoiceWakeAccessKey} disabled={voiceWakeAccessKeySaving || !isWindows}>
-                      {voiceWakeAccessKeySaving ? 'Saving...' : 'Save access key'}
-                    </Button>
-                  </ButtonTip>
-                  <ButtonTip text="Remove the stored Picovoice access key.">
-                    <Button
-                      variant="outline"
-                      onClick={handleClearVoiceWakeAccessKey}
-                      disabled={!voiceWakeAccessKeySet || voiceWakeAccessKeySaving}
-                    >
-                      Clear key
-                    </Button>
-                  </ButtonTip>
-                  {voiceWakeAccessKeySet && (
-                    <span className="text-xs text-muted-foreground">Access key saved</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
-                <div>
-                  <div className="text-sm font-medium text-foreground">
-                    Enable voice wake
-                    <InfoTip text="Turns on wake word listening. Requires Windows mic permission and a Picovoice access key." />
-                  </div>
-                  <p className="text-xs text-muted-foreground">Requires Windows and mic permission.</p>
-                </div>
-                <button
-                  onClick={() => setVoiceWakeEnabled((prev) => !prev)}
-                  disabled={!isWindows}
-                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                    voiceWakeEnabled ? 'bg-primary' : 'bg-muted'
-                  } ${!isWindows ? 'opacity-60 cursor-not-allowed' : ''}`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                      voiceWakeEnabled ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
-                <div>
-                  <div className="text-sm font-medium text-foreground">
-                    Start mic on startup
-                    <InfoTip text="When enabled, the mic starts listening as soon as the app opens." />
-                  </div>
-                  <p className="text-xs text-muted-foreground">When off, click the mic icon to enable each session.</p>
-                </div>
-                <button
-                  onClick={() => setVoiceWakeAutoStart((prev) => !prev)}
-                  disabled={!isWindows}
-                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                    voiceWakeAutoStart ? 'bg-primary' : 'bg-muted'
-                  } ${!isWindows ? 'opacity-60 cursor-not-allowed' : ''}`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                      voiceWakeAutoStart ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              <div className="grid gap-3">
-                <label className="text-xs text-muted-foreground">
-                  Wake words
-                  <InfoTip text="Comma/space-separated wake words. Leave empty to use defaults." />
-                </label>
-                <textarea
-                  key={`voice-triggers-${voiceWakeFormVersion}`}
-                  ref={voiceWakeTriggersRef}
-                  defaultValue={voiceWakeTriggers}
-                  onBlur={(e) => setVoiceWakeTriggers(e.target.value)}
-                  placeholder="Wake words (comma or space separated)"
-                  className="w-full min-h-[60px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                  disabled={!isWindows}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Leave empty to fall back to default triggers: clawd, claude, computer.
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-border/60 p-4 space-y-3">
-                <div>
-                  <div className="text-sm font-medium text-foreground">Talk mode behavior</div>
-                  <p className="text-xs text-muted-foreground">
-                    Wake word starts listening, converts speech to text, and inserts it into the prompt.
-                  </p>
-                </div>
-
-                <div className="grid gap-2">
-                  <label className="text-xs font-medium text-foreground">
-                    Speech-to-text engine
-                    <InfoTip text="Whisper = local transcription (install whisper.cpp). Web Speech = network-based transcription." />
-                  </label>
-                  <select
-                    value={voiceWakeSttEngine}
-                    onChange={(e) =>
-                      setVoiceWakeSttEngine(e.target.value === 'web-speech' ? 'web-speech' : 'whisper')
-                    }
-                    disabled={!isWindows}
-                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  >
-                    <option value="whisper">Local Whisper (whisper.cpp)</option>
-                    <option value="web-speech">Web Speech (network)</option>
-                  </select>
-                </div>
-
-                {voiceWakeSttEngine === 'whisper' && (
-                  <div className="grid gap-2">
-                    <label className="text-xs font-medium text-foreground">
-                      Whisper binary path
-                      <InfoTip text="Path to whisper.cpp CLI binary (whisper-cli.exe). Build from whisper.cpp or use a prebuilt binary." />
-                    </label>
-                    <input
-                      type="text"
-                      key={`voice-whisper-bin-${voiceWakeFormVersion}`}
-                      ref={voiceWakeWhisperBinPathRef}
-                      defaultValue={voiceWakeWhisperBinPath}
-                      onBlur={(e) => setVoiceWakeWhisperBinPath(e.target.value)}
-                      placeholder="C:\\path\\to\\whisper.cpp\\build\\bin\\Release\\whisper-cli.exe"
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      disabled={!isWindows}
-                    />
-                    <label className="text-xs font-medium text-foreground">
-                      Whisper model path
-                      <InfoTip text="Path to a Whisper model file (ggml/gguf). Download from whisper.cpp model releases." />
-                    </label>
-                    <input
-                      type="text"
-                      key={`voice-whisper-model-${voiceWakeFormVersion}`}
-                      ref={voiceWakeWhisperModelPathRef}
-                      defaultValue={voiceWakeWhisperModelPath}
-                      onBlur={(e) => setVoiceWakeWhisperModelPath(e.target.value)}
-                      placeholder="C:\\path\\to\\models\\ggml-base.en.bin"
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      disabled={!isWindows}
-                    />
-                    <label className="text-xs font-medium text-foreground">
-                      Language
-                      <InfoTip text="Language code for Whisper transcription (e.g., en)." />
-                    </label>
-                    <input
-                      type="text"
-                      key={`voice-whisper-language-${voiceWakeFormVersion}`}
-                      ref={voiceWakeWhisperLanguageRef}
-                      defaultValue={voiceWakeWhisperLanguage}
-                      onBlur={(e) => setVoiceWakeWhisperLanguage(e.target.value)}
-                      placeholder="en"
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      disabled={!isWindows}
-                    />
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between rounded-lg border border-border/60 p-3">
-                  <div>
-                    <div className="text-xs font-medium text-foreground">
-                      Enable talk mode on wake
-                      <InfoTip text="If on, a wake word immediately starts listening for speech." />
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">Start listening when a wake word is detected.</p>
-                  </div>
-                  <button
-                    onClick={() => setVoiceWakeTalkModeEnabled((prev) => !prev)}
-                    disabled={!isWindows}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                      voiceWakeTalkModeEnabled ? 'bg-primary' : 'bg-muted'
-                    } ${!isWindows ? 'opacity-60 cursor-not-allowed' : ''}`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                        voiceWakeTalkModeEnabled ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border border-border/60 p-3">
-                  <div>
-                    <div className="text-xs font-medium text-foreground">
-                      Auto-submit after transcription
-                      <InfoTip text="If on, the prompt is automatically submitted when speech ends." />
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">Submit the prompt automatically when speech ends.</p>
-                  </div>
-                  <button
-                    onClick={() => setVoiceWakeAutoSubmit((prev) => !prev)}
-                    disabled={!isWindows}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                      voiceWakeAutoSubmit ? 'bg-primary' : 'bg-muted'
-                    } ${!isWindows ? 'opacity-60 cursor-not-allowed' : ''}`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                        voiceWakeAutoSubmit ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="grid gap-2">
-                  <label className="text-xs font-medium text-foreground">
-                    Insert mode
-                    <InfoTip text="Append adds text to the existing prompt. Replace overwrites the prompt." />
-                  </label>
-                  <select
-                    value={voiceWakeInsertMode}
-                    onChange={(e) => setVoiceWakeInsertMode(e.target.value === 'replace' ? 'replace' : 'append')}
-                    disabled={!isWindows}
-                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  >
-                    <option value="append">Append to prompt</option>
-                    <option value="replace">Replace prompt</option>
-                  </select>
-                </div>
-
-                <div className="grid gap-2">
-                  <label className="text-xs font-medium text-foreground">
-                    Stop phrases
-                    <InfoTip text="If detected, listening stops and the phrases are removed from the transcript." />
-                  </label>
-                  <textarea
-                    key={`voice-stop-phrases-${voiceWakeFormVersion}`}
-                    ref={voiceWakeStopPhrasesRef}
-                    defaultValue={voiceWakeStopPhrases}
-                    onBlur={(e) => setVoiceWakeStopPhrases(e.target.value)}
-                    placeholder="stop listening, cancel, never mind"
-                    className="w-full min-h-[60px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                    disabled={!isWindows}
-                  />
-                  <p className="text-[11px] text-muted-foreground">
-                    When detected, these phrases are removed from the transcript.
-                  </p>
-                </div>
-
-                <div className="grid gap-2">
-                  <label className="text-xs font-medium text-foreground">
-                    Silence timeout (ms)
-                    <InfoTip text="How long of silence before transcription stops and text is inserted." />
-                  </label>
-                  <input
-                    type="number"
-                    min={400}
-                    max={5000}
-                    key={`voice-silence-${voiceWakeFormVersion}`}
-                    ref={voiceWakeSilenceMsRef}
-                    defaultValue={voiceWakeSilenceMs}
-                    onBlur={(e) => setVoiceWakeSilenceMs(e.target.value)}
-                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    disabled={!isWindows}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border border-border/60 p-3">
-                  <div>
-                    <div className="text-xs font-medium text-foreground">
-                      Play wake earcon
-                      <InfoTip text="Plays a short sound when talk mode starts." />
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">Audible cue when talk mode starts.</p>
-                  </div>
-                  <button
-                    onClick={() => setVoiceWakeEarconEnabled((prev) => !prev)}
-                    disabled={!isWindows}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                      voiceWakeEarconEnabled ? 'bg-primary' : 'bg-muted'
-                    } ${!isWindows ? 'opacity-60 cursor-not-allowed' : ''}`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                        voiceWakeEarconEnabled ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <ButtonTip text="Save voice wake settings.">
-                  <Button onClick={handleSaveVoiceWake} disabled={voiceWakeSaving || !isWindows}>
-                    {voiceWakeSaving ? 'Saving...' : 'Save voice wake settings'}
-                  </Button>
-                </ButtonTip>
-                <ButtonTip text="Reload voice wake configuration.">
-                  <Button variant="outline" onClick={refreshVoiceWake} disabled={voiceWakeSaving}>
-                    Refresh
-                  </Button>
-                </ButtonTip>
-              </div>
-
-              {!isWindows && (
-                <p className="text-xs text-muted-foreground">
-                  Voice wake is currently supported on Windows only.
-                </p>
-              )}
-
-              {voiceWakeError && <p className="text-xs text-destructive">{voiceWakeError}</p>}
-            </div>
+              voiceWakeConfig ? <VoicePanel config={voiceWakeConfig} onChange={setVoiceWakeConfigState}
+                keySet={voiceWakeAccessKeySet} onKey={setVoiceWakeAccessKeySet} windows={isWindows} open={open}/>
+                : <p role="status">{voiceWakeError || 'Loading voice settings…'}</p>
             )} />
           </section>
 
@@ -18075,302 +13446,1667 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
             </h2>
             <SettingsPanel render={() => (
             <>
-            <div className="rounded-lg border border-border bg-card p-5 space-y-4">
-              <div>
-                <div className="font-medium text-foreground">Personas and workspaces</div>
-                <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
-                  Agents keep separate task histories and default workspaces. Switch agents in the sidebar to change context.
-                </p>
-              </div>
-
-              <div className="rounded-lg border border-border/70 bg-card/60 p-3 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-medium text-foreground">Always-on runtime</div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {alwaysOnStatus
-                        ? `${alwaysOnReadyCount}/${alwaysOnEnabledCount || 0} enabled agents ready or busy; ${alwaysOnStatus.connectors.filter((connector) => connector.running).length}/${alwaysOnStatus.connectors.length} connector runtimes running.`
-                        : 'Status not loaded yet.'}
-                    </p>
-                    {connectorDeliveries.length > 0 && (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Recent deliveries: {connectorDeliveries.length - recentDeliveryFailureCount} ok, {recentDeliveryFailureCount} failed.
-                      </p>
-                    )}
+            {!agentBuilderExpanded && (
+              <AgentWorkspace
+                agents={agents}
+                selected={workspaceAgent}
+                activeId={activeAgentId}
+                defaultId={defaultAgentId}
+                status={alwaysOnAgentStatusById}
+                model={workspaceAgent?.selectedModel ? formatSelectedModelLabel(workspaceAgent.selectedModel) : `Global (${formatSelectedModelLabel(selectedModel)})`}
+                heartbeat={workspaceHeartbeat}
+                tab={agentWorkspaceTab}
+                onTab={setAgentWorkspaceTab}
+                editing={!!agentFormId || creatingAgentProfile}
+                creating={creatingAgentProfile}
+                checking={chatToolCompatibilityRunningAgentId}
+                onSelect={selectWorkspaceAgent}
+                onBuild={(source) => {
+                  setBuilderPaused(false);
+                  if (source) applyAgentBuilderCloneSource(source);
+                  else resetAgentBuilderDraft();
+                  setAgentBuilderExpanded(true);
+                }}
+                onEdit={(agent, tab) => {
+                  setWorkspaceAgentId(agent.id);
+                  setAgentWorkspaceTab(tab);
+                  handleEditAgent(agent);
+                }}
+                onActivate={handleSetActiveAgent}
+                onDefault={handleSetDefaultAgent}
+                onDelete={handleDeleteAgent}
+                onAlwaysOn={handleToggleAgentAlwaysOn}
+                onDiscovery={handleToggleAgentDeferredToolDiscovery}
+                onCheck={handleRunChatToolCompatibilityCheck}
+                runtime={(
+                  <div className="border-b border-border pb-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="sr-only">Always-on runtime</div>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {alwaysOnStatus
+                            ? `${alwaysOnReadyCount}/${alwaysOnEnabledCount || 0} always-on agents ready or busy · ${alwaysOnStatus.connectors.filter((connector) => connector.running).length}/${alwaysOnStatus.connectors.length} connectors running.`
+                            : 'Status not loaded yet.'}
+                        </p>
+                        {connectorDeliveries.length > 0 && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Recent deliveries: {connectorDeliveries.length - recentDeliveryFailureCount} ok, {recentDeliveryFailureCount} failed.
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {builderPaused && !creatingAgentProfile && !agentFormId && (
+                          <Button size="sm" variant="ghost" onClick={() => {
+                            setBuilderPaused(false);
+                            setAgentBuilderExpanded(true);
+                          }}>Resume builder</Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void refreshAlwaysOnStatus()}
+                          disabled={alwaysOnStatusLoading}
+                        >
+                          {alwaysOnStatusLoading ? 'Refreshing...' : 'Refresh'}
+                        </Button>
+                      </div>
+                    </div>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void refreshAlwaysOnStatus()}
-                    disabled={alwaysOnStatusLoading}
-                  >
-                    {alwaysOnStatusLoading ? 'Refreshing...' : 'Refresh'}
-                  </Button>
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                {agents.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No agents yet.</p>
-                ) : (
-                  agents.map((agent) => {
-                    const skillLearningMode =
-                      agent.skillAutomationMode === 'automatic' || agent.skillAutomationMode === 'approval' || agent.skillAutomationMode === 'off'
-                        ? agent.skillAutomationMode
-                        : agent.autoSkillEnabled
-                          ? (agent.autoSkillAutoPromoteLowRisk ? 'automatic' : 'approval')
-                          : 'off';
-                    const memoryLearningMode =
-                      agent.memoryWriteMode === 'automatic' || agent.memoryWriteMode === 'approval' || agent.memoryWriteMode === 'off'
-                        ? agent.memoryWriteMode
-                        : 'automatic';
-                    const alwaysStatus = alwaysOnAgentStatusById.get(agent.id);
-                    const deleteAgentDisabledReason = agents.length <= 1
-                      ? 'You cannot delete the only agent. Create another agent first, then you can delete this one if it is not the default.'
-                      : agent.id === defaultAgentId
-                        ? 'You cannot delete the default agent. Set another agent as the default first, then this delete button will become available.'
-                        : null;
-                    return (
-                    <div key={agent.id} className="flex flex-col gap-3 rounded-lg border border-border/60 bg-background/60 p-4">
-                      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                        <div className="flex items-start gap-3">
-                          <div
-                            className="flex h-12 w-12 flex-shrink-0 items-center justify-center overflow-hidden rounded-lg"
-                            style={{
-                              backgroundColor: agent.avatarColor ? `${agent.avatarColor}15` : 'hsl(var(--muted))',
-                            }}
-                          >
-                            <AgentAvatarIcon
-                              avatar={agent.avatar}
-                              color={agent.avatarColor || 'hsl(var(--muted-foreground))'}
-                              imageDataUrl={agent.avatarImageDataUrl}
-                              className={(agent.avatarImageDataUrl || isAgentCharacterAvatar(agent.avatar)) ? 'h-full w-full' : 'h-8 w-8'}
-                            />
-                          </div>
-                          <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <div className="text-sm font-medium text-foreground">{agent.name}</div>
-                            {agent.id === activeAgentId && (
-                              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                                Active
-                              </span>
-                            )}
-                            {agent.id === defaultAgentId && (
-                              <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                                Default
-                              </span>
-                            )}
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                agent.alwaysOnEnabled
-                                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                                  : 'bg-muted text-muted-foreground'
-                              }`}
-                            >
-                              Always-on: {alwaysStatus?.status ?? (agent.alwaysOnEnabled ? 'enabled' : 'off')}
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                agent.deferredToolDiscoveryEnabled
-                                  ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                                  : 'bg-muted text-muted-foreground'
-                              }`}
-                            >
-                              Tools: {agent.deferredToolDiscoveryEnabled ? 'On-demand' : 'Full mode'}
-                            </span>
-                          </div>
-                          {agent.roleName && (
-                            <div className="mt-1">
-                              <span className="rounded-full bg-accent/60 px-2 py-0.5 text-[10px] font-medium text-foreground">
-                                Role: {agent.roleName}
-                              </span>
-                            </div>
-                          )}
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                              Model: {agent.selectedModel ? formatSelectedModelLabel(agent.selectedModel) : `Global (${formatSelectedModelLabel(selectedModel)})`}
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                agent.agenticLoopEnabled
-                                  ? 'bg-primary/10 text-primary'
-                                  : 'bg-muted text-muted-foreground'
-                              }`}
-                            >
-                              Active Automation Mode: {agent.agenticLoopEnabled ? 'Enabled' : 'Disabled'}
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                agent.heartbeatEnabled
-                                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                                  : 'bg-muted text-muted-foreground'
-                              }`}
-                            >
-                              Heartbeat: {agent.heartbeatEnabled
-                                ? (
-                                  agent.heartbeatScheduleMode === 'daily'
-                                    ? `Enabled (daily ${agent.heartbeatDailyTime || AGENT_HEARTBEAT_DEFAULT_DAILY_TIME})`
-                                    : `Enabled (every ${agent.heartbeatIntervalMinutes ?? Math.max(1, Math.round((agent.heartbeatIntervalSeconds ?? (AGENT_HEARTBEAT_DEFAULT_INTERVAL_MINUTES * 60)) / 60))}m)`
-                                )
-                                : 'Disabled'}
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                skillLearningMode !== 'off'
-                                  ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300'
-                                  : 'bg-muted text-muted-foreground'
-                              }`}
-                            >
-                              Skill learning: {skillLearningMode}
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                memoryLearningMode !== 'off'
-                                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                                  : 'bg-muted text-muted-foreground'
-                              }`}
-                            >
-                              Memory learning: {memoryLearningMode}
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                agent.subagentsEnabled
-                                  ? 'bg-violet-500/10 text-violet-700 dark:text-violet-300'
-                                  : 'bg-muted text-muted-foreground'
-                              }`}
-                            >
-                              Subagents: {agent.subagentsEnabled ? 'Enabled' : 'Disabled'}
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                                agent.permissionProfile?.enabled
-                                  ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                                  : 'bg-muted text-muted-foreground'
-                              }`}
-                            >
-                              Permission profile: {agent.permissionProfile?.enabled ? 'Override active' : 'Global'}
-                            </span>
-                          </div>
-                          <p className="text-xs text-muted-foreground mt-1">{agent.description || 'No description'}</p>
-                          {agent.workspaceRoot && (
-                            <p className="text-xs text-muted-foreground mt-1">Workspace: {agent.workspaceRoot}</p>
-                          )}
-                          {agent.systemPromptAppend && (
-                            <p className="text-xs text-muted-foreground mt-1">
-                              Persona: {agent.systemPromptAppend}
-                            </p>
-                          )}
-                          </div>
+                )}
+                help={(
+                  <InfoTip
+                    content={(
+                      <div className="space-y-3">
+                        <div>
+                          <div className="font-semibold text-foreground">Set active</div>
+                          <p className="mt-0.5 text-muted-foreground">
+                            Uses this agent for new Chat Mode tasks now. It does not delete other agents or change their saved settings.
+                          </p>
                         </div>
-                        <div className="flex shrink-0 flex-wrap items-center gap-2 lg:justify-end">
-                          <InfoTip
-                            content={(
-                              <div className="space-y-3">
-                                <div>
-                                  <div className="font-semibold text-foreground">Set active</div>
-                                  <p className="mt-0.5 text-muted-foreground">
-                                    Uses this agent for new Chat Mode tasks now. It does not delete other agents or change their saved settings.
-                                  </p>
-                                </div>
-                                <div>
-                                  <div className="font-semibold text-foreground">Set default</div>
-                                  <p className="mt-0.5 text-muted-foreground">
-                                    Makes this the agent selected automatically when Open Deskmate starts. You can still switch agents manually.
-                                  </p>
-                                </div>
-                                <div>
-                                  <div className="font-semibold text-foreground">Edit</div>
-                                  <p className="mt-0.5 text-muted-foreground">
-                                    Loads the agent into the editor below so you can change role, avatar, model routing, automation, heartbeat, memory, skills, permissions, and workspace settings.
-                                  </p>
-                                </div>
-                                <div>
-                                  <div className="font-semibold text-foreground">Always-on</div>
-                                  <p className="mt-0.5 text-muted-foreground">
-                                    Allows background connector listeners, schedules, queued connector tasks, and heartbeat activity. Turning it off pauses heartbeat until Always-on is turned back on or resumed from the Heartbeat section.
-                                  </p>
-                                </div>
-                                <div>
-                                  <div className="font-semibold text-foreground">On-demand</div>
-                                  <p className="mt-0.5 text-muted-foreground">
-                                    Starts the agent with a smaller tool set and lets it enable extra tools only when needed. Each enablement is recorded in Search & Audit. Turning it off exposes the normal full tool set from the start.
-                                  </p>
-                                </div>
-                                <div>
-                                  <div className="font-semibold text-foreground">Chat tool compatibility check</div>
-                                  <p className="mt-0.5 text-muted-foreground">
-                                    Tests whether this agent's model, provider, local-model capability level, permissions, and on-demand discovery can work with Chat Mode tools.
-                                  </p>
-                                </div>
+                        <div>
+                          <div className="font-semibold text-foreground">Set default</div>
+                          <p className="mt-0.5 text-muted-foreground">
+                            Makes this the agent selected automatically when Open Deskmate starts. You can still switch agents manually.
+                          </p>
+                        </div>
+                        <div>
+                          <div className="font-semibold text-foreground">Edit</div>
+                          <p className="mt-0.5 text-muted-foreground">
+                            Opens the selected profile in the editor so you can change role, avatar, model routing, automation, heartbeat, memory, skills, permissions, and workspace settings.
+                          </p>
+                        </div>
+                        <div>
+                          <div className="font-semibold text-foreground">Always-on</div>
+                          <p className="mt-0.5 text-muted-foreground">
+                            Allows background connector listeners, schedules, queued connector tasks, and heartbeat activity. Turning it off pauses heartbeat until Always-on is turned back on or resumed from the Heartbeat section.
+                          </p>
+                        </div>
+                        <div>
+                          <div className="font-semibold text-foreground">On-demand</div>
+                          <p className="mt-0.5 text-muted-foreground">
+                            Starts the agent with a smaller tool set and lets it enable extra tools only when needed. Each enablement is recorded in Search & Audit. Turning it off exposes the normal full tool set from the start.
+                          </p>
+                        </div>
+                        <div>
+                          <div className="font-semibold text-foreground">Chat tool compatibility check</div>
+                          <p className="mt-0.5 text-muted-foreground">
+                            Tests whether this agent's model, provider, local-model capability level, permissions, and on-demand discovery can work with Chat Mode tools.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  />
+                )}
+                renderEditor={() => (
+                  <div className="grid min-w-0 gap-4">
+                    <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-card py-1">
+                      <ButtonTip text={agentFormId ? 'Save agent changes.' : 'Create this agent.'}>
+                        <Button onClick={handleSaveAgent} disabled={agentSaving}>
+                          {agentSaving ? 'Saving...' : agentFormId ? 'Save agent' : 'Create agent'}
+                        </Button>
+                      </ButtonTip>
+                      <ButtonTip text="Cancel editing.">
+                        <Button variant="outline" onClick={resetAgentForm} disabled={agentSaving}>
+                          Cancel
+                        </Button>
+                      </ButtonTip>
+                      {agentFormId && workspaceAgent && (
+                        <Button variant="outline" size="sm" disabled={chatToolCompatibilityRunningAgentId !== null}
+                          onClick={() => void handleRunChatToolCompatibilityCheck(workspaceAgent)}>
+                          {chatToolCompatibilityRunningAgentId ? 'Checking...' : 'Check tool compatibility'}
+                        </Button>
+                      )}
+                    </div>
+                    {agentError && <p role="alert" className="text-sm text-destructive">{agentError}</p>}
+                    <div className={agentWorkspaceTab === 'overview' ? 'grid min-w-0 gap-3' : 'hidden'}>
+                      <div className="grid gap-1">
+                        <label className="text-xs text-muted-foreground">
+                          Agent name
+                          <InfoTip text="Display name for this agent." />
+                        </label>
+                        <input
+                          type="text"
+                          key={`agent-name-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                          ref={agentNameInputRef}
+                          defaultValue={agentName}
+                          onBlur={(e) => setAgentName(e.target.value)}
+                          placeholder="Agent name"
+                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div className="grid gap-1">
+                        <label className="text-xs text-muted-foreground">
+                          Role name
+                          <InfoTip text="Optional role label shown beneath the agent name in switchers and settings." />
+                        </label>
+                        <input
+                          type="text"
+                          key={`agent-role-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                          ref={agentRoleNameInputRef}
+                          defaultValue={agentRoleName}
+                          onBlur={(e) => setAgentRoleName(e.target.value)}
+                          placeholder="e.g. Planner, Researcher, Developer"
+                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div className="grid gap-1">
+                        <label className="text-xs text-muted-foreground">
+                          Description
+                          <InfoTip text="Optional description shown in settings." />
+                        </label>
+                        <input
+                          type="text"
+                          key={`agent-description-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                          ref={agentDescriptionInputRef}
+                          defaultValue={agentDescription}
+                          onBlur={(e) => setAgentDescription(e.target.value)}
+                          placeholder="Short description (optional)"
+                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <div className="min-w-0 flex-1 grid gap-1">
+                          <label className="text-xs text-muted-foreground">
+                            Workspace folder
+                            <InfoTip text="Optional default workspace folder for this agent." />
+                          </label>
+                          <input
+                            type="text"
+                            key={`agent-workspace-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                            ref={agentWorkspaceInputRef}
+                            defaultValue={agentWorkspaceRoot}
+                            onBlur={(e) => setAgentWorkspaceRoot(e.target.value)}
+                            placeholder="Workspace folder (optional)"
+                            className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                          />
+                        </div>
+                        <ButtonTip text="Choose a workspace folder for this agent.">
+                          <Button size="sm" variant="outline" type="button" onClick={handleSelectAgentWorkspace}>
+                            Browse
+                          </Button>
+                        </ButtonTip>
+                        {agentWorkspaceRoot && (
+                          <ButtonTip text="Clear the agent workspace folder.">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              type="button"
+                              onClick={() => {
+                                setAgentWorkspaceRoot('');
+                                if (agentWorkspaceInputRef.current) {
+                                  agentWorkspaceInputRef.current.value = '';
+                                }
+                              }}
+                            >
+                              Clear
+                            </Button>
+                          </ButtonTip>
+                        )}
+                      </div>
+                      <div className="grid gap-1">
+                        <label className="text-xs text-muted-foreground">
+                          Persona / system prompt
+                          <InfoTip text="Optional system prompt additions for this agent." />
+                        </label>
+                        <textarea
+                          key={`agent-system-prompt-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                          ref={agentSystemPromptInputRef}
+                          defaultValue={agentSystemPrompt}
+                          onBlur={(e) => setAgentSystemPrompt(e.target.value)}
+                          placeholder="Persona / system prompt addendum (optional)"
+                          className="w-full min-h-[80px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
+                        />
+                      </div>
+                      <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs text-muted-foreground">
+                            Model routing
+                            <InfoTip text="Override provider/model for this agent, or inherit the global model." />
+                          </label>
+                          <label className="flex items-center gap-2 text-xs text-foreground">
+                            <input
+                              type="checkbox"
+                              checked={agentModelOverrideEnabled}
+                              onChange={(e) => {
+                                const enabled = e.target.checked;
+                                setAgentModelOverrideEnabled(enabled);
+                                if (enabled && !readAgentModelTextFields().modelId.trim()) {
+                                  applyAgentModelForm(selectedModel ?? AGENT_FALLBACK_MODEL);
+                                }
+                              }}
+                            />
+                            Override global model
+                          </label>
+                        </div>
+                        {!agentModelOverrideEnabled && (
+                          <p className="text-xs text-muted-foreground">
+                            Using global default: {formatSelectedModelLabel(selectedModel)}
+                          </p>
+                        )}
+                        {agentModelOverrideEnabled && (
+                          <div className="grid gap-3">
+                            <div className="grid gap-1">
+                              <label className="text-xs text-muted-foreground">Provider</label>
+                              <select
+                                value={agentModelProvider}
+                                onChange={(e) => handleAgentModelProviderChange(e.target.value as ProviderType)}
+                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              >
+                                {modelProviders
+                                  .filter((entry) => entry.id !== 'ollama')
+                                  .map((entry) => (
+                                    <option key={entry.id} value={entry.id}>
+                                      {entry.name} (Agent)
+                                    </option>
+                                  ))}
+                                {!modelProviders.some((entry) => entry.id === agentModelProvider)
+                                  && agentModelProvider !== 'ollama'
+                                  && agentModelProvider !== 'custom' && (
+                                    <option value={agentModelProvider}>{agentModelProvider}</option>
+                                  )}
+                                <option value="ollama">Ollama</option>
+                                <option value="custom">Custom (manual)</option>
+                              </select>
+                            </div>
+                            {agentModelProvider !== 'ollama'
+                              && (modelProviders.find((entry) => entry.id === agentModelProvider)?.models?.length ?? 0) > 0 && (
+                              <div className="grid gap-1">
+                                <label className="text-xs text-muted-foreground">Model</label>
+                                <select
+                                  value={agentModelId}
+                                  onChange={(e) => setAgentModelId(e.target.value)}
+                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                >
+                                  {(modelProviders.find((entry) => entry.id === agentModelProvider)?.models ?? []).map((model) => (
+                                    <option key={model.fullId} value={model.fullId}>
+                                      {model.displayName}
+                                    </option>
+                                  ))}
+                                </select>
                               </div>
                             )}
-                          />
-                          {agent.id !== activeAgentId && (
-                            <ButtonTip text="Set this agent as active for new tasks.">
-                              <Button size="sm" variant="outline" onClick={() => handleSetActiveAgent(agent.id)}>
-                                Set active
-                              </Button>
-                            </ButtonTip>
-                          )}
-                          {agent.id !== defaultAgentId && (
-                            <ButtonTip text="Set this agent as the default on startup.">
-                              <Button size="sm" variant="outline" onClick={() => handleSetDefaultAgent(agent.id)}>
-                                Set default
-                              </Button>
-                            </ButtonTip>
-                          )}
-                          <ButtonTip text="Edit this agent.">
-                            <Button size="sm" variant="outline" onClick={() => handleEditAgent(agent)}>
-                              Edit
-                            </Button>
-                          </ButtonTip>
-                          <ButtonTip text={agent.alwaysOnEnabled ? 'Disable always-on status for this agent.' : 'Enable always-on status for this agent.'}>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => void handleToggleAgentAlwaysOn(agent, !agent.alwaysOnEnabled)}
-                            >
-                              {agent.alwaysOnEnabled ? 'Always-on off' : 'Always-on on'}
-                            </Button>
-                          </ButtonTip>
-                          <ButtonTip text={agent.deferredToolDiscoveryEnabled ? 'Expose the normal full tool set from the start.' : 'Start tasks with a smaller core tool set. The agent can search for and enable extra toolsets only when needed, and each enablement is logged in Search & Audit.'}>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => void handleToggleAgentDeferredToolDiscovery(agent, !agent.deferredToolDiscoveryEnabled)}
-                            >
-                              {agent.deferredToolDiscoveryEnabled ? 'On-demand off' : 'On-demand on'}
-                            </Button>
-                          </ButtonTip>
-                          <ButtonTip text="Run the Chat tool compatibility check for this agent and its local model routing.">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => void handleRunChatToolCompatibilityCheck(agent)}
-                              disabled={chatToolCompatibilityRunningAgentId !== null}
-                            >
-                              {chatToolCompatibilityRunningAgentId === agent.id ? 'Checking...' : 'Chat tool compatibility check'}
-                            </Button>
-                          </ButtonTip>
-                          <ButtonTip text={deleteAgentDisabledReason ?? 'Delete this agent.'}>
-                            <span className="inline-flex">
+                            {(agentModelProvider === 'custom'
+                              || (agentModelProvider !== 'ollama'
+                                && (modelProviders.find((entry) => entry.id === agentModelProvider)?.models?.length ?? 0) === 0)) && (
+                              <>
+                                <div className="grid gap-1">
+                                  <label className="text-xs text-muted-foreground">Model ID</label>
+                                  <input
+                                    type="text"
+                                    ref={agentModelIdInputRef}
+                                    defaultValue={agentModelId}
+                                    onBlur={(e) => setAgentModelId(e.target.value)}
+                                    placeholder="provider/model-name"
+                                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                  />
+                                </div>
+                              </>
+                            )}
+                            {agentModelProvider === 'ollama' && (
+                              <>
+                                <div className="grid gap-1">
+                                  <label className="text-xs text-muted-foreground">Ollama model</label>
+                                  {ollamaModels.length > 0 ? (
+                                    <select
+                                      value={agentModelId.replace(/^ollama\//, '')}
+                                      onChange={(e) => setAgentModelId(`ollama/${e.target.value}`)}
+                                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                    >
+                                      {ollamaModels.map((model) => (
+                                        <option key={model.id} value={model.id}>
+                                          {model.displayName}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      ref={agentModelIdInputRef}
+                                      defaultValue={agentModelId.replace(/^ollama\//, '')}
+                                      onBlur={(e) => setAgentModelId(e.target.value)}
+                                      placeholder="llama3.1:8b"
+                                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                    />
+                                  )}
+                                </div>
+                                <div className="grid gap-1">
+                                  <label className="text-xs text-muted-foreground">Ollama base URL (optional)</label>
+                                  <input
+                                    type="text"
+                                    ref={agentModelBaseUrlInputRef}
+                                    defaultValue={agentModelBaseUrl}
+                                    onBlur={(e) => setAgentModelBaseUrl(e.target.value)}
+                                    placeholder={ollamaUrl || 'http://localhost:11434'}
+                                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                  />
+                                </div>
+                              </>
+                            )}
+                            {(agentModelProvider === 'custom'
+                              || (agentModelProvider !== 'ollama'
+                                && Boolean(modelProviders.find((entry) => entry.id === agentModelProvider)?.baseUrl))) && (
+                              <div className="grid gap-1">
+                                <label className="text-xs text-muted-foreground">Base URL (optional)</label>
+                                <input
+                                  type="text"
+                                  ref={agentModelBaseUrlInputRef}
+                                  defaultValue={agentModelBaseUrl}
+                                  onBlur={(e) => setAgentModelBaseUrl(e.target.value)}
+                                  placeholder="https://api.example.com"
+                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className={agentWorkspaceTab === 'tools' ? 'grid min-w-0 gap-3' : 'hidden'}>
+                      <section className="grid gap-2">
+                        <h4 className="text-sm font-medium">Toolsets</h4>
+                        <p className="text-xs text-muted-foreground">
+                          Desktop Full includes Coding and Research. Ollama uses its own tool settings. Permissions still apply.
+                        </p>
+                        <AgentToolsetPicker ids={agentToolsetIds} onChange={setAgentToolsetIds} />
+                      </section>
+                      <div className="rounded-lg border border-border bg-background/60 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-3">
+                          <label className="text-xs text-muted-foreground">
+                            Use on-demand tool discovery
+                            <InfoTip text="On-demand tool discovery reduces tool/context clutter and lets the agent enable research, coding, Build runtime, desktop, or custom tools as the task requires. If a newly enabled MCP tool needs loading, Open Deskmate reloads it automatically and continues when possible. Turn this off to expose the normal full tool set from the start." />
+                          </label>
+                          <label className="flex items-center gap-2 text-xs text-foreground">
+                            <input
+                              type="checkbox"
+                              checked={agentDeferredToolDiscoveryEnabled}
+                              onChange={(e) => setAgentDeferredToolDiscoveryEnabled(e.target.checked)}
+                            />
+                            Use on-demand discovery
+                          </label>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Start tasks with a smaller core tool set. The agent can search for and enable extra toolsets only when needed, and each enablement is logged in Search & Audit.
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-border bg-background/60 p-3 space-y-2">
+                        <div className="text-xs text-muted-foreground">
+                          Subagent controls
+                          <InfoTip text="Allow this agent to spawn tracked helper agents during Chat Mode and Build Mode. Use limits to control fan-out and recursion." />
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs text-muted-foreground">
+                            Allow subagents
+                            <InfoTip text="When enabled, this agent can delegate bounded work to other agents. When disabled, subagent spawn requests are rejected." />
+                          </label>
+                          <label className="flex items-center gap-2 text-xs text-foreground">
+                            <input
+                              type="checkbox"
+                              checked={agentSubagentsEnabled}
+                              onChange={(e) => setAgentSubagentsEnabled(e.target.checked)}
+                            />
+                            Enable subagents
+                          </label>
+                        </div>
+                        {agentSubagentsEnabled ? (
+                          <div className="grid gap-3">
+                            <div className="grid gap-3 sm:grid-cols-2">
+                              <div className="grid gap-1">
+                                <label className="text-xs text-muted-foreground">
+                                  Max child subagents
+                                  <InfoTip text="Maximum concurrently active child agents this parent agent can keep running for one task." />
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={12}
+                                  ref={agentSubagentMaxChildrenInputRef}
+                                  defaultValue={agentSubagentMaxChildren}
+                                  onBlur={(e) => setAgentSubagentMaxChildren(e.target.value)}
+                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                />
+                              </div>
+                              <div className="grid gap-1">
+                                <label className="text-xs text-muted-foreground">
+                                  Max spawn depth
+                                  <InfoTip text="How many levels deep subagent spawning may go. Use 1 to allow only top-level agents to spawn helpers." />
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={4}
+                                  ref={agentSubagentMaxDepthInputRef}
+                                  defaultValue={agentSubagentMaxDepth}
+                                  onBlur={(e) => setAgentSubagentMaxDepth(e.target.value)}
+                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                />
+                              </div>
+                            </div>
+                            <div className="grid gap-1">
+                              <label className="text-xs text-muted-foreground">
+                                Allowed target agent IDs (optional)
+                                <InfoTip text="Comma or space separated agent IDs. Leave empty to allow any agent to be used as a child helper." />
+                              </label>
+                              <input
+                                type="text"
+                                ref={agentSubagentAllowedAgentIdsInputRef}
+                                defaultValue={agentSubagentAllowedAgentIds}
+                                onBlur={(e) => setAgentSubagentAllowedAgentIds(e.target.value)}
+                                placeholder="researcher, developer"
+                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              />
+                            </div>
+                            <div className="grid gap-3 sm:grid-cols-2">
+                              <div className="grid gap-1">
+                                <label className="text-xs text-muted-foreground">
+                                  Child timeout seconds
+                                  <InfoTip text="Default timeout for each child run unless a narrower value is passed when the subagent is spawned." />
+                                </label>
+                                <input
+                                  type="number"
+                                  min={15}
+                                  max={3600}
+                                  ref={agentSubagentRunTimeoutSecondsInputRef}
+                                  defaultValue={agentSubagentRunTimeoutSeconds}
+                                  onBlur={(e) => setAgentSubagentRunTimeoutSeconds(e.target.value)}
+                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                />
+                              </div>
+                              <div className="grid gap-1">
+                                <label className="text-xs text-muted-foreground">
+                                  Default subagent mode
+                                  <InfoTip text="Run creates a fresh child run each time. Session reuses a persistent child session per workspace parent/agent/label when one already exists." />
+                                </label>
+                                <select
+                                  value={agentSubagentDefaultMode}
+                                  onChange={(e) => setAgentSubagentDefaultMode(e.target.value === 'session' ? 'session' : 'run')}
+                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                >
+                                  <option value="run">Run</option>
+                                  <option value="session">Session</option>
+                                </select>
+                              </div>
+                              <div className="flex items-center justify-between rounded-md border border-border/50 bg-muted/20 px-3 py-2">
+                                <label className="text-xs text-muted-foreground">
+                                  Auto-relay child completions
+                                  <InfoTip text="When enabled, child completion summaries are injected back into the parent task transcript automatically." />
+                                </label>
+                                <input
+                                  type="checkbox"
+                                  checked={agentSubagentAutoRelayCompletions}
+                                  onChange={(e) => setAgentSubagentAutoRelayCompletions(e.target.checked)}
+                                />
+                              </div>
+                            </div>
+                            <div className="grid gap-2 rounded-md border border-border/50 bg-muted/20 px-3 py-3">
+                              <div className="flex items-center justify-between">
+                                <label className="text-xs text-muted-foreground">
+                                  Default subagent model
+                                  <InfoTip text="Optional default model override for child agents spawned by this parent agent. Leave disabled to let child agents use their usual model routing." />
+                                </label>
+                                <label className="flex items-center gap-2 text-xs text-foreground">
+                                  <input
+                                    type="checkbox"
+                                    checked={agentSubagentDefaultModelEnabled}
+                                    onChange={(e) => {
+                                        const enabled = e.target.checked;
+                                        setAgentSubagentDefaultModelEnabled(enabled);
+                                        if (enabled && !readAgentSubagentTextFields().defaultModelId.trim()) {
+                                          applyAgentSubagentDefaultModelForm(selectedModel ?? AGENT_FALLBACK_MODEL);
+                                        }
+                                    }}
+                                  />
+                                  Override child model
+                                </label>
+                              </div>
+                              {!agentSubagentDefaultModelEnabled && (
+                                <p className="text-xs text-muted-foreground">
+                                  Using each child agent&apos;s normal model routing.
+                                </p>
+                              )}
+                              {agentSubagentDefaultModelEnabled && (
+                                <div className="grid gap-3">
+                                  <div className="grid gap-1">
+                                    <label className="text-xs text-muted-foreground">Provider</label>
+                                    <select
+                                      value={agentSubagentDefaultModelProvider}
+                                      onChange={(e) => handleAgentSubagentDefaultModelProviderChange(e.target.value as ProviderType)}
+                                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                    >
+                                      {modelProviders
+                                        .filter((entry) => entry.id !== 'ollama')
+                                        .map((entry) => (
+                                          <option key={entry.id} value={entry.id}>
+                                            {entry.name} (Subagent)
+                                          </option>
+                                        ))}
+                                      {!modelProviders.some((entry) => entry.id === agentSubagentDefaultModelProvider)
+                                        && agentSubagentDefaultModelProvider !== 'ollama'
+                                        && agentSubagentDefaultModelProvider !== 'custom' && (
+                                          <option value={agentSubagentDefaultModelProvider}>{agentSubagentDefaultModelProvider}</option>
+                                        )}
+                                      <option value="ollama">Ollama</option>
+                                      <option value="custom">Custom (manual)</option>
+                                    </select>
+                                  </div>
+                                  {agentSubagentDefaultModelProvider !== 'ollama'
+                                    && (modelProviders.find((entry) => entry.id === agentSubagentDefaultModelProvider)?.models?.length ?? 0) > 0 && (
+                                    <div className="grid gap-1">
+                                      <label className="text-xs text-muted-foreground">Model</label>
+                                      <select
+                                        value={agentSubagentDefaultModelId}
+                                        onChange={(e) => setAgentSubagentDefaultModelId(e.target.value)}
+                                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                      >
+                                        {(modelProviders.find((entry) => entry.id === agentSubagentDefaultModelProvider)?.models ?? []).map((model) => (
+                                          <option key={model.fullId} value={model.fullId}>
+                                            {model.displayName}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
+                                  {(agentSubagentDefaultModelProvider === 'custom'
+                                    || (agentSubagentDefaultModelProvider !== 'ollama'
+                                      && (modelProviders.find((entry) => entry.id === agentSubagentDefaultModelProvider)?.models?.length ?? 0) === 0)) && (
+                                    <div className="grid gap-1">
+                                      <label className="text-xs text-muted-foreground">Model ID</label>
+                                        <input
+                                          type="text"
+                                        ref={agentSubagentDefaultModelIdInputRef}
+                                        defaultValue={agentSubagentDefaultModelId}
+                                        onBlur={(e) => setAgentSubagentDefaultModelId(e.target.value)}
+                                        placeholder="provider/model-name"
+                                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                      />
+                                    </div>
+                                  )}
+                                  {agentSubagentDefaultModelProvider === 'ollama' && (
+                                    <>
+                                      <div className="grid gap-1">
+                                        <label className="text-xs text-muted-foreground">Ollama model</label>
+                                        {ollamaModels.length > 0 ? (
+                                          <select
+                                            value={agentSubagentDefaultModelId.replace(/^ollama\//, '')}
+                                            onChange={(e) => setAgentSubagentDefaultModelId(`ollama/${e.target.value}`)}
+                                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                          >
+                                            {ollamaModels.map((model) => (
+                                              <option key={model.id} value={model.id}>
+                                                {model.displayName}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        ) : (
+                                          <input
+                                            type="text"
+                                            ref={agentSubagentDefaultModelIdInputRef}
+                                            defaultValue={agentSubagentDefaultModelId.replace(/^ollama\//, '')}
+                                            onBlur={(e) => setAgentSubagentDefaultModelId(e.target.value)}
+                                            placeholder="llama3.1:8b"
+                                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                          />
+                                        )}
+                                      </div>
+                                      <div className="grid gap-1">
+                                        <label className="text-xs text-muted-foreground">Ollama base URL (optional)</label>
+                                        <input
+                                          type="text"
+                                          ref={agentSubagentDefaultModelBaseUrlInputRef}
+                                          defaultValue={agentSubagentDefaultModelBaseUrl}
+                                          onBlur={(e) => setAgentSubagentDefaultModelBaseUrl(e.target.value)}
+                                          placeholder={ollamaUrl || 'http://localhost:11434'}
+                                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                        />
+                                      </div>
+                                    </>
+                                  )}
+                                  {(agentSubagentDefaultModelProvider === 'custom'
+                                    || (agentSubagentDefaultModelProvider !== 'ollama'
+                                      && Boolean(modelProviders.find((entry) => entry.id === agentSubagentDefaultModelProvider)?.baseUrl))) && (
+                                    <div className="grid gap-1">
+                                      <label className="text-xs text-muted-foreground">Base URL (optional)</label>
+                                        <input
+                                          type="text"
+                                        ref={agentSubagentDefaultModelBaseUrlInputRef}
+                                        defaultValue={agentSubagentDefaultModelBaseUrl}
+                                        onBlur={(e) => setAgentSubagentDefaultModelBaseUrl(e.target.value)}
+                                        placeholder="https://api.example.com"
+                                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                            <div className="grid gap-2 rounded-md border border-border/50 bg-muted/20 px-3 py-3">
+                              <div className="text-xs text-muted-foreground">
+                                Inheritance policy
+                                <InfoTip text="Control which parts of the parent task context are passed down to newly spawned child agents." />
+                              </div>
+                              <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                                <span>
+                                  Inherit working directory
+                                  <InfoTip text="Pass the parent task folder/workspace path to the child task." />
+                                </span>
+                                <input
+                                  type="checkbox"
+                                  checked={agentSubagentInheritWorkingDirectory}
+                                  onChange={(e) => setAgentSubagentInheritWorkingDirectory(e.target.checked)}
+                                />
+                              </label>
+                              <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                                <span>
+                                  Inherit attached files
+                                  <InfoTip text="Pass the parent task attached files to the child task." />
+                                </span>
+                                <input
+                                  type="checkbox"
+                                  checked={agentSubagentInheritAttachedFiles}
+                                  onChange={(e) => setAgentSubagentInheritAttachedFiles(e.target.checked)}
+                                />
+                              </label>
+                              <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                                <span>
+                                  Inherit privacy mode
+                                  <InfoTip text="Pass the parent task privacy mode to the child task. If disabled, child tasks run in normal mode." />
+                                </span>
+                                <input
+                                  type="checkbox"
+                                  checked={agentSubagentInheritPrivacyMode}
+                                  onChange={(e) => setAgentSubagentInheritPrivacyMode(e.target.checked)}
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            Disabled. This agent will not be allowed to spawn helper agents in Chat Mode or Build Mode.
+                          </p>
+                        )}
+                      </div>
+                      <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="text-xs text-muted-foreground">
+                              Permission profile
+                              <InfoTip text="Override the global permission policy for this agent. Useful when one agent should be more autonomous or more locked down than the rest of the app." />
+                            </label>
+                            <span className={`rounded-full px-2 py-0.5 text-[11px] ${
+                              agentPermissionProfileHasUnsavedChanges
+                                ? 'bg-warning/10 text-warning'
+                                : 'bg-success/10 text-success'
+                            }`}>
+                              {agentPermissionProfileHasUnsavedChanges ? 'Unsaved changes' : 'Saved'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <ButtonTip text="Restore only this agent permission profile section to its saved values. This does not reset the rest of the agent form or the wider Settings dialog.">
                               <Button
                                 size="sm"
-                                variant="destructive"
-                                onClick={() => handleDeleteAgent(agent.id)}
-                                disabled={Boolean(deleteAgentDisabledReason)}
+                                variant="outline"
+                                onClick={revertAgentPermissionProfileChanges}
+                                disabled={agentSaving || !agentPermissionProfileHasUnsavedChanges}
                               >
-                                Delete
+                                Revert changes
                               </Button>
+                            </ButtonTip>
+                            <label className="flex items-center gap-2 text-xs text-foreground">
+                              <input
+                                type="checkbox"
+                                checked={agentPermissionProfileEnabled}
+                                onChange={(e) => setAgentPermissionProfileEnabled(e.target.checked)}
+                              />
+                              Enable override
+                            </label>
+                          </div>
+                        </div>
+                        {agentPermissionProfileEnabled ? (
+                          <div className="grid gap-3">
+                            <div className="grid gap-3 xl:grid-cols-2">
+                              <div className="rounded-md border border-border/50 bg-muted/20 px-3 py-3 space-y-3">
+                                <div className="font-medium text-foreground text-sm">File policy</div>
+                                <label className="flex items-start gap-3 text-sm text-foreground">
+                                  <input
+                                    type="checkbox"
+                                    checked={agentPermissionFileAllowWorkspaceWritesWithoutPrompt}
+                                    onChange={(e) => setAgentPermissionFileAllowWorkspaceWritesWithoutPrompt(e.target.checked)}
+                                    className="mt-0.5 h-4 w-4 rounded border-input bg-background"
+                                  />
+                                  <span>
+                                    Auto-allow writes inside the workspace
+                                    <div className="mt-1 text-xs text-muted-foreground">
+                                      If disabled, this agent will prompt or use the fallback file decision even for normal workspace edits.
+                                    </div>
+                                  </span>
+                                </label>
+                                <label className="flex items-start gap-3 text-sm text-foreground">
+                                  <input
+                                    type="checkbox"
+                                    checked={agentPermissionFileAllowTaskScopedAllowAll}
+                                    onChange={(e) => setAgentPermissionFileAllowTaskScopedAllowAll(e.target.checked)}
+                                    className="mt-0.5 h-4 w-4 rounded border-input bg-background"
+                                  />
+                                  <span>
+                                    Honor task-scoped allow-all
+                                    <div className="mt-1 text-xs text-muted-foreground">
+                                      Controls whether this agent can suppress later file prompts after one allow-all decision.
+                                    </div>
+                                  </span>
+                                </label>
+                                <div className="grid gap-1">
+                                  <label className="text-xs text-muted-foreground">Fallback file decision</label>
+                                  <select
+                                    value={agentPermissionFileDefaultDecision}
+                                    onChange={(e) => setAgentPermissionFileDefaultDecision(e.target.value as PermissionPolicyAction)}
+                                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                  >
+                                    <option value="prompt">Prompt</option>
+                                    <option value="allow">Allow</option>
+                                    <option value="deny">Deny</option>
+                                  </select>
+                                </div>
+                              </div>
+                              <div className="rounded-md border border-border/50 bg-muted/20 px-3 py-3 space-y-3">
+                                <div className="font-medium text-foreground text-sm">Runtime policy</div>
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                  <div className="grid gap-1">
+                                    <label className="text-xs text-muted-foreground">Default tool decision</label>
+                                    <select
+                                      value={agentPermissionRuntimeDefaultToolDecision}
+                                      onChange={(e) => setAgentPermissionRuntimeDefaultToolDecision(e.target.value as PermissionPolicyAction)}
+                                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                    >
+                                      <option value="prompt">Prompt</option>
+                                      <option value="allow">Allow</option>
+                                      <option value="deny">Deny</option>
+                                    </select>
+                                  </div>
+                                  <div className="grid gap-1">
+                                    <label className="text-xs text-muted-foreground">Default question decision</label>
+                                    <select
+                                      value={agentPermissionRuntimeDefaultQuestionDecision}
+                                      onChange={(e) => setAgentPermissionRuntimeDefaultQuestionDecision(e.target.value as PermissionPolicyAction)}
+                                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                    >
+                                      <option value="prompt">Prompt</option>
+                                      <option value="allow">Allow</option>
+                                      <option value="deny">Deny</option>
+                                    </select>
+                                  </div>
+                                </div>
+                                <div className="grid gap-1">
+                                  <label className="text-xs text-muted-foreground">Allowed tool names</label>
+                                  <textarea
+                                    ref={agentPermissionAllowedToolNamesRef}
+                                    defaultValue={agentPermissionAllowedToolNames}
+                                    onBlur={(e) => {
+                                      if (e.target.value !== agentPermissionAllowedToolNames) {
+                                        setAgentPermissionAllowedToolNames(e.target.value);
+                                      }
+                                    }}
+                                    className="min-h-[84px] rounded-md border border-input bg-background px-3 py-2 font-mono text-xs"
+                                    placeholder="subagent_spawn&#10;build_mode_runtime_start"
+                                    spellCheck={false}
+                                  />
+                                </div>
+                                <div className="rounded-md border border-border/50 bg-background/60 p-3">
+                                  <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                                    Executor override built-ins
+                                    <InfoTip text="Agent-level OpenCode permission overrides only project for the built-ins the runtime can safely override per agent today." />
+                                  </div>
+                                  <div className="mt-1 text-[11px] text-muted-foreground">
+                                    Other tool names here still affect app policy decisions, but executor-level per-agent overrides currently project only for these built-ins.
+                                  </div>
+                                  <div className="mt-3 flex flex-wrap gap-2">
+                                    <span className="rounded-full bg-success/10 px-2.5 py-1 text-[11px] text-success">
+                                      Allow: {agentExecutorDecisionSummary.allow}
+                                    </span>
+                                    <span className="rounded-full bg-destructive/10 px-2.5 py-1 text-[11px] text-destructive">
+                                      Deny: {agentExecutorDecisionSummary.deny}
+                                    </span>
+                                    <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
+                                      Default: {agentExecutorDecisionSummary.default}
+                                    </span>
+                                    <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
+                                      Inherit: {agentExecutorDecisionSummary.inherit}
+                                    </span>
+                                    <span className="rounded-full border border-border/60 bg-background px-2.5 py-1 text-[11px] text-foreground">
+                                      Override: {agentExecutorDecisionSummary.override}
+                                    </span>
+                                  </div>
+                                  <div className="mt-3 grid gap-3">
+                                    {AGENT_EXECUTOR_OVERRIDE_RULES.map((rule) => {
+                                      const selectedDecision = getListedToolDecisionFromSets(
+                                        rule.name,
+                                        agentPermissionAllowedToolNameSet,
+                                        agentPermissionBlockedToolNameSet
+                                      );
+                                      const effectiveState = getCurrentAgentExecutorBuiltInState(rule.name);
+                                      const defaultReason =
+                                        selectedDecision === 'default' && effectiveState.decision === 'deny'
+                                          ? getAgentExecutorDefaultReason(rule.name)
+                                          : null;
+                                      return (
+                                        <div key={`agent-executor-${rule.name}`} className="flex items-start justify-between gap-3 rounded-md border border-border/50 bg-muted/20 px-3 py-2.5">
+                                          <div>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <div className="text-xs font-medium text-foreground">{rule.label}</div>
+                                              <span className={`rounded-full px-2 py-0.5 text-[11px] ${getExecutorDecisionBadgeClass(effectiveState.decision)}`}>
+                                                {effectiveState.decision}
+                                              </span>
+                                              <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                                                {effectiveState.source}
+                                              </span>
+                                            </div>
+                                            <div className="mt-1 text-[11px] text-muted-foreground">{rule.description}</div>
+                                            <div className="mt-1 text-[11px] text-muted-foreground">
+                                              Selector: {selectedDecision === 'default' ? 'inherit' : selectedDecision}
+                                            </div>
+                                            {defaultReason && (
+                                              <div className="mt-1 text-[11px] text-muted-foreground">
+                                                Effective because: {defaultReason}
+                                              </div>
+                                            )}
+                                          </div>
+                                          <select
+                                            value={selectedDecision}
+                                            onChange={(e) => applyAgentExecutorOverrideDecision(rule.name, e.target.value as ListedToolDecision)}
+                                            className="h-8 min-w-[92px] rounded-md border border-input bg-background px-2.5 text-xs"
+                                          >
+                                            <option value="default">Inherit</option>
+                                            <option value="allow">Allow</option>
+                                            <option value="deny">Deny</option>
+                                          </select>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                  {agentExecutorPolicyConflicts.length > 0 && (
+                                    <div className="mt-3 rounded-md border border-warning/30 bg-warning/10 px-3 py-2.5">
+                                      <div className="text-xs font-medium text-foreground">
+                                        Conflicting executor overrides
+                                      </div>
+                                      <div className="mt-1 text-[11px] text-muted-foreground">
+                                        These agent overrides disagree with explicit global built-in rules. The agent override will win for this agent at executor level.
+                                      </div>
+                                      <div className="mt-2 space-y-2 text-[11px] text-muted-foreground">
+                                        {agentExecutorPolicyConflicts.map((conflict) => (
+                                          <div key={`agent-executor-conflict-${conflict.rule}`} className="rounded-md border border-warning/20 bg-background/50 px-2.5 py-2">
+                                            <div>
+                                              <span className="font-medium text-foreground">{conflict.rule}</span>
+                                              {' '}global: <span className="font-medium">{conflict.globalDecision}</span>
+                                              {' '}• agent: <span className="font-medium">{conflict.agentDecision}</span>
+                                            </div>
+                                            <div className="mt-2 flex flex-wrap gap-2">
+                                              <Button
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 text-[11px]"
+                                                onClick={() => applyAgentExecutorOverrideDecision(conflict.ruleName, conflict.globalDecision)}
+                                              >
+                                                Match global
+                                              </Button>
+                                              <Button
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 text-[11px]"
+                                                onClick={() => applyAgentExecutorOverrideDecision(conflict.ruleName, 'default')}
+                                              >
+                                                Reset to inherit
+                                              </Button>
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="grid gap-1">
+                                  <label className="text-xs text-muted-foreground">Blocked tool names</label>
+                                  <textarea
+                                    ref={agentPermissionBlockedToolNamesRef}
+                                    defaultValue={agentPermissionBlockedToolNames}
+                                    onBlur={(e) => {
+                                      if (e.target.value !== agentPermissionBlockedToolNames) {
+                                        setAgentPermissionBlockedToolNames(e.target.value);
+                                      }
+                                    }}
+                                    className="min-h-[84px] rounded-md border border-input bg-background px-3 py-2 font-mono text-xs"
+                                    placeholder="subagent_send"
+                                    spellCheck={false}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            This agent inherits the global permission policy defaults.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className={agentWorkspaceTab === 'automation' ? 'grid min-w-0 gap-3' : 'hidden'}>
+                      <div className="rounded-lg border border-border bg-background/60 p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-3">
+                          <label className="text-xs text-muted-foreground">
+                            Always-on status
+                            <InfoTip text="Marks this agent as available for background connectors, schedules, and heartbeat status reporting. Connector and schedule enablement still stay under their own settings." />
+                          </label>
+                          <label className="flex items-center gap-2 text-xs text-foreground">
+                            <input
+                              type="checkbox"
+                              checked={agentAlwaysOnEnabled}
+                              onChange={(e) => setAgentAlwaysOnEnabled(e.target.checked)}
+                            />
+                            Enable always-on
+                          </label>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Turning this off pauses connector listeners, schedules, and heartbeat activity. It does not erase the heartbeat setting.
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <label className="text-xs text-muted-foreground">
+                            Workboard dispatch
+                            <InfoTip text="When Always-on is enabled, this agent scans selected projects for Ready work items assigned to this agent ID and starts them as background tasks." />
+                          </label>
+                          <label className="flex items-center gap-2 text-xs text-foreground">
+                            <input
+                              type="checkbox"
+                              checked={agentWorkboardDispatchEnabled}
+                              onChange={(e) => setAgentWorkboardDispatchEnabled(e.target.checked)}
+                            />
+                            Enable dispatch
+                          </label>
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {agentAlwaysOnEnabled
+                            ? 'Selected projects are scanned while Always-on is running.'
+                            : 'Requires Always-on to run.'}
+                        </div>
+                        {agentWorkboardDispatchEnabled && (
+                          <div className="grid gap-2">
+                            {workboardDispatchProjects.length === 0 ? (
+                              <div className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+                                No active Workboard projects found.
+                              </div>
+                            ) : (
+                              <div className="grid max-h-40 gap-1 overflow-auto rounded-md border border-border/60 bg-muted/20 p-2">
+                                {workboardDispatchProjects.map((project) => {
+                                  const selected = agentWorkboardDispatchProjectIds.includes(project.id);
+                                  return (
+                                    <label key={project.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs text-foreground hover:bg-background/70">
+                                      <input
+                                        type="checkbox"
+                                        checked={selected}
+                                        onChange={(event) => {
+                                          setAgentWorkboardDispatchProjectIds((prev) => {
+                                            if (event.target.checked) {
+                                              return prev.includes(project.id) ? prev : [...prev, project.id];
+                                            }
+                                            return prev.filter((id) => id !== project.id);
+                                          });
+                                        }}
+                                      />
+                                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: project.color || '#64748b' }} />
+                                      <span className="min-w-0 truncate">{project.name}</span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs text-muted-foreground">
+                            Active Automation Mode
+                            <InfoTip text="Auto-continue work in think/plan/act/observe cycles until complete, max iterations, or timeout." />
+                          </label>
+                          <label className="flex items-center gap-2 text-xs text-foreground">
+                            <input
+                              type="checkbox"
+                              checked={agentLoopEnabled}
+                              onChange={(e) => {
+                                const enabled = e.target.checked;
+                                setAgentLoopEnabled(enabled);
+                                if (!enabled && agentHeartbeatEnabled) {
+                                  setAgentHeartbeatEnabled(false);
+                                }
+                              }}
+                            />
+                            Enable mode
+                          </label>
+                        </div>
+                        {agentLoopEnabled ? (
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="grid gap-1">
+                              <label className="text-xs text-muted-foreground">Max iterations (1-20)</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={20}
+                                key={`agent-loop-max-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                                ref={agentLoopMaxIterationsInputRef}
+                                defaultValue={agentLoopMaxIterations}
+                                onBlur={(e) => setAgentLoopMaxIterations(e.target.value)}
+                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              />
+                            </div>
+                            <div className="grid gap-1">
+                              <label className="text-xs text-muted-foreground">Timeout seconds (15-3600)</label>
+                              <input
+                                type="number"
+                                min={15}
+                                max={3600}
+                                key={`agent-loop-timeout-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                                ref={agentLoopTimeoutInputRef}
+                                defaultValue={agentLoopTimeoutSeconds}
+                                onBlur={(e) => setAgentLoopTimeoutSeconds(e.target.value)}
+                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            Loop disabled. Agent runs one pass per request.
+                          </p>
+                        )}
+                      </div>
+                      <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <label className="text-xs text-muted-foreground">
+                              Heartbeat
+                              <InfoTip text="Run periodic autonomous check-ins for this agent on an interval or at a daily time. The checkbox stores the heartbeat preference; heartbeat only actively runs while Always-on is enabled." />
+                            </label>
+                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] ${agentHeartbeatStatus.className}`}>
+                              {agentHeartbeatStatus.label}
                             </span>
-                          </ButtonTip>
+                          </div>
+                          <label className="flex items-center gap-2 text-xs text-foreground">
+                            <input
+                              type="checkbox"
+                              checked={agentHeartbeatEnabled}
+                              onChange={(e) => {
+                                if (e.target.checked && !agentLoopEnabled) {
+                                  setShowHeartbeatAutomationModeDialog(true);
+                                  return;
+                                }
+                                setAgentHeartbeatEnabled(e.target.checked);
+                              }}
+                            />
+                            Enable heartbeat
+                          </label>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {agentHeartbeatStatus.detail}
+                        </p>
+                        {agentHeartbeatEnabled && !agentAlwaysOnEnabled ? (
+                          <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-3 py-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setAgentAlwaysOnEnabled(true)}
+                            >
+                              Resume heartbeat
+                            </Button>
+                            <span className="text-xs text-amber-700 dark:text-amber-200">
+                              Turns Always-on back on so the saved heartbeat schedule can run.
+                            </span>
+                          </div>
+                        ) : null}
+                        {agentHeartbeatEnabled ? (
+                          <div className="grid gap-3">
+                            <div className="grid gap-1">
+                              <label className="text-xs text-muted-foreground">Schedule mode</label>
+                              <select
+                                value={agentHeartbeatScheduleMode}
+                                onChange={(e) => setAgentHeartbeatScheduleMode(e.target.value === 'daily' ? 'daily' : 'interval')}
+                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              >
+                                <option value="interval">Every N minutes</option>
+                                <option value="daily">Daily at specific time</option>
+                              </select>
+                            </div>
+                            <div className="grid gap-1">
+                              <label className="text-xs text-muted-foreground">
+                                Time zone
+                                <InfoTip text='Use "system" for your device timezone, or an IANA timezone like Europe/London.' />
+                              </label>
+                              <input
+                                type="text"
+                                list="agent-heartbeat-timezone-options"
+                                key={`agent-heartbeat-timezone-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                                ref={agentHeartbeatTimeZoneInputRef}
+                                defaultValue={agentHeartbeatTimeZone}
+                                onBlur={(e) => setAgentHeartbeatTimeZone(e.target.value)}
+                                placeholder="system"
+                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              />
+                              <datalist id="agent-heartbeat-timezone-options">
+                                <option value="system" />
+                                <option value="UTC" />
+                                <option value="Europe/London" />
+                                <option value="Europe/Paris" />
+                                <option value="America/New_York" />
+                                <option value="America/Chicago" />
+                                <option value="America/Los_Angeles" />
+                                <option value="Asia/Tokyo" />
+                                <option value="Asia/Singapore" />
+                                <option value="Australia/Sydney" />
+                              </datalist>
+                            </div>
+                            {agentHeartbeatScheduleMode === 'interval' ? (
+                              <>
+                                <div className="grid gap-1">
+                                  <label className="text-xs text-muted-foreground">Interval</label>
+                                  <select
+                                    key={`agent-heartbeat-interval-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                                    ref={agentHeartbeatIntervalInputRef}
+                                    defaultValue={agentHeartbeatIntervalMinutes}
+                                    onBlur={(e) => setAgentHeartbeatIntervalMinutes(e.target.value)}
+                                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                  >
+                                    <option value="5">Every 5 minutes</option>
+                                    <option value="10">Every 10 minutes</option>
+                                    <option value="30">Every 30 minutes</option>
+                                    <option value="60">Every hour</option>
+                                  </select>
+                                </div>
+                                <div className="flex items-center justify-between rounded-md border border-border/50 bg-muted/20 px-3 py-2">
+                                  <label className="text-xs text-muted-foreground">
+                                    Restrict to active hours
+                                    <InfoTip text="When enabled, heartbeats only run inside this local-time window." />
+                                  </label>
+                                  <label className="flex items-center gap-2 text-xs text-foreground">
+                                    <input
+                                      type="checkbox"
+                                      checked={agentHeartbeatWindowEnabled}
+                                      onChange={(e) => setAgentHeartbeatWindowEnabled(e.target.checked)}
+                                    />
+                                    Enable window
+                                  </label>
+                                </div>
+                                {agentHeartbeatWindowEnabled && (
+                                  <div className="grid gap-3 sm:grid-cols-2">
+                                    <div className="grid gap-1">
+                                      <label className="text-xs text-muted-foreground">Start time</label>
+                                      <input
+                                        type="time"
+                                        key={`agent-heartbeat-window-start-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                                        ref={agentHeartbeatWindowStartInputRef}
+                                        defaultValue={agentHeartbeatWindowStartTime}
+                                        onBlur={(e) => setAgentHeartbeatWindowStartTime(e.target.value)}
+                                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                      />
+                                    </div>
+                                    <div className="grid gap-1">
+                                      <label className="text-xs text-muted-foreground">End time</label>
+                                      <input
+                                        type="time"
+                                        key={`agent-heartbeat-window-end-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                                        ref={agentHeartbeatWindowEndInputRef}
+                                        defaultValue={agentHeartbeatWindowEndTime}
+                                        onBlur={(e) => setAgentHeartbeatWindowEndTime(e.target.value)}
+                                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <div className="grid gap-1">
+                                <label className="text-xs text-muted-foreground">Daily time</label>
+                                <input
+                                  type="time"
+                                  key={`agent-heartbeat-daily-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                                  ref={agentHeartbeatDailyTimeInputRef}
+                                  defaultValue={agentHeartbeatDailyTime}
+                                  onBlur={(e) => setAgentHeartbeatDailyTime(e.target.value)}
+                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                                />
+                              </div>
+                            )}
+                            <div className="grid gap-1">
+                              <label className="text-xs text-muted-foreground">Heartbeat prompt</label>
+                              <textarea
+                                key={`agent-heartbeat-prompt-${agentFormId ?? 'new'}-${agentFormVersion}`}
+                                ref={agentHeartbeatPromptInputRef}
+                                defaultValue={agentHeartbeatPrompt}
+                                onBlur={(e) => setAgentHeartbeatPrompt(e.target.value)}
+                                className="w-full min-h-[80px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            Heartbeat disabled.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className={agentWorkspaceTab === 'learning' ? 'grid min-w-0 gap-3' : 'hidden'}>
+                      <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
+                        <div className="text-xs text-muted-foreground">
+                          Automatic learning
+                          <InfoTip text="Hermes-style learning lets the agent remember useful durable facts and maintain reusable skills after completed tasks. Automatic mode applies high-confidence updates in the background and records history for rollback." />
+                        </div>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <div className="grid gap-1">
+                            <label className="text-xs text-muted-foreground">
+                              Memory writes
+                              <InfoTip text="Automatic writes useful durable memory directly. Ask first stages memory changes for review. Off disables post-task memory learning." />
+                            </label>
+                            <select
+                              value={agentMemoryWriteMode}
+                              onChange={(e) => setAgentMemoryWriteMode(e.target.value as 'automatic' | 'approval' | 'off')}
+                              className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                            >
+                              <option value="automatic">Automatic</option>
+                              <option value="approval">Ask first</option>
+                              <option value="off">Off</option>
+                            </select>
+                          </div>
+                          <div className="grid gap-1">
+                            <label className="text-xs text-muted-foreground">
+                              Skill learning
+                              <InfoTip text="Automatic saves high-confidence reusable skills and curates duplicates/stale generated skills. Ask first stages reusable skill drafts. Off disables post-task skill learning." />
+                            </label>
+                            <select
+                              value={agentSkillAutomationMode}
+                              onChange={(e) => {
+                                const mode = e.target.value as 'automatic' | 'approval' | 'off';
+                                setAgentSkillAutomationMode(mode);
+                              }}
+                              className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                            >
+                              <option value="automatic">Automatic</option>
+                              <option value="approval">Ask first</option>
+                              <option value="off">Off</option>
+                            </select>
+                          </div>
+                        </div>
+                        <ChatRecallSelect value={agentChatRecallMode} onChange={setAgentChatRecallMode} />
+                        <label className="flex items-center gap-2 text-xs text-foreground">
+                          <input
+                            type="checkbox"
+                            checked={agentMemoryNotificationsEnabled}
+                            onChange={(e) => setAgentMemoryNotificationsEnabled(e.target.checked)}
+                          />
+                          Show memory update notifications in task activity
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          Automatic learning runs after completed tasks and does not delay final answers. Low-confidence learning is skipped silently.
+                        </p>
+                      </div>
+                    </div>
+                    <div className={agentWorkspaceTab === 'appearance' ? 'grid min-w-0 gap-3' : 'hidden'}>
+                      <div className="grid min-w-0 grid-cols-1 gap-1">
+                        <label className="text-xs text-muted-foreground">
+                          Avatar
+                          <InfoTip text="Choose a styled avatar, color, or image for this agent." />
+                        </label>
+                        <AgentAvatarPicker
+                          selectedAvatar={agentAvatar}
+                          selectedColor={agentAvatarColor}
+                          selectedImageDataUrl={agentAvatarImageDataUrl}
+                          onAvatarChange={setAgentAvatar}
+                          onColorChange={setAgentAvatarColor}
+                          onImageDataUrlChange={(next) => {
+                            void handleAgentAvatarImageDataUrlChange(next);
+                          }}
+                        />
+                      </div>
+                      <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
+                        <div className="text-xs font-medium text-muted-foreground">
+                          Appearance
+                          <InfoTip text="Optional Chat Mode presentation hints for this agent. Leaving these at defaults keeps the current chat behavior." />
+                        </div>
+                        <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr))]">
+                          <div className="grid min-w-0 grid-cols-1 gap-1">
+                            <label className="text-xs text-muted-foreground">
+                              Avatar frame
+                              <InfoTip text="Changes the decorative frame around this agent's avatar in Chat Mode answer bubbles and agent hover cards. It does not change the actual avatar image." />
+                            </label>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                ref={agentAvatarFrameInputRef}
+                                value={agentAvatarFrame}
+                                onChange={(e) => setAgentAvatarFrame(e.target.value)}
+                                className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              >
+                                {AGENT_AVATAR_FRAME_OPTIONS.map((option) => (
+                                  <option key={option} value={option}>
+                                    {option === 'none' ? 'Default' : option}
+                                  </option>
+                                ))}
+                              </select>
+                              <div
+                                className={`flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden border border-border/70 bg-muted/70 ${getAvatarFrameClass(agentAvatarFrame)}`}
+                                style={{
+                                  backgroundColor: agentAvatarColor ? `${agentAvatarColor}18` : undefined,
+                                  boxShadow: agentAvatarFrame === 'badge' ? `0 0 0 2px ${agentAppearancePreviewAccentColor}55` : undefined,
+                                }}
+                                title={`Avatar frame preview: ${agentAvatarFrame === 'none' ? 'Default' : agentAvatarFrame}`}
+                              >
+                                <AgentAvatarIcon
+                                  avatar={agentAvatar}
+                                  color={agentAvatarColor || agentAppearancePreviewAccentColor}
+                                  imageDataUrl={agentAvatarImageDataUrl}
+                                  className={(agentAvatarImageDataUrl || isAgentCharacterAvatar(agentAvatar)) ? 'h-full w-full' : 'h-5 w-5'}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                          <div className="grid min-w-0 grid-cols-1 gap-1">
+                            <label className="text-xs text-muted-foreground">
+                              Accent color
+                              <InfoTip text="Sets this agent's visual accent color for agent-specific chat UI such as badges, frames, and subtle highlights. It does not affect the model or tools." />
+                            </label>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="color"
+                                value={agentAppearancePreviewAccentColor}
+                                onChange={(e) => setAgentAppearanceAccentColor(e.target.value)}
+                                className="h-9 w-11 shrink-0 rounded-md border border-input bg-background p-1"
+                                aria-label="Choose accent color"
+                              />
+                              <input
+                                ref={agentAppearanceAccentColorInputRef}
+                                type="text"
+                                value={agentAppearanceAccentColor}
+                                onChange={(e) => setAgentAppearanceAccentColor(e.target.value)}
+                                placeholder="#38bdf8"
+                                className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              {AGENT_ACCENT_SWATCHES.map((color) => {
+                                const selected = agentAppearanceAccentColor.trim().toLowerCase() === color.toLowerCase();
+                                return (
+                                  <button
+                                    key={color}
+                                    type="button"
+                                    className={`flex h-6 w-6 items-center justify-center rounded-full border transition-transform hover:scale-110 focus:outline-none focus:ring-2 focus:ring-ring/50 ${
+                                      selected ? 'border-foreground' : 'border-border'
+                                    }`}
+                                    style={{ backgroundColor: color }}
+                                    title={`Use ${color}`}
+                                    aria-label={`Use accent color ${color}`}
+                                    onClick={() => setAgentAppearanceAccentColor(color)}
+                                  >
+                                    {selected ? <Check className="h-3.5 w-3.5 text-white drop-shadow" /> : null}
+                                  </button>
+                                );
+                              })}
+                              <button
+                                type="button"
+                                className="ml-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                                onClick={() => setAgentAppearanceAccentColor('')}
+                              >
+                                Default
+                              </button>
+                            </div>
+                          </div>
+                          <div className="grid min-w-0 grid-cols-1 gap-1">
+                            <label className="text-xs text-muted-foreground">
+                              Answer style
+                              <InfoTip text="Changes the visual treatment of this agent's answer bubbles where supported. It is appearance-only and does not change the answer content." />
+                            </label>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                ref={agentAnswerStyleInputRef}
+                                value={agentAnswerStyle}
+                                onChange={(e) => setAgentAnswerStyle(e.target.value)}
+                                className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              >
+                                {AGENT_ANSWER_STYLE_OPTIONS.map((option) => (
+                                  <option key={option} value={option}>
+                                    {option === 'balanced' ? 'Default' : option}
+                                  </option>
+                                ))}
+                              </select>
+                              <div
+                                className={`w-28 shrink-0 rounded-xl border bg-card text-card-foreground ${getAnswerStylePreviewClass(agentAnswerStyle)}`}
+                                style={{
+                                  borderColor: `${agentAppearancePreviewAccentColor}55`,
+                                  boxShadow: agentAnswerStyle === 'playful' ? `0 10px 28px ${agentAppearancePreviewAccentColor}22` : undefined,
+                                }}
+                                title={`Answer style preview: ${agentAnswerStyle === 'balanced' ? 'Default' : agentAnswerStyle}`}
+                              >
+                                <div className="truncate font-semibold">Answer</div>
+                                <div className="mt-0.5 h-1 w-16 rounded-full bg-muted-foreground/25" />
+                              </div>
+                            </div>
+                          </div>
+                          <div className="grid min-w-0 grid-cols-1 gap-1">
+                            <label className="text-xs text-muted-foreground">
+                              Chat background
+                              <InfoTip text="Chooses the Chat Mode background for this agent. If no background is set, the normal theme background is used. It only changes the chat area background." />
+                            </label>
+                            <Popover>
+                              <PopoverTrigger asChild>
+                                <button
+                                  type="button"
+                                  className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-md border border-input bg-background px-3 py-2 text-left text-sm transition-colors hover:border-primary/45 hover:bg-muted/40"
+                                >
+                                  <span className="flex min-w-0 items-center gap-3">
+                                    {selectedAgentChatBackground ? (
+                                      <img
+                                        src={selectedAgentChatBackground.src}
+                                        alt=""
+                                        className="h-8 w-12 shrink-0 rounded-md border border-border object-cover"
+                                      />
+                                    ) : (
+                                      <span className="h-8 w-12 shrink-0 rounded-md border border-border bg-gradient-to-br from-background via-muted/50 to-background" />
+                                    )}
+                                    <span className="min-w-0">
+                                      <span className="block truncate font-medium text-foreground">
+                                        {selectedAgentChatBackground?.label || 'Default theme'}
+                                      </span>
+                                      <span className="block truncate text-xs text-muted-foreground">
+                                        {selectedAgentChatBackground ? 'Agent-specific chat background' : 'Uses the normal dark or light theme background'}
+                                      </span>
+                                    </span>
+                                  </span>
+                                  <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                                </button>
+                              </PopoverTrigger>
+                              <PopoverContent
+                                align="start"
+                                sideOffset={8}
+                                collisionPadding={12}
+                                className="w-[420px] overflow-hidden p-0"
+                                style={{ maxHeight: 'min(520px, calc(var(--radix-popover-content-available-height) - 8px))' }}
+                              >
+                                <div className="flex max-h-[inherit] flex-col p-3">
+                                  <div className="mb-3 shrink-0">
+                                    <div className="text-sm font-semibold text-foreground">Agent chat background</div>
+                                    <p className="mt-0.5 text-xs text-muted-foreground">
+                                      Choose a background for this agent. The chat bubbles stay unchanged.
+                                    </p>
+                                  </div>
+                                  <div className="min-h-0 overflow-y-auto pr-1">
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => setAgentChatBackgroundId(DEFAULT_CHAT_BACKGROUND_ID)}
+                                        className={`group relative overflow-hidden rounded-lg border p-2 text-left transition-colors ${
+                                          agentChatBackgroundId === DEFAULT_CHAT_BACKGROUND_ID
+                                            ? 'border-primary/60 bg-primary/10'
+                                            : 'border-border bg-background hover:border-primary/40'
+                                        }`}
+                                      >
+                                        <div className="mb-2 h-20 rounded-md border border-border/70 bg-gradient-to-br from-background via-muted/40 to-background" />
+                                        <div className="text-xs font-medium text-foreground">Default theme</div>
+                                        <div className="text-[11px] text-muted-foreground">Dark or light theme background</div>
+                                        {agentChatBackgroundId === DEFAULT_CHAT_BACKGROUND_ID ? (
+                                          <span className="absolute right-2 top-2 rounded-full bg-primary p-1 text-primary-foreground">
+                                            <Check className="h-3 w-3" />
+                                          </span>
+                                        ) : null}
+                                      </button>
+                                      {CHAT_BACKGROUNDS.map((background) => {
+                                        const selected = agentChatBackgroundId === background.id;
+                                        return (
+                                          <button
+                                            key={background.id}
+                                            type="button"
+                                            onClick={() => setAgentChatBackgroundId(background.id)}
+                                            className={`group relative overflow-hidden rounded-lg border p-2 text-left transition-colors ${
+                                              selected
+                                                ? 'border-primary/60 bg-primary/10'
+                                                : 'border-border bg-background hover:border-primary/40'
+                                            }`}
+                                            title={background.label}
+                                          >
+                                            <img
+                                              src={background.src}
+                                              alt={background.label}
+                                              className="mb-2 h-20 w-full rounded-md border border-border/70 object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                                              loading="lazy"
+                                            />
+                                            <div className="truncate text-xs font-medium text-foreground">{background.label}</div>
+                                            {selected ? (
+                                              <span className="absolute right-2 top-2 rounded-full bg-primary p-1 text-primary-foreground">
+                                                <Check className="h-3 w-3" />
+                                              </span>
+                                            ) : null}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                </div>
+                              </PopoverContent>
+                            </Popover>
+                          </div>
+                          <div className="grid min-w-0 grid-cols-1 gap-1">
+                            <label className="text-xs text-muted-foreground">
+                              Presence animation
+                              <InfoTip text="Controls how much animation appears for this agent's factual working states, such as thinking, searching, or writing. Reduced-motion settings still take priority." />
+                            </label>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                ref={agentPresenceAnimationInputRef}
+                                value={agentPresenceAnimation}
+                                onChange={(e) => setAgentPresenceAnimation(e.target.value)}
+                                className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              >
+                                {AGENT_PRESENCE_ANIMATION_OPTIONS.map((option) => (
+                                  <option key={option} value={option}>
+                                    {option === 'none' ? 'Default' : option}
+                                  </option>
+                                ))}
+                              </select>
+                              <div
+                                className="flex h-10 w-28 shrink-0 items-center gap-2 rounded-xl border border-border/70 bg-card px-2 text-card-foreground"
+                                title={`Presence animation preview: ${agentPresenceAnimation === 'none' ? 'Default' : agentPresenceAnimation}`}
+                              >
+                                <span
+                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border/60 bg-muted/60 ${getPresenceAnimationPreviewClass(agentPresenceAnimation)}`}
+                                  style={{
+                                    color: agentAppearancePreviewAccentColor,
+                                    boxShadow: agentPresenceAnimation === 'glow' ? `0 0 16px ${agentAppearancePreviewAccentColor}66` : undefined,
+                                  }}
+                                >
+                                  <Sparkles className="h-3 w-3" />
+                                </span>
+                                <span className="min-w-0 truncate text-[11px] font-semibold">
+                                  {agentPresenceAnimation === 'typing' ? 'Typing...' : 'Working'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="grid min-w-0 grid-cols-1 gap-1">
+                            <label className="text-xs text-muted-foreground">
+                              Agent reactions
+                              <InfoTip text="Chooses how many verified reaction badges can appear under this agent's answers. These badges only use confirmed app events, such as sources found, files linked, memory updated, or task done." />
+                            </label>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                ref={agentReactionModeInputRef}
+                                value={agentReactionMode}
+                                onChange={(e) => setAgentReactionMode(e.target.value as AgentReactionModeOption)}
+                                className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                              >
+                                {AGENT_REACTION_MODE_OPTIONS.map((option) => (
+                                  <option key={option} value={option}>
+                                    {option === 'off'
+                                      ? 'Off'
+                                      : option === 'minimal'
+                                        ? 'Minimal'
+                                        : option === 'standard'
+                                          ? 'Standard'
+                                          : 'Playful'}
+                                  </option>
+                                ))}
+                              </select>
+                              <div
+                                className="flex h-10 w-28 shrink-0 items-center gap-2 rounded-xl border border-border/70 bg-card px-2 text-card-foreground"
+                                title={`Agent reactions preview: ${agentReactionMode}`}
+                              >
+                                <span
+                                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border/60 bg-muted/60"
+                                  style={{ color: agentAppearancePreviewAccentColor }}
+                                >
+                                  <Sparkles className="h-3 w-3" />
+                                </span>
+                                <span className="min-w-0 truncate text-[11px] font-semibold">
+                                  {agentReactionMode === 'off' ? 'Hidden' : `${agentReactionMode[0].toUpperCase()}${agentReactionMode.slice(1)}`}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <label className="flex items-center gap-2 self-end rounded-md border border-border/60 bg-background px-3 py-2 text-xs text-foreground">
+                            <input
+                              ref={agentShowAvatarOnAnswersInputRef}
+                              type="checkbox"
+                              checked={agentShowAvatarOnAnswers}
+                              onChange={(e) => setAgentShowAvatarOnAnswers(e.target.checked)}
+                            />
+                            <span>
+                              Show avatar on answers
+                              <InfoTip text="Shows this agent's avatar at the top of answer bubbles. If turned off, answers stay more compact and the avatar can be re-enabled from the answer controls." />
+                            </span>
+                          </label>
                         </div>
                       </div>
                     </div>
-                  );})
+
+                  </div>
                 )}
-              </div>
-              {(chatToolCompatibilityResult || chatToolCompatibilityError) && (
+              />
+            )}
+            {!agentBuilderExpanded && !creatingAgentProfile && (
+              <div className="mt-3 space-y-3">
+                {agentBuilderStatus && <p role="status" className="text-sm text-success">{agentBuilderStatus}</p>}
+              {compatibilityAgentId === workspaceAgent?.id && (chatToolCompatibilityResult || chatToolCompatibilityError) && (
                 <div className="rounded-lg border border-border/70 bg-background/70 p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -18478,32 +15214,41 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                   )}
                 </div>
               )}
-              {agentError && <p className="text-xs text-destructive">{agentError}</p>}
+              {!agentFormId && agentError && <p className="text-xs text-destructive">{agentError}</p>}
             </div>
 
+            )}
+            {agentBuilderExpanded && (
             <div className="mt-4 space-y-4 rounded-lg border border-border bg-card/80 p-4 sm:p-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="font-medium text-foreground">
                     Agent Builder
-                    <InfoTip text="Guided setup for a normal saved agent profile. The full agent settings editor below remains available for detailed changes." />
+                    <InfoTip text="Guided setup for a normal saved agent profile. Choose the full editor for detailed settings." />
                   </div>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Create a Hermes-style agent step by step, or clone visible settings from an existing agent.
+                    Create an agent step by step, or clone visible settings from an existing agent.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="sm" variant="outline" onClick={() => resetAgentBuilderDraft()}>
                     Reset builder
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => setAgentBuilderExpanded((prev) => !prev)}>
-                    {agentBuilderExpanded ? 'Collapse' : 'Open builder'}
+                  <Button size="sm" variant="outline" disabled={agentBuilderSaving} onClick={() => {
+                    resetAgentForm();
+                    setAgentWorkspaceTab('overview');
+                    setBuilderPaused(true);
+                    setCreatingAgentProfile(true);
+                    setAgentBuilderExpanded(false);
+                  }}>Full editor</Button>
+                  <Button size="sm" variant="outline" disabled={agentBuilderSaving} onClick={() => {
+                    setBuilderPaused(true);
+                    setAgentBuilderExpanded(false);
+                  }}>
+                    Back to agents
                   </Button>
                 </div>
               </div>
-
-              {agentBuilderExpanded && (
-                <>
                   <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
                     {AGENT_BUILDER_STEPS.map((step, index) => {
                       const active = index === agentBuilderStepIndex;
@@ -18780,30 +15525,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                             Use on-demand discovery
                           </label>
                         </div>
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          {AGENT_BUILDER_TOOLSET_OPTIONS.map((option) => {
-                            const selected = agentBuilderToolsetIds.includes(option.id);
-                            return (
-                              <label
-                                key={option.id}
-                                className={`flex items-start gap-3 rounded-md border px-3 py-2 text-sm ${
-                                  selected ? 'border-primary/50 bg-primary/10' : 'border-border/60 bg-background'
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={selected}
-                                  onChange={(e) => toggleAgentBuilderToolset(option.id, e.target.checked)}
-                                  className="mt-0.5"
-                                />
-                                <span>
-                                  <span className="block font-medium text-foreground">{option.label}</span>
-                                  <span className="mt-0.5 block text-xs text-muted-foreground">{option.description}</span>
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </div>
+                        <AgentToolsetPicker ids={agentBuilderToolsetIds} onChange={setAgentBuilderToolsetIds} />
                       </div>
                     )}
 
@@ -19146,9 +15868,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                       </Button>
                     </div>
                   </div>
-                </>
-              )}
             </div>
+            )}
 
             <div className="mt-4 rounded-lg border border-border bg-card p-5 space-y-3">
               <div className="flex items-center justify-between gap-3">
@@ -19322,1530 +16043,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               </div>
             </div>
 
-            <div className="mt-4 rounded-lg border border-border bg-card p-5 space-y-4">
-              <div className="font-medium text-foreground">
-                {agentFormId ? 'Edit agent' : 'Create a new agent'}
-              </div>
-              <div className="grid gap-3">
-                <div className="grid gap-1">
-                  <label className="text-xs text-muted-foreground">
-                    Agent name
-                    <InfoTip text="Display name for this agent." />
-                  </label>
-                  <input
-                    type="text"
-                    key={`agent-name-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                    ref={agentNameInputRef}
-                    defaultValue={agentName}
-                    onBlur={(e) => setAgentName(e.target.value)}
-                    placeholder="Agent name"
-                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  />
-                </div>
-                <div className="grid gap-1">
-                  <label className="text-xs text-muted-foreground">
-                    Role name
-                    <InfoTip text="Optional role label shown beneath the agent name in switchers and settings." />
-                  </label>
-                  <input
-                    type="text"
-                    key={`agent-role-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                    ref={agentRoleNameInputRef}
-                    defaultValue={agentRoleName}
-                    onBlur={(e) => setAgentRoleName(e.target.value)}
-                    placeholder="e.g. Planner, Researcher, Developer"
-                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  />
-                </div>
-                <div className="grid gap-1">
-                  <label className="text-xs text-muted-foreground">
-                    Avatar
-                    <InfoTip text="Choose a styled avatar, color, or image for this agent." />
-                  </label>
-                  <AgentAvatarPicker
-                    selectedAvatar={agentAvatar}
-                    selectedColor={agentAvatarColor}
-                    selectedImageDataUrl={agentAvatarImageDataUrl}
-                    onAvatarChange={setAgentAvatar}
-                    onColorChange={setAgentAvatarColor}
-                    onImageDataUrlChange={(next) => {
-                      void handleAgentAvatarImageDataUrlChange(next);
-                    }}
-                  />
-                </div>
-                <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
-                  <div className="text-xs font-medium text-muted-foreground">
-                    Appearance
-                    <InfoTip text="Optional Chat Mode presentation hints for this agent. Leaving these at defaults keeps the current chat behavior." />
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="grid gap-1">
-                      <label className="text-xs text-muted-foreground">
-                        Avatar frame
-                        <InfoTip text="Changes the decorative frame around this agent's avatar in Chat Mode answer bubbles and agent hover cards. It does not change the actual avatar image." />
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <select
-                          ref={agentAvatarFrameInputRef}
-                          value={agentAvatarFrame}
-                          onChange={(e) => setAgentAvatarFrame(e.target.value)}
-                          className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        >
-                          {AGENT_AVATAR_FRAME_OPTIONS.map((option) => (
-                            <option key={option} value={option}>
-                              {option === 'none' ? 'Default' : option}
-                            </option>
-                          ))}
-                        </select>
-                        <div
-                          className={`flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden border border-border/70 bg-muted/70 ${getAvatarFrameClass(agentAvatarFrame)}`}
-                          style={{
-                            backgroundColor: agentAvatarColor ? `${agentAvatarColor}18` : undefined,
-                            boxShadow: agentAvatarFrame === 'badge' ? `0 0 0 2px ${agentAppearancePreviewAccentColor}55` : undefined,
-                          }}
-                          title={`Avatar frame preview: ${agentAvatarFrame === 'none' ? 'Default' : agentAvatarFrame}`}
-                        >
-                          <AgentAvatarIcon
-                            avatar={agentAvatar}
-                            color={agentAvatarColor || agentAppearancePreviewAccentColor}
-                            imageDataUrl={agentAvatarImageDataUrl}
-                            className={(agentAvatarImageDataUrl || isAgentCharacterAvatar(agentAvatar)) ? 'h-full w-full' : 'h-5 w-5'}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                    <div className="grid gap-1">
-                      <label className="text-xs text-muted-foreground">
-                        Accent color
-                        <InfoTip text="Sets this agent's visual accent color for agent-specific chat UI such as badges, frames, and subtle highlights. It does not affect the model or tools." />
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="color"
-                          value={agentAppearancePreviewAccentColor}
-                          onChange={(e) => setAgentAppearanceAccentColor(e.target.value)}
-                          className="h-9 w-11 shrink-0 rounded-md border border-input bg-background p-1"
-                          aria-label="Choose accent color"
-                        />
-                        <input
-                          ref={agentAppearanceAccentColorInputRef}
-                          type="text"
-                          value={agentAppearanceAccentColor}
-                          onChange={(e) => setAgentAppearanceAccentColor(e.target.value)}
-                          placeholder="#38bdf8"
-                          className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                        {AGENT_ACCENT_SWATCHES.map((color) => {
-                          const selected = agentAppearanceAccentColor.trim().toLowerCase() === color.toLowerCase();
-                          return (
-                            <button
-                              key={color}
-                              type="button"
-                              className={`flex h-6 w-6 items-center justify-center rounded-full border transition-transform hover:scale-110 focus:outline-none focus:ring-2 focus:ring-ring/50 ${
-                                selected ? 'border-foreground' : 'border-border'
-                              }`}
-                              style={{ backgroundColor: color }}
-                              title={`Use ${color}`}
-                              aria-label={`Use accent color ${color}`}
-                              onClick={() => setAgentAppearanceAccentColor(color)}
-                            >
-                              {selected ? <Check className="h-3.5 w-3.5 text-white drop-shadow" /> : null}
-                            </button>
-                          );
-                        })}
-                        <button
-                          type="button"
-                          className="ml-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                          onClick={() => setAgentAppearanceAccentColor('')}
-                        >
-                          Default
-                        </button>
-                      </div>
-                    </div>
-                    <div className="grid gap-1">
-                      <label className="text-xs text-muted-foreground">
-                        Answer style
-                        <InfoTip text="Changes the visual treatment of this agent's answer bubbles where supported. It is appearance-only and does not change the answer content." />
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <select
-                          ref={agentAnswerStyleInputRef}
-                          value={agentAnswerStyle}
-                          onChange={(e) => setAgentAnswerStyle(e.target.value)}
-                          className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        >
-                          {AGENT_ANSWER_STYLE_OPTIONS.map((option) => (
-                            <option key={option} value={option}>
-                              {option === 'balanced' ? 'Default' : option}
-                            </option>
-                          ))}
-                        </select>
-                        <div
-                          className={`w-28 shrink-0 rounded-xl border bg-card text-card-foreground ${getAnswerStylePreviewClass(agentAnswerStyle)}`}
-                          style={{
-                            borderColor: `${agentAppearancePreviewAccentColor}55`,
-                            boxShadow: agentAnswerStyle === 'playful' ? `0 10px 28px ${agentAppearancePreviewAccentColor}22` : undefined,
-                          }}
-                          title={`Answer style preview: ${agentAnswerStyle === 'balanced' ? 'Default' : agentAnswerStyle}`}
-                        >
-                          <div className="truncate font-semibold">Answer</div>
-                          <div className="mt-0.5 h-1 w-16 rounded-full bg-muted-foreground/25" />
-                        </div>
-                      </div>
-                    </div>
-                    <div className="grid gap-1">
-                      <label className="text-xs text-muted-foreground">
-                        Chat background
-                        <InfoTip text="Chooses the Chat Mode background for this agent. If no background is set, the normal theme background is used. It only changes the chat area background." />
-                      </label>
-                      <Popover>
-                        <PopoverTrigger asChild>
-                          <button
-                            type="button"
-                            className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-md border border-input bg-background px-3 py-2 text-left text-sm transition-colors hover:border-primary/45 hover:bg-muted/40"
-                          >
-                            <span className="flex min-w-0 items-center gap-3">
-                              {selectedAgentChatBackground ? (
-                                <img
-                                  src={selectedAgentChatBackground.src}
-                                  alt=""
-                                  className="h-8 w-12 shrink-0 rounded-md border border-border object-cover"
-                                />
-                              ) : (
-                                <span className="h-8 w-12 shrink-0 rounded-md border border-border bg-gradient-to-br from-background via-muted/50 to-background" />
-                              )}
-                              <span className="min-w-0">
-                                <span className="block truncate font-medium text-foreground">
-                                  {selectedAgentChatBackground?.label || 'Default theme'}
-                                </span>
-                                <span className="block truncate text-xs text-muted-foreground">
-                                  {selectedAgentChatBackground ? 'Agent-specific chat background' : 'Uses the normal dark or light theme background'}
-                                </span>
-                              </span>
-                            </span>
-                            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                          </button>
-                        </PopoverTrigger>
-                        <PopoverContent
-                          align="start"
-                          sideOffset={8}
-                          collisionPadding={12}
-                          className="w-[420px] overflow-hidden p-0"
-                          style={{ maxHeight: 'min(520px, calc(var(--radix-popover-content-available-height) - 8px))' }}
-                        >
-                          <div className="flex max-h-[inherit] flex-col p-3">
-                            <div className="mb-3 shrink-0">
-                              <div className="text-sm font-semibold text-foreground">Agent chat background</div>
-                              <p className="mt-0.5 text-xs text-muted-foreground">
-                                Choose a background for this agent. The chat bubbles stay unchanged.
-                              </p>
-                            </div>
-                            <div className="min-h-0 overflow-y-auto pr-1">
-                              <div className="grid grid-cols-2 gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setAgentChatBackgroundId(DEFAULT_CHAT_BACKGROUND_ID)}
-                                  className={`group relative overflow-hidden rounded-lg border p-2 text-left transition-colors ${
-                                    agentChatBackgroundId === DEFAULT_CHAT_BACKGROUND_ID
-                                      ? 'border-primary/60 bg-primary/10'
-                                      : 'border-border bg-background hover:border-primary/40'
-                                  }`}
-                                >
-                                  <div className="mb-2 h-20 rounded-md border border-border/70 bg-gradient-to-br from-background via-muted/40 to-background" />
-                                  <div className="text-xs font-medium text-foreground">Default theme</div>
-                                  <div className="text-[11px] text-muted-foreground">Dark or light theme background</div>
-                                  {agentChatBackgroundId === DEFAULT_CHAT_BACKGROUND_ID ? (
-                                    <span className="absolute right-2 top-2 rounded-full bg-primary p-1 text-primary-foreground">
-                                      <Check className="h-3 w-3" />
-                                    </span>
-                                  ) : null}
-                                </button>
-                                {CHAT_BACKGROUNDS.map((background) => {
-                                  const selected = agentChatBackgroundId === background.id;
-                                  return (
-                                    <button
-                                      key={background.id}
-                                      type="button"
-                                      onClick={() => setAgentChatBackgroundId(background.id)}
-                                      className={`group relative overflow-hidden rounded-lg border p-2 text-left transition-colors ${
-                                        selected
-                                          ? 'border-primary/60 bg-primary/10'
-                                          : 'border-border bg-background hover:border-primary/40'
-                                      }`}
-                                      title={background.label}
-                                    >
-                                      <img
-                                        src={background.src}
-                                        alt={background.label}
-                                        className="mb-2 h-20 w-full rounded-md border border-border/70 object-cover transition-transform duration-200 group-hover:scale-[1.02]"
-                                        loading="lazy"
-                                      />
-                                      <div className="truncate text-xs font-medium text-foreground">{background.label}</div>
-                                      {selected ? (
-                                        <span className="absolute right-2 top-2 rounded-full bg-primary p-1 text-primary-foreground">
-                                          <Check className="h-3 w-3" />
-                                        </span>
-                                      ) : null}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          </div>
-                        </PopoverContent>
-                      </Popover>
-                    </div>
-                    <div className="grid gap-1">
-                      <label className="text-xs text-muted-foreground">
-                        Presence animation
-                        <InfoTip text="Controls how much animation appears for this agent's factual working states, such as thinking, searching, or writing. Reduced-motion settings still take priority." />
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <select
-                          ref={agentPresenceAnimationInputRef}
-                          value={agentPresenceAnimation}
-                          onChange={(e) => setAgentPresenceAnimation(e.target.value)}
-                          className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        >
-                          {AGENT_PRESENCE_ANIMATION_OPTIONS.map((option) => (
-                            <option key={option} value={option}>
-                              {option === 'none' ? 'Default' : option}
-                            </option>
-                          ))}
-                        </select>
-                        <div
-                          className="flex h-10 w-28 shrink-0 items-center gap-2 rounded-xl border border-border/70 bg-card px-2 text-card-foreground"
-                          title={`Presence animation preview: ${agentPresenceAnimation === 'none' ? 'Default' : agentPresenceAnimation}`}
-                        >
-                          <span
-                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border/60 bg-muted/60 ${getPresenceAnimationPreviewClass(agentPresenceAnimation)}`}
-                            style={{
-                              color: agentAppearancePreviewAccentColor,
-                              boxShadow: agentPresenceAnimation === 'glow' ? `0 0 16px ${agentAppearancePreviewAccentColor}66` : undefined,
-                            }}
-                          >
-                            <Sparkles className="h-3 w-3" />
-                          </span>
-                          <span className="min-w-0 truncate text-[11px] font-semibold">
-                            {agentPresenceAnimation === 'typing' ? 'Typing...' : 'Working'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="grid gap-1">
-                      <label className="text-xs text-muted-foreground">
-                        Agent reactions
-                        <InfoTip text="Chooses how many verified reaction badges can appear under this agent's answers. These badges only use confirmed app events, such as sources found, files linked, memory updated, or task done." />
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <select
-                          ref={agentReactionModeInputRef}
-                          value={agentReactionMode}
-                          onChange={(e) => setAgentReactionMode(e.target.value as AgentReactionModeOption)}
-                          className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        >
-                          {AGENT_REACTION_MODE_OPTIONS.map((option) => (
-                            <option key={option} value={option}>
-                              {option === 'off'
-                                ? 'Off'
-                                : option === 'minimal'
-                                  ? 'Minimal'
-                                  : option === 'standard'
-                                    ? 'Standard'
-                                    : 'Playful'}
-                            </option>
-                          ))}
-                        </select>
-                        <div
-                          className="flex h-10 w-28 shrink-0 items-center gap-2 rounded-xl border border-border/70 bg-card px-2 text-card-foreground"
-                          title={`Agent reactions preview: ${agentReactionMode}`}
-                        >
-                          <span
-                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border/60 bg-muted/60"
-                            style={{ color: agentAppearancePreviewAccentColor }}
-                          >
-                            <Sparkles className="h-3 w-3" />
-                          </span>
-                          <span className="min-w-0 truncate text-[11px] font-semibold">
-                            {agentReactionMode === 'off' ? 'Hidden' : `${agentReactionMode[0].toUpperCase()}${agentReactionMode.slice(1)}`}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                    <label className="flex items-center gap-2 self-end rounded-md border border-border/60 bg-background px-3 py-2 text-xs text-foreground">
-                      <input
-                        ref={agentShowAvatarOnAnswersInputRef}
-                        type="checkbox"
-                        checked={agentShowAvatarOnAnswers}
-                        onChange={(e) => setAgentShowAvatarOnAnswers(e.target.checked)}
-                      />
-                      <span>
-                        Show avatar on answers
-                        <InfoTip text="Shows this agent's avatar at the top of answer bubbles. If turned off, answers stay more compact and the avatar can be re-enabled from the answer controls." />
-                      </span>
-                    </label>
-                  </div>
-                </div>
-                <div className="grid gap-1">
-                  <label className="text-xs text-muted-foreground">
-                    Description
-                    <InfoTip text="Optional description shown in settings." />
-                  </label>
-                  <input
-                    type="text"
-                    key={`agent-description-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                    ref={agentDescriptionInputRef}
-                    defaultValue={agentDescription}
-                    onBlur={(e) => setAgentDescription(e.target.value)}
-                    placeholder="Short description (optional)"
-                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  />
-                </div>
-                <div className="rounded-lg border border-border bg-background/60 p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <label className="text-xs text-muted-foreground">
-                      Always-on status
-                      <InfoTip text="Marks this agent as available for background connectors, schedules, and heartbeat status reporting. Connector and schedule enablement still stay under their own settings." />
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={agentAlwaysOnEnabled}
-                        onChange={(e) => setAgentAlwaysOnEnabled(e.target.checked)}
-                      />
-                      Enable always-on
-                    </label>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Turning this off pauses connector listeners, schedules, and heartbeat activity. It does not erase the heartbeat setting.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <label className="text-xs text-muted-foreground">
-                      Workboard dispatch
-                      <InfoTip text="When Always-on is enabled, this agent scans selected projects for Ready work items assigned to this agent ID and starts them as background tasks." />
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={agentWorkboardDispatchEnabled}
-                        onChange={(e) => setAgentWorkboardDispatchEnabled(e.target.checked)}
-                      />
-                      Enable dispatch
-                    </label>
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    {agentAlwaysOnEnabled
-                      ? 'Selected projects are scanned while Always-on is running.'
-                      : 'Requires Always-on to run.'}
-                  </div>
-                  {agentWorkboardDispatchEnabled && (
-                    <div className="grid gap-2">
-                      {workboardDispatchProjects.length === 0 ? (
-                        <div className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-                          No active Workboard projects found.
-                        </div>
-                      ) : (
-                        <div className="grid max-h-40 gap-1 overflow-auto rounded-md border border-border/60 bg-muted/20 p-2">
-                          {workboardDispatchProjects.map((project) => {
-                            const selected = agentWorkboardDispatchProjectIds.includes(project.id);
-                            return (
-                              <label key={project.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs text-foreground hover:bg-background/70">
-                                <input
-                                  type="checkbox"
-                                  checked={selected}
-                                  onChange={(event) => {
-                                    setAgentWorkboardDispatchProjectIds((prev) => {
-                                      if (event.target.checked) {
-                                        return prev.includes(project.id) ? prev : [...prev, project.id];
-                                      }
-                                      return prev.filter((id) => id !== project.id);
-                                    });
-                                  }}
-                                />
-                                <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: project.color || '#64748b' }} />
-                                <span className="min-w-0 truncate">{project.name}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-                <div className="rounded-lg border border-border bg-background/60 p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <label className="text-xs text-muted-foreground">
-                      Use on-demand tool discovery
-                      <InfoTip text="On-demand tool discovery reduces tool/context clutter and lets the agent enable research, coding, Build runtime, desktop, or custom tools as the task requires. If a newly enabled MCP tool needs loading, Open Deskmate reloads it automatically and continues when possible. Turn this off to expose the normal full tool set from the start." />
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={agentDeferredToolDiscoveryEnabled}
-                        onChange={(e) => setAgentDeferredToolDiscoveryEnabled(e.target.checked)}
-                      />
-                      Use on-demand discovery
-                    </label>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Start tasks with a smaller core tool set. The agent can search for and enable extra toolsets only when needed, and each enablement is logged in Search & Audit.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs text-muted-foreground">
-                      Model routing
-                      <InfoTip text="Override provider/model for this agent, or inherit the global model." />
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={agentModelOverrideEnabled}
-                        onChange={(e) => {
-                          const enabled = e.target.checked;
-                          setAgentModelOverrideEnabled(enabled);
-                          if (enabled && !readAgentModelTextFields().modelId.trim()) {
-                            applyAgentModelForm(selectedModel ?? AGENT_FALLBACK_MODEL);
-                          }
-                        }}
-                      />
-                      Override global model
-                    </label>
-                  </div>
-                  {!agentModelOverrideEnabled && (
-                    <p className="text-xs text-muted-foreground">
-                      Using global default: {formatSelectedModelLabel(selectedModel)}
-                    </p>
-                  )}
-                  {agentModelOverrideEnabled && (
-                    <div className="grid gap-3">
-                      <div className="grid gap-1">
-                        <label className="text-xs text-muted-foreground">Provider</label>
-                        <select
-                          value={agentModelProvider}
-                          onChange={(e) => handleAgentModelProviderChange(e.target.value as ProviderType)}
-                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        >
-                          {modelProviders
-                            .filter((entry) => entry.id !== 'ollama')
-                            .map((entry) => (
-                              <option key={entry.id} value={entry.id}>
-                                {entry.name} (Agent)
-                              </option>
-                            ))}
-                          {!modelProviders.some((entry) => entry.id === agentModelProvider)
-                            && agentModelProvider !== 'ollama'
-                            && agentModelProvider !== 'custom' && (
-                              <option value={agentModelProvider}>{agentModelProvider}</option>
-                            )}
-                          <option value="ollama">Ollama</option>
-                          <option value="custom">Custom (manual)</option>
-                        </select>
-                      </div>
-                      {agentModelProvider !== 'ollama'
-                        && (modelProviders.find((entry) => entry.id === agentModelProvider)?.models?.length ?? 0) > 0 && (
-                        <div className="grid gap-1">
-                          <label className="text-xs text-muted-foreground">Model</label>
-                          <select
-                            value={agentModelId}
-                            onChange={(e) => setAgentModelId(e.target.value)}
-                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                          >
-                            {(modelProviders.find((entry) => entry.id === agentModelProvider)?.models ?? []).map((model) => (
-                              <option key={model.fullId} value={model.fullId}>
-                                {model.displayName}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-                      {(agentModelProvider === 'custom'
-                        || (agentModelProvider !== 'ollama'
-                          && (modelProviders.find((entry) => entry.id === agentModelProvider)?.models?.length ?? 0) === 0)) && (
-                        <>
-                          <div className="grid gap-1">
-                            <label className="text-xs text-muted-foreground">Model ID</label>
-                            <input
-                              type="text"
-                              ref={agentModelIdInputRef}
-                              defaultValue={agentModelId}
-                              onBlur={(e) => setAgentModelId(e.target.value)}
-                              placeholder="provider/model-name"
-                              className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                            />
-                          </div>
-                        </>
-                      )}
-                      {agentModelProvider === 'ollama' && (
-                        <>
-                          <div className="grid gap-1">
-                            <label className="text-xs text-muted-foreground">Ollama model</label>
-                            {ollamaModels.length > 0 ? (
-                              <select
-                                value={agentModelId.replace(/^ollama\//, '')}
-                                onChange={(e) => setAgentModelId(`ollama/${e.target.value}`)}
-                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              >
-                                {ollamaModels.map((model) => (
-                                  <option key={model.id} value={model.id}>
-                                    {model.displayName}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <input
-                                type="text"
-                                ref={agentModelIdInputRef}
-                                defaultValue={agentModelId.replace(/^ollama\//, '')}
-                                onBlur={(e) => setAgentModelId(e.target.value)}
-                                placeholder="llama3.1:8b"
-                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              />
-                            )}
-                          </div>
-                          <div className="grid gap-1">
-                            <label className="text-xs text-muted-foreground">Ollama base URL (optional)</label>
-                            <input
-                              type="text"
-                              ref={agentModelBaseUrlInputRef}
-                              defaultValue={agentModelBaseUrl}
-                              onBlur={(e) => setAgentModelBaseUrl(e.target.value)}
-                              placeholder={ollamaUrl || 'http://localhost:11434'}
-                              className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                            />
-                          </div>
-                        </>
-                      )}
-                      {(agentModelProvider === 'custom'
-                        || (agentModelProvider !== 'ollama'
-                          && Boolean(modelProviders.find((entry) => entry.id === agentModelProvider)?.baseUrl))) && (
-                        <div className="grid gap-1">
-                          <label className="text-xs text-muted-foreground">Base URL (optional)</label>
-                          <input
-                            type="text"
-                            ref={agentModelBaseUrlInputRef}
-                            defaultValue={agentModelBaseUrl}
-                            onBlur={(e) => setAgentModelBaseUrl(e.target.value)}
-                            placeholder="https://api.example.com"
-                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-                <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs text-muted-foreground">
-                      Active Automation Mode
-                      <InfoTip text="Auto-continue work in think/plan/act/observe cycles until complete, max iterations, or timeout." />
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={agentLoopEnabled}
-                        onChange={(e) => {
-                          const enabled = e.target.checked;
-                          setAgentLoopEnabled(enabled);
-                          if (!enabled && agentHeartbeatEnabled) {
-                            setAgentHeartbeatEnabled(false);
-                          }
-                        }}
-                      />
-                      Enable mode
-                    </label>
-                  </div>
-                  {agentLoopEnabled ? (
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="grid gap-1">
-                        <label className="text-xs text-muted-foreground">Max iterations (1-20)</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={20}
-                          key={`agent-loop-max-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                          ref={agentLoopMaxIterationsInputRef}
-                          defaultValue={agentLoopMaxIterations}
-                          onBlur={(e) => setAgentLoopMaxIterations(e.target.value)}
-                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div className="grid gap-1">
-                        <label className="text-xs text-muted-foreground">Timeout seconds (15-3600)</label>
-                        <input
-                          type="number"
-                          min={15}
-                          max={3600}
-                          key={`agent-loop-timeout-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                          ref={agentLoopTimeoutInputRef}
-                          defaultValue={agentLoopTimeoutSeconds}
-                          onBlur={(e) => setAgentLoopTimeoutSeconds(e.target.value)}
-                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      Loop disabled. Agent runs one pass per request.
-                    </p>
-                  )}
-                </div>
-                <div className="rounded-lg border border-border bg-background/60 p-3 space-y-2">
-                  <div className="text-xs text-muted-foreground">
-                    Subagent controls
-                    <InfoTip text="Allow this agent to spawn tracked helper agents during Chat Mode and Build Mode. Use limits to control fan-out and recursion." />
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs text-muted-foreground">
-                      Allow subagents
-                      <InfoTip text="When enabled, this agent can delegate bounded work to other agents. When disabled, subagent spawn requests are rejected." />
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={agentSubagentsEnabled}
-                        onChange={(e) => setAgentSubagentsEnabled(e.target.checked)}
-                      />
-                      Enable subagents
-                    </label>
-                  </div>
-                  {agentSubagentsEnabled ? (
-                    <div className="grid gap-3">
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div className="grid gap-1">
-                          <label className="text-xs text-muted-foreground">
-                            Max child subagents
-                            <InfoTip text="Maximum concurrently active child agents this parent agent can keep running for one task." />
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={12}
-                            ref={agentSubagentMaxChildrenInputRef}
-                            defaultValue={agentSubagentMaxChildren}
-                            onBlur={(e) => setAgentSubagentMaxChildren(e.target.value)}
-                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                          />
-                        </div>
-                        <div className="grid gap-1">
-                          <label className="text-xs text-muted-foreground">
-                            Max spawn depth
-                            <InfoTip text="How many levels deep subagent spawning may go. Use 1 to allow only top-level agents to spawn helpers." />
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={4}
-                            ref={agentSubagentMaxDepthInputRef}
-                            defaultValue={agentSubagentMaxDepth}
-                            onBlur={(e) => setAgentSubagentMaxDepth(e.target.value)}
-                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                          />
-                        </div>
-                      </div>
-                      <div className="grid gap-1">
-                        <label className="text-xs text-muted-foreground">
-                          Allowed target agent IDs (optional)
-                          <InfoTip text="Comma or space separated agent IDs. Leave empty to allow any agent to be used as a child helper." />
-                        </label>
-                        <input
-                          type="text"
-                          ref={agentSubagentAllowedAgentIdsInputRef}
-                          defaultValue={agentSubagentAllowedAgentIds}
-                          onBlur={(e) => setAgentSubagentAllowedAgentIds(e.target.value)}
-                          placeholder="researcher, developer"
-                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div className="grid gap-1">
-                          <label className="text-xs text-muted-foreground">
-                            Child timeout seconds
-                            <InfoTip text="Default timeout for each child run unless a narrower value is passed when the subagent is spawned." />
-                          </label>
-                          <input
-                            type="number"
-                            min={15}
-                            max={3600}
-                            ref={agentSubagentRunTimeoutSecondsInputRef}
-                            defaultValue={agentSubagentRunTimeoutSeconds}
-                            onBlur={(e) => setAgentSubagentRunTimeoutSeconds(e.target.value)}
-                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                          />
-                        </div>
-                        <div className="grid gap-1">
-                          <label className="text-xs text-muted-foreground">
-                            Default subagent mode
-                            <InfoTip text="Run creates a fresh child run each time. Session reuses a persistent child session per workspace parent/agent/label when one already exists." />
-                          </label>
-                          <select
-                            value={agentSubagentDefaultMode}
-                            onChange={(e) => setAgentSubagentDefaultMode(e.target.value === 'session' ? 'session' : 'run')}
-                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                          >
-                            <option value="run">Run</option>
-                            <option value="session">Session</option>
-                          </select>
-                        </div>
-                        <div className="flex items-center justify-between rounded-md border border-border/50 bg-muted/20 px-3 py-2">
-                          <label className="text-xs text-muted-foreground">
-                            Auto-relay child completions
-                            <InfoTip text="When enabled, child completion summaries are injected back into the parent task transcript automatically." />
-                          </label>
-                          <input
-                            type="checkbox"
-                            checked={agentSubagentAutoRelayCompletions}
-                            onChange={(e) => setAgentSubagentAutoRelayCompletions(e.target.checked)}
-                          />
-                        </div>
-                      </div>
-                      <div className="grid gap-2 rounded-md border border-border/50 bg-muted/20 px-3 py-3">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs text-muted-foreground">
-                            Default subagent model
-                            <InfoTip text="Optional default model override for child agents spawned by this parent agent. Leave disabled to let child agents use their usual model routing." />
-                          </label>
-                          <label className="flex items-center gap-2 text-xs text-foreground">
-                            <input
-                              type="checkbox"
-                              checked={agentSubagentDefaultModelEnabled}
-                              onChange={(e) => {
-                                  const enabled = e.target.checked;
-                                  setAgentSubagentDefaultModelEnabled(enabled);
-                                  if (enabled && !readAgentSubagentTextFields().defaultModelId.trim()) {
-                                    applyAgentSubagentDefaultModelForm(selectedModel ?? AGENT_FALLBACK_MODEL);
-                                  }
-                              }}
-                            />
-                            Override child model
-                          </label>
-                        </div>
-                        {!agentSubagentDefaultModelEnabled && (
-                          <p className="text-xs text-muted-foreground">
-                            Using each child agent&apos;s normal model routing.
-                          </p>
-                        )}
-                        {agentSubagentDefaultModelEnabled && (
-                          <div className="grid gap-3">
-                            <div className="grid gap-1">
-                              <label className="text-xs text-muted-foreground">Provider</label>
-                              <select
-                                value={agentSubagentDefaultModelProvider}
-                                onChange={(e) => handleAgentSubagentDefaultModelProviderChange(e.target.value as ProviderType)}
-                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              >
-                                {modelProviders
-                                  .filter((entry) => entry.id !== 'ollama')
-                                  .map((entry) => (
-                                    <option key={entry.id} value={entry.id}>
-                                      {entry.name} (Subagent)
-                                    </option>
-                                  ))}
-                                {!modelProviders.some((entry) => entry.id === agentSubagentDefaultModelProvider)
-                                  && agentSubagentDefaultModelProvider !== 'ollama'
-                                  && agentSubagentDefaultModelProvider !== 'custom' && (
-                                    <option value={agentSubagentDefaultModelProvider}>{agentSubagentDefaultModelProvider}</option>
-                                  )}
-                                <option value="ollama">Ollama</option>
-                                <option value="custom">Custom (manual)</option>
-                              </select>
-                            </div>
-                            {agentSubagentDefaultModelProvider !== 'ollama'
-                              && (modelProviders.find((entry) => entry.id === agentSubagentDefaultModelProvider)?.models?.length ?? 0) > 0 && (
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">Model</label>
-                                <select
-                                  value={agentSubagentDefaultModelId}
-                                  onChange={(e) => setAgentSubagentDefaultModelId(e.target.value)}
-                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                >
-                                  {(modelProviders.find((entry) => entry.id === agentSubagentDefaultModelProvider)?.models ?? []).map((model) => (
-                                    <option key={model.fullId} value={model.fullId}>
-                                      {model.displayName}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
-                            {(agentSubagentDefaultModelProvider === 'custom'
-                              || (agentSubagentDefaultModelProvider !== 'ollama'
-                                && (modelProviders.find((entry) => entry.id === agentSubagentDefaultModelProvider)?.models?.length ?? 0) === 0)) && (
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">Model ID</label>
-                                  <input
-                                    type="text"
-                                  ref={agentSubagentDefaultModelIdInputRef}
-                                  defaultValue={agentSubagentDefaultModelId}
-                                  onBlur={(e) => setAgentSubagentDefaultModelId(e.target.value)}
-                                  placeholder="provider/model-name"
-                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                />
-                              </div>
-                            )}
-                            {agentSubagentDefaultModelProvider === 'ollama' && (
-                              <>
-                                <div className="grid gap-1">
-                                  <label className="text-xs text-muted-foreground">Ollama model</label>
-                                  {ollamaModels.length > 0 ? (
-                                    <select
-                                      value={agentSubagentDefaultModelId.replace(/^ollama\//, '')}
-                                      onChange={(e) => setAgentSubagentDefaultModelId(`ollama/${e.target.value}`)}
-                                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                    >
-                                      {ollamaModels.map((model) => (
-                                        <option key={model.id} value={model.id}>
-                                          {model.displayName}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  ) : (
-                                    <input
-                                      type="text"
-                                      ref={agentSubagentDefaultModelIdInputRef}
-                                      defaultValue={agentSubagentDefaultModelId.replace(/^ollama\//, '')}
-                                      onBlur={(e) => setAgentSubagentDefaultModelId(e.target.value)}
-                                      placeholder="llama3.1:8b"
-                                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                    />
-                                  )}
-                                </div>
-                                <div className="grid gap-1">
-                                  <label className="text-xs text-muted-foreground">Ollama base URL (optional)</label>
-                                  <input
-                                    type="text"
-                                    ref={agentSubagentDefaultModelBaseUrlInputRef}
-                                    defaultValue={agentSubagentDefaultModelBaseUrl}
-                                    onBlur={(e) => setAgentSubagentDefaultModelBaseUrl(e.target.value)}
-                                    placeholder={ollamaUrl || 'http://localhost:11434'}
-                                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                  />
-                                </div>
-                              </>
-                            )}
-                            {(agentSubagentDefaultModelProvider === 'custom'
-                              || (agentSubagentDefaultModelProvider !== 'ollama'
-                                && Boolean(modelProviders.find((entry) => entry.id === agentSubagentDefaultModelProvider)?.baseUrl))) && (
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">Base URL (optional)</label>
-                                  <input
-                                    type="text"
-                                  ref={agentSubagentDefaultModelBaseUrlInputRef}
-                                  defaultValue={agentSubagentDefaultModelBaseUrl}
-                                  onBlur={(e) => setAgentSubagentDefaultModelBaseUrl(e.target.value)}
-                                  placeholder="https://api.example.com"
-                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                />
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                      <div className="grid gap-2 rounded-md border border-border/50 bg-muted/20 px-3 py-3">
-                        <div className="text-xs text-muted-foreground">
-                          Inheritance policy
-                          <InfoTip text="Control which parts of the parent task context are passed down to newly spawned child agents." />
-                        </div>
-                        <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                          <span>
-                            Inherit working directory
-                            <InfoTip text="Pass the parent task folder/workspace path to the child task." />
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={agentSubagentInheritWorkingDirectory}
-                            onChange={(e) => setAgentSubagentInheritWorkingDirectory(e.target.checked)}
-                          />
-                        </label>
-                        <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                          <span>
-                            Inherit attached files
-                            <InfoTip text="Pass the parent task attached files to the child task." />
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={agentSubagentInheritAttachedFiles}
-                            onChange={(e) => setAgentSubagentInheritAttachedFiles(e.target.checked)}
-                          />
-                        </label>
-                        <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                          <span>
-                            Inherit privacy mode
-                            <InfoTip text="Pass the parent task privacy mode to the child task. If disabled, child tasks run in normal mode." />
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={agentSubagentInheritPrivacyMode}
-                            onChange={(e) => setAgentSubagentInheritPrivacyMode(e.target.checked)}
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      Disabled. This agent will not be allowed to spawn helper agents in Chat Mode or Build Mode.
-                    </p>
-                  )}
-                </div>
-                <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="text-xs text-muted-foreground">
-                        Permission profile
-                        <InfoTip text="Override the global permission policy for this agent. Useful when one agent should be more autonomous or more locked down than the rest of the app." />
-                      </label>
-                      <span className={`rounded-full px-2 py-0.5 text-[11px] ${
-                        agentPermissionProfileHasUnsavedChanges
-                          ? 'bg-warning/10 text-warning'
-                          : 'bg-success/10 text-success'
-                      }`}>
-                        {agentPermissionProfileHasUnsavedChanges ? 'Unsaved changes' : 'Saved'}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ButtonTip text="Restore only this agent permission profile section to its saved values. This does not reset the rest of the agent form or the wider Settings dialog.">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={revertAgentPermissionProfileChanges}
-                          disabled={agentSaving || !agentPermissionProfileHasUnsavedChanges}
-                        >
-                          Revert changes
-                        </Button>
-                      </ButtonTip>
-                      <label className="flex items-center gap-2 text-xs text-foreground">
-                        <input
-                          type="checkbox"
-                          checked={agentPermissionProfileEnabled}
-                          onChange={(e) => setAgentPermissionProfileEnabled(e.target.checked)}
-                        />
-                        Enable override
-                      </label>
-                    </div>
-                  </div>
-                  {agentPermissionProfileEnabled ? (
-                    <div className="grid gap-3">
-                      <div className="grid gap-3 xl:grid-cols-2">
-                        <div className="rounded-md border border-border/50 bg-muted/20 px-3 py-3 space-y-3">
-                          <div className="font-medium text-foreground text-sm">File policy</div>
-                          <label className="flex items-start gap-3 text-sm text-foreground">
-                            <input
-                              type="checkbox"
-                              checked={agentPermissionFileAllowWorkspaceWritesWithoutPrompt}
-                              onChange={(e) => setAgentPermissionFileAllowWorkspaceWritesWithoutPrompt(e.target.checked)}
-                              className="mt-0.5 h-4 w-4 rounded border-input bg-background"
-                            />
-                            <span>
-                              Auto-allow writes inside the workspace
-                              <div className="mt-1 text-xs text-muted-foreground">
-                                If disabled, this agent will prompt or use the fallback file decision even for normal workspace edits.
-                              </div>
-                            </span>
-                          </label>
-                          <label className="flex items-start gap-3 text-sm text-foreground">
-                            <input
-                              type="checkbox"
-                              checked={agentPermissionFileAllowTaskScopedAllowAll}
-                              onChange={(e) => setAgentPermissionFileAllowTaskScopedAllowAll(e.target.checked)}
-                              className="mt-0.5 h-4 w-4 rounded border-input bg-background"
-                            />
-                            <span>
-                              Honor task-scoped allow-all
-                              <div className="mt-1 text-xs text-muted-foreground">
-                                Controls whether this agent can suppress later file prompts after one allow-all decision.
-                              </div>
-                            </span>
-                          </label>
-                          <div className="grid gap-1">
-                            <label className="text-xs text-muted-foreground">Fallback file decision</label>
-                            <select
-                              value={agentPermissionFileDefaultDecision}
-                              onChange={(e) => setAgentPermissionFileDefaultDecision(e.target.value as PermissionPolicyAction)}
-                              className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                            >
-                              <option value="prompt">Prompt</option>
-                              <option value="allow">Allow</option>
-                              <option value="deny">Deny</option>
-                            </select>
-                          </div>
-                        </div>
-                        <div className="rounded-md border border-border/50 bg-muted/20 px-3 py-3 space-y-3">
-                          <div className="font-medium text-foreground text-sm">Runtime policy</div>
-                          <div className="grid gap-3 sm:grid-cols-2">
-                            <div className="grid gap-1">
-                              <label className="text-xs text-muted-foreground">Default tool decision</label>
-                              <select
-                                value={agentPermissionRuntimeDefaultToolDecision}
-                                onChange={(e) => setAgentPermissionRuntimeDefaultToolDecision(e.target.value as PermissionPolicyAction)}
-                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              >
-                                <option value="prompt">Prompt</option>
-                                <option value="allow">Allow</option>
-                                <option value="deny">Deny</option>
-                              </select>
-                            </div>
-                            <div className="grid gap-1">
-                              <label className="text-xs text-muted-foreground">Default question decision</label>
-                              <select
-                                value={agentPermissionRuntimeDefaultQuestionDecision}
-                                onChange={(e) => setAgentPermissionRuntimeDefaultQuestionDecision(e.target.value as PermissionPolicyAction)}
-                                className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                              >
-                                <option value="prompt">Prompt</option>
-                                <option value="allow">Allow</option>
-                                <option value="deny">Deny</option>
-                              </select>
-                            </div>
-                          </div>
-                          <div className="grid gap-1">
-                            <label className="text-xs text-muted-foreground">Allowed tool names</label>
-                            <textarea
-                              ref={agentPermissionAllowedToolNamesRef}
-                              defaultValue={agentPermissionAllowedToolNames}
-                              onBlur={(e) => {
-                                if (e.target.value !== agentPermissionAllowedToolNames) {
-                                  setAgentPermissionAllowedToolNames(e.target.value);
-                                }
-                              }}
-                              className="min-h-[84px] rounded-md border border-input bg-background px-3 py-2 font-mono text-xs"
-                              placeholder="subagent_spawn&#10;build_mode_runtime_start"
-                              spellCheck={false}
-                            />
-                          </div>
-                          <div className="rounded-md border border-border/50 bg-background/60 p-3">
-                            <div className="flex items-center gap-2 text-xs font-medium text-foreground">
-                              Executor override built-ins
-                              <InfoTip text="Agent-level OpenCode permission overrides only project for the built-ins the runtime can safely override per agent today." />
-                            </div>
-                            <div className="mt-1 text-[11px] text-muted-foreground">
-                              Other tool names here still affect app policy decisions, but executor-level per-agent overrides currently project only for these built-ins.
-                            </div>
-                            <div className="mt-3 flex flex-wrap gap-2">
-                              <span className="rounded-full bg-success/10 px-2.5 py-1 text-[11px] text-success">
-                                Allow: {agentExecutorDecisionSummary.allow}
-                              </span>
-                              <span className="rounded-full bg-destructive/10 px-2.5 py-1 text-[11px] text-destructive">
-                                Deny: {agentExecutorDecisionSummary.deny}
-                              </span>
-                              <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
-                                Default: {agentExecutorDecisionSummary.default}
-                              </span>
-                              <span className="rounded-full bg-muted px-2.5 py-1 text-[11px] text-muted-foreground">
-                                Inherit: {agentExecutorDecisionSummary.inherit}
-                              </span>
-                              <span className="rounded-full border border-border/60 bg-background px-2.5 py-1 text-[11px] text-foreground">
-                                Override: {agentExecutorDecisionSummary.override}
-                              </span>
-                            </div>
-                            <div className="mt-3 grid gap-3">
-                              {AGENT_EXECUTOR_OVERRIDE_RULES.map((rule) => {
-                                const selectedDecision = getListedToolDecisionFromSets(
-                                  rule.name,
-                                  agentPermissionAllowedToolNameSet,
-                                  agentPermissionBlockedToolNameSet
-                                );
-                                const effectiveState = getCurrentAgentExecutorBuiltInState(rule.name);
-                                const defaultReason =
-                                  selectedDecision === 'default' && effectiveState.decision === 'deny'
-                                    ? getAgentExecutorDefaultReason(rule.name)
-                                    : null;
-                                return (
-                                  <div key={`agent-executor-${rule.name}`} className="flex items-start justify-between gap-3 rounded-md border border-border/50 bg-muted/20 px-3 py-2.5">
-                                    <div>
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <div className="text-xs font-medium text-foreground">{rule.label}</div>
-                                        <span className={`rounded-full px-2 py-0.5 text-[11px] ${getExecutorDecisionBadgeClass(effectiveState.decision)}`}>
-                                          {effectiveState.decision}
-                                        </span>
-                                        <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-                                          {effectiveState.source}
-                                        </span>
-                                      </div>
-                                      <div className="mt-1 text-[11px] text-muted-foreground">{rule.description}</div>
-                                      <div className="mt-1 text-[11px] text-muted-foreground">
-                                        Selector: {selectedDecision === 'default' ? 'inherit' : selectedDecision}
-                                      </div>
-                                      {defaultReason && (
-                                        <div className="mt-1 text-[11px] text-muted-foreground">
-                                          Effective because: {defaultReason}
-                                        </div>
-                                      )}
-                                    </div>
-                                    <select
-                                      value={selectedDecision}
-                                      onChange={(e) => applyAgentExecutorOverrideDecision(rule.name, e.target.value as ListedToolDecision)}
-                                      className="h-8 min-w-[92px] rounded-md border border-input bg-background px-2.5 text-xs"
-                                    >
-                                      <option value="default">Inherit</option>
-                                      <option value="allow">Allow</option>
-                                      <option value="deny">Deny</option>
-                                    </select>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                            {agentExecutorPolicyConflicts.length > 0 && (
-                              <div className="mt-3 rounded-md border border-warning/30 bg-warning/10 px-3 py-2.5">
-                                <div className="text-xs font-medium text-foreground">
-                                  Conflicting executor overrides
-                                </div>
-                                <div className="mt-1 text-[11px] text-muted-foreground">
-                                  These agent overrides disagree with explicit global built-in rules. The agent override will win for this agent at executor level.
-                                </div>
-                                <div className="mt-2 space-y-2 text-[11px] text-muted-foreground">
-                                  {agentExecutorPolicyConflicts.map((conflict) => (
-                                    <div key={`agent-executor-conflict-${conflict.rule}`} className="rounded-md border border-warning/20 bg-background/50 px-2.5 py-2">
-                                      <div>
-                                        <span className="font-medium text-foreground">{conflict.rule}</span>
-                                        {' '}global: <span className="font-medium">{conflict.globalDecision}</span>
-                                        {' '}• agent: <span className="font-medium">{conflict.agentDecision}</span>
-                                      </div>
-                                      <div className="mt-2 flex flex-wrap gap-2">
-                                        <Button
-                                          size="sm"
-                                          variant="outline"
-                                          className="h-7 text-[11px]"
-                                          onClick={() => applyAgentExecutorOverrideDecision(conflict.ruleName, conflict.globalDecision)}
-                                        >
-                                          Match global
-                                        </Button>
-                                        <Button
-                                          size="sm"
-                                          variant="outline"
-                                          className="h-7 text-[11px]"
-                                          onClick={() => applyAgentExecutorOverrideDecision(conflict.ruleName, 'default')}
-                                        >
-                                          Reset to inherit
-                                        </Button>
-                                      </div>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                          <div className="grid gap-1">
-                            <label className="text-xs text-muted-foreground">Blocked tool names</label>
-                            <textarea
-                              ref={agentPermissionBlockedToolNamesRef}
-                              defaultValue={agentPermissionBlockedToolNames}
-                              onBlur={(e) => {
-                                if (e.target.value !== agentPermissionBlockedToolNames) {
-                                  setAgentPermissionBlockedToolNames(e.target.value);
-                                }
-                              }}
-                              className="min-h-[84px] rounded-md border border-input bg-background px-3 py-2 font-mono text-xs"
-                              placeholder="subagent_send"
-                              spellCheck={false}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      This agent inherits the global permission policy defaults.
-                    </p>
-                  )}
-                </div>
-                <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
-                  <div className="text-xs text-muted-foreground">
-                    Automatic learning
-                    <InfoTip text="Hermes-style learning lets the agent remember useful durable facts and maintain reusable skills after completed tasks. Automatic mode applies high-confidence updates in the background and records history for rollback." />
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="grid gap-1">
-                      <label className="text-xs text-muted-foreground">
-                        Memory writes
-                        <InfoTip text="Automatic writes useful durable memory directly. Ask first stages memory changes for review. Off disables post-task memory learning." />
-                      </label>
-                      <select
-                        value={agentMemoryWriteMode}
-                        onChange={(e) => setAgentMemoryWriteMode(e.target.value as 'automatic' | 'approval' | 'off')}
-                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      >
-                        <option value="automatic">Automatic</option>
-                        <option value="approval">Ask first</option>
-                        <option value="off">Off</option>
-                      </select>
-                    </div>
-                    <div className="grid gap-1">
-                      <label className="text-xs text-muted-foreground">
-                        Skill learning
-                        <InfoTip text="Automatic saves high-confidence reusable skills and curates duplicates/stale generated skills. Ask first stages reusable skill drafts. Off disables post-task skill learning." />
-                      </label>
-                      <select
-                        value={agentSkillAutomationMode}
-                        onChange={(e) => {
-                          const mode = e.target.value as 'automatic' | 'approval' | 'off';
-                          setAgentSkillAutomationMode(mode);
-                        }}
-                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      >
-                        <option value="automatic">Automatic</option>
-                        <option value="approval">Ask first</option>
-                        <option value="off">Off</option>
-                      </select>
-                    </div>
-                  </div>
-                  <ChatRecallSelect value={agentChatRecallMode} onChange={setAgentChatRecallMode} />
-                  <label className="flex items-center gap-2 text-xs text-foreground">
-                    <input
-                      type="checkbox"
-                      checked={agentMemoryNotificationsEnabled}
-                      onChange={(e) => setAgentMemoryNotificationsEnabled(e.target.checked)}
-                    />
-                    Show memory update notifications in task activity
-                  </label>
-                  <p className="text-xs text-muted-foreground">
-                    Automatic learning runs after completed tasks and does not delay final answers. Low-confidence learning is skipped silently.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-border bg-background/60 p-3 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <label className="text-xs text-muted-foreground">
-                        Heartbeat
-                        <InfoTip text="Run periodic autonomous check-ins for this agent on an interval or at a daily time. The checkbox stores the heartbeat preference; heartbeat only actively runs while Always-on is enabled." />
-                      </label>
-                      <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] ${agentHeartbeatStatus.className}`}>
-                        {agentHeartbeatStatus.label}
-                      </span>
-                    </div>
-                    <label className="flex items-center gap-2 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={agentHeartbeatEnabled}
-                        onChange={(e) => {
-                          if (e.target.checked && !agentLoopEnabled) {
-                            setShowHeartbeatAutomationModeDialog(true);
-                            return;
-                          }
-                          setAgentHeartbeatEnabled(e.target.checked);
-                        }}
-                      />
-                      Enable heartbeat
-                    </label>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {agentHeartbeatStatus.detail}
-                  </p>
-                  {agentHeartbeatEnabled && !agentAlwaysOnEnabled ? (
-                    <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-3 py-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setAgentAlwaysOnEnabled(true)}
-                      >
-                        Resume heartbeat
-                      </Button>
-                      <span className="text-xs text-amber-700 dark:text-amber-200">
-                        Turns Always-on back on so the saved heartbeat schedule can run.
-                      </span>
-                    </div>
-                  ) : null}
-                  {agentHeartbeatEnabled ? (
-                    <div className="grid gap-3">
-                      <div className="grid gap-1">
-                        <label className="text-xs text-muted-foreground">Schedule mode</label>
-                        <select
-                          value={agentHeartbeatScheduleMode}
-                          onChange={(e) => setAgentHeartbeatScheduleMode(e.target.value === 'daily' ? 'daily' : 'interval')}
-                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        >
-                          <option value="interval">Every N minutes</option>
-                          <option value="daily">Daily at specific time</option>
-                        </select>
-                      </div>
-                      <div className="grid gap-1">
-                        <label className="text-xs text-muted-foreground">
-                          Time zone
-                          <InfoTip text='Use "system" for your device timezone, or an IANA timezone like Europe/London.' />
-                        </label>
-                        <input
-                          type="text"
-                          list="agent-heartbeat-timezone-options"
-                          key={`agent-heartbeat-timezone-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                          ref={agentHeartbeatTimeZoneInputRef}
-                          defaultValue={agentHeartbeatTimeZone}
-                          onBlur={(e) => setAgentHeartbeatTimeZone(e.target.value)}
-                          placeholder="system"
-                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        />
-                        <datalist id="agent-heartbeat-timezone-options">
-                          <option value="system" />
-                          <option value="UTC" />
-                          <option value="Europe/London" />
-                          <option value="Europe/Paris" />
-                          <option value="America/New_York" />
-                          <option value="America/Chicago" />
-                          <option value="America/Los_Angeles" />
-                          <option value="Asia/Tokyo" />
-                          <option value="Asia/Singapore" />
-                          <option value="Australia/Sydney" />
-                        </datalist>
-                      </div>
-                      {agentHeartbeatScheduleMode === 'interval' ? (
-                        <>
-                          <div className="grid gap-1">
-                            <label className="text-xs text-muted-foreground">Interval</label>
-                            <select
-                              key={`agent-heartbeat-interval-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                              ref={agentHeartbeatIntervalInputRef}
-                              defaultValue={agentHeartbeatIntervalMinutes}
-                              onBlur={(e) => setAgentHeartbeatIntervalMinutes(e.target.value)}
-                              className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                            >
-                              <option value="5">Every 5 minutes</option>
-                              <option value="10">Every 10 minutes</option>
-                              <option value="30">Every 30 minutes</option>
-                              <option value="60">Every hour</option>
-                            </select>
-                          </div>
-                          <div className="flex items-center justify-between rounded-md border border-border/50 bg-muted/20 px-3 py-2">
-                            <label className="text-xs text-muted-foreground">
-                              Restrict to active hours
-                              <InfoTip text="When enabled, heartbeats only run inside this local-time window." />
-                            </label>
-                            <label className="flex items-center gap-2 text-xs text-foreground">
-                              <input
-                                type="checkbox"
-                                checked={agentHeartbeatWindowEnabled}
-                                onChange={(e) => setAgentHeartbeatWindowEnabled(e.target.checked)}
-                              />
-                              Enable window
-                            </label>
-                          </div>
-                          {agentHeartbeatWindowEnabled && (
-                            <div className="grid gap-3 sm:grid-cols-2">
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">Start time</label>
-                                <input
-                                  type="time"
-                                  key={`agent-heartbeat-window-start-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                                  ref={agentHeartbeatWindowStartInputRef}
-                                  defaultValue={agentHeartbeatWindowStartTime}
-                                  onBlur={(e) => setAgentHeartbeatWindowStartTime(e.target.value)}
-                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                />
-                              </div>
-                              <div className="grid gap-1">
-                                <label className="text-xs text-muted-foreground">End time</label>
-                                <input
-                                  type="time"
-                                  key={`agent-heartbeat-window-end-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                                  ref={agentHeartbeatWindowEndInputRef}
-                                  defaultValue={agentHeartbeatWindowEndTime}
-                                  onBlur={(e) => setAgentHeartbeatWindowEndTime(e.target.value)}
-                                  className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                                />
-                              </div>
-                            </div>
-                          )}
-                        </>
-                      ) : (
-                        <div className="grid gap-1">
-                          <label className="text-xs text-muted-foreground">Daily time</label>
-                          <input
-                            type="time"
-                            key={`agent-heartbeat-daily-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                            ref={agentHeartbeatDailyTimeInputRef}
-                            defaultValue={agentHeartbeatDailyTime}
-                            onBlur={(e) => setAgentHeartbeatDailyTime(e.target.value)}
-                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                          />
-                        </div>
-                      )}
-                      <div className="grid gap-1">
-                        <label className="text-xs text-muted-foreground">Heartbeat prompt</label>
-                        <textarea
-                          key={`agent-heartbeat-prompt-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                          ref={agentHeartbeatPromptInputRef}
-                          defaultValue={agentHeartbeatPrompt}
-                          onBlur={(e) => setAgentHeartbeatPrompt(e.target.value)}
-                          className="w-full min-h-[80px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      Heartbeat disabled.
-                    </p>
-                  )}
-                </div>
-                <div className="flex gap-2">
-                  <div className="flex-1 grid gap-1">
-                    <label className="text-xs text-muted-foreground">
-                      Workspace folder
-                      <InfoTip text="Optional default workspace folder for this agent." />
-                    </label>
-                    <input
-                      type="text"
-                      key={`agent-workspace-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                      ref={agentWorkspaceInputRef}
-                      defaultValue={agentWorkspaceRoot}
-                      onBlur={(e) => setAgentWorkspaceRoot(e.target.value)}
-                      placeholder="Workspace folder (optional)"
-                      className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <ButtonTip text="Choose a workspace folder for this agent.">
-                    <Button size="sm" variant="outline" type="button" onClick={handleSelectAgentWorkspace}>
-                      Browse
-                    </Button>
-                  </ButtonTip>
-                  {agentWorkspaceRoot && (
-                    <ButtonTip text="Clear the agent workspace folder.">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        type="button"
-                        onClick={() => {
-                          setAgentWorkspaceRoot('');
-                          if (agentWorkspaceInputRef.current) {
-                            agentWorkspaceInputRef.current.value = '';
-                          }
-                        }}
-                      >
-                        Clear
-                      </Button>
-                    </ButtonTip>
-                  )}
-                </div>
-                <div className="grid gap-1">
-                  <label className="text-xs text-muted-foreground">
-                    Persona / system prompt
-                    <InfoTip text="Optional system prompt additions for this agent." />
-                  </label>
-                  <textarea
-                    key={`agent-system-prompt-${agentFormId ?? 'new'}-${agentFormVersion}`}
-                    ref={agentSystemPromptInputRef}
-                    defaultValue={agentSystemPrompt}
-                    onBlur={(e) => setAgentSystemPrompt(e.target.value)}
-                    placeholder="Persona / system prompt addendum (optional)"
-                    className="w-full min-h-[80px] rounded-md border border-input bg-background px-3 py-2 text-sm resize-none"
-                  />
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <ButtonTip text={agentFormId ? 'Save agent changes.' : 'Create this agent.'}>
-                  <Button onClick={handleSaveAgent} disabled={agentSaving}>
-                    {agentSaving ? 'Saving...' : agentFormId ? 'Save agent' : 'Create agent'}
-                  </Button>
-                </ButtonTip>
-                {agentFormId && (
-                  <ButtonTip text="Cancel editing.">
-                    <Button variant="outline" onClick={resetAgentForm} disabled={agentSaving}>
-                      Cancel
-                    </Button>
-                  </ButtonTip>
-                )}
-              </div>
-            </div>
             </>
             )} />
           </section>
@@ -20921,6 +16118,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
             </h2>
             <SettingsPanel render={() => (
             <div className="rounded-lg border border-border bg-card p-5 space-y-3">
+              <BuildBudgetDefaults agent={activeAgentId ?? undefined} name={activeAgent?.name} />
               <label className="flex items-start gap-2 rounded-md border border-border/60 bg-background/70 p-3">
                 <input
                   type="radio"
@@ -21978,142 +17176,45 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               <InfoTip text="Control default file and runtime permission behavior, then inspect the recent policy decisions the app recorded." />
             </h2>
             <SettingsPanel render={() => (
-            <div className="rounded-lg border border-border bg-card p-5 space-y-4">
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="font-medium text-foreground">Policy defaults</div>
-                    <span className={`rounded-full px-2 py-0.5 text-[11px] ${
-                      permissionPolicyHasUnsavedChanges
-                        ? 'bg-warning/10 text-warning'
-                        : 'bg-success/10 text-success'
-                    }`}>
-                      {permissionPolicyHasUnsavedChanges ? 'Unsaved changes' : 'Saved'}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
-                    This policy layer decides whether file requests and runtime permission prompts are auto-allowed, denied, or still shown for approval.
-                  </p>
-                </div>
-                <div className="text-xs text-muted-foreground whitespace-nowrap">
-                  {permissionPolicyLoading ? 'Loading…' : `${permissionPolicyAuditEntries.length} audit entr${permissionPolicyAuditEntries.length === 1 ? 'y' : 'ies'}`}
-                </div>
-              </div>
-              {permissionPolicyError && (
-                <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                  {permissionPolicyError}
-                </div>
-              )}
-              {permissionPolicyStatus && !permissionPolicyError && (
-                <div className="rounded-xl border border-success/30 bg-success/10 px-3 py-2 text-sm text-success">
-                  {permissionPolicyStatus}
-                </div>
-              )}
-              <div className="grid gap-4 xl:grid-cols-2">
-                <div className="rounded-xl border border-border/60 p-4 space-y-3">
-                  <div>
-                    <div className="font-medium text-foreground">File permissions</div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Decide when workspace file operations should skip the permission prompt.
-                    </p>
-                  </div>
-                  <label className="flex items-start gap-3 text-sm text-foreground">
-                    <input
-                      type="checkbox"
-                      checked={permissionPolicyAllowWorkspaceWritesWithoutPrompt}
-                      onChange={(e) => {
-                        setPermissionPolicyAllowWorkspaceWritesWithoutPrompt(e.target.checked);
-                        setPermissionPolicyStatus(null);
-                      }}
-                      className="mt-0.5 h-4 w-4 rounded border-input bg-background"
-                    />
-                    <span>
-                      Auto-allow writes inside the active workspace
-                      <div className="mt-1 text-xs text-muted-foreground">
-                        Keeps current behavior for normal Build and Chat file edits inside the workspace root.
-                      </div>
-                    </span>
-                  </label>
-                  <label className="flex items-start gap-3 text-sm text-foreground">
-                    <input
-                      type="checkbox"
-                      checked={permissionPolicyAllowTaskScopedAllowAll}
-                      onChange={(e) => {
-                        setPermissionPolicyAllowTaskScopedAllowAll(e.target.checked);
-                        setPermissionPolicyStatus(null);
-                      }}
-                      className="mt-0.5 h-4 w-4 rounded border-input bg-background"
-                    />
-                    <span>
-                      Honor per-task &quot;allow all&quot; for file operations
-                      <div className="mt-1 text-xs text-muted-foreground">
-                        If disabled, even tasks that previously allowed all file operations still follow the default decision below.
-                      </div>
-                    </span>
-                  </label>
-                  <div className="grid gap-1.5">
-                    <label className="text-xs text-muted-foreground">Fallback file decision</label>
-                    <select
-                      value={permissionPolicyFileDefaultDecision}
-                      onChange={(e) => {
-                        setPermissionPolicyFileDefaultDecision(e.target.value as PermissionPolicyAction);
-                        setPermissionPolicyStatus(null);
-                      }}
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    >
-                      <option value="prompt">Prompt</option>
-                      <option value="allow">Allow</option>
-                      <option value="deny">Deny</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-border/60 p-4 space-y-3">
-                  <div>
-                    <div className="font-medium text-foreground">Runtime permissions</div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Control how tool calls and interactive runtime questions are handled before the UI prompt appears.
-                    </p>
-                  </div>
-                  <div className="grid gap-3">
-                    <div className="grid gap-1.5">
-                      <label className="text-xs text-muted-foreground">Default tool decision</label>
-                      <select
-                        value={permissionPolicyRuntimeDefaultToolDecision}
-                        onChange={(e) => {
-                          setPermissionPolicyRuntimeDefaultToolDecision(e.target.value as PermissionPolicyAction);
-                          setPermissionPolicyStatus(null);
-                        }}
-                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      >
-                        <option value="prompt">Prompt</option>
-                        <option value="allow">Allow</option>
-                        <option value="deny">Deny</option>
-                      </select>
-                    </div>
-                    <div className="grid gap-1.5">
-                      <label className="text-xs text-muted-foreground">Default question decision</label>
-                      <select
-                        value={permissionPolicyRuntimeDefaultQuestionDecision}
-                        onChange={(e) => {
-                          setPermissionPolicyRuntimeDefaultQuestionDecision(e.target.value as PermissionPolicyAction);
-                          setPermissionPolicyStatus(null);
-                        }}
-                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      >
-                        <option value="prompt">Prompt</option>
-                        <option value="allow">Allow</option>
-                        <option value="deny">Deny</option>
-                      </select>
-                    </div>
-                  </div>
+            policyReadFailed ? (
+              <p role="alert" className="text-sm text-destructive">Unable to load permission settings. Reopen Settings to retry.</p>
+            ) : <PermissionPolicyPanel
+              loading={permissionPolicyLoading}
+              saving={permissionPolicySaving}
+              error={permissionPolicyError}
+              message={permissionPolicyStatus}
+              dirty={permissionPolicyHasUnsavedChanges}
+              ruleCount={GLOBAL_EXECUTOR_BUILTIN_RULES.length}
+              auditCount={permissionPolicyAuditEntries.length}
+              workspace={{ value: permissionPolicyAllowWorkspaceWritesWithoutPrompt, change: value => {
+                setPermissionPolicyAllowWorkspaceWritesWithoutPrompt(value);
+                setPermissionPolicyStatus(null);
+              } }}
+              task={{ value: permissionPolicyAllowTaskScopedAllowAll, change: value => {
+                setPermissionPolicyAllowTaskScopedAllowAll(value);
+                setPermissionPolicyStatus(null);
+              } }}
+              files={{ value: permissionPolicyFileDefaultDecision, change: value => {
+                setPermissionPolicyFileDefaultDecision(value);
+                setPermissionPolicyStatus(null);
+              } }}
+              tools={{ value: permissionPolicyRuntimeDefaultToolDecision, change: value => {
+                setPermissionPolicyRuntimeDefaultToolDecision(value);
+                setPermissionPolicyStatus(null);
+              } }}
+              questions={{ value: permissionPolicyRuntimeDefaultQuestionDecision, change: value => {
+                setPermissionPolicyRuntimeDefaultQuestionDecision(value);
+                setPermissionPolicyStatus(null);
+              } }}
+              rules={
+                <>
                   <div className="rounded-md border border-border/60 bg-background/60 p-3">
                     <div className="flex items-center gap-2 text-sm font-medium text-foreground">
                       Executor built-ins
                       <InfoTip text="Explicit OpenCode built-in rules that can be projected safely into executor config without relying on internal permission prompts the app cannot surface." />
                     </div>
                     <div className="mt-1 text-xs text-muted-foreground">
-                      These controls directly shape the built-in executor rules shown in the preview below.
+                      Choose Default to inherit the built-in rule. Review the saved results in Agent preview.
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2">
                       <span className="rounded-full bg-success/10 px-2.5 py-1 text-[11px] text-success">
@@ -22126,7 +17227,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                         Default: {globalExecutorDecisionSummary.default}
                       </span>
                     </div>
-                    <div className="mt-3 grid gap-3">
+                    <div className="mt-3 grid gap-2 min-[1250px]:grid-cols-2">
                       {GLOBAL_EXECUTOR_BUILTIN_RULES.map((rule) => {
                         const selectedDecision = getListedToolDecisionFromSets(
                           rule.name,
@@ -22149,16 +17250,13 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                                   </span>
                                 </div>
                                 <div className="mt-1 text-xs text-muted-foreground">{rule.description}</div>
-                                <div className="mt-1 text-[11px] text-muted-foreground">
-                                  Selector: {selectedDecision}
-                                </div>
                                 {defaultReason && (
                                   <div className="mt-1 text-[11px] text-muted-foreground">
                                     Effective because: {defaultReason}
                                   </div>
                                 )}
                               </div>
-                              <select
+                              <select aria-label={rule.label + ' permission'}
                                 value={selectedDecision}
                                 onChange={(e) => applyGlobalExecutorBuiltInDecision(rule.name, e.target.value as ListedToolDecision)}
                                 className="h-8 min-w-[92px] rounded-md border border-input bg-background px-2.5 text-xs"
@@ -22224,13 +17322,14 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                       </div>
                     )}
                   </div>
-                  <div className="grid gap-3">
+                  <div className="grid gap-3 min-[1100px]:grid-cols-2">
                     <div className="grid gap-1.5">
                       <label className="text-xs text-muted-foreground">Allowed tool names</label>
                       <textarea
-                        ref={permissionPolicyAllowedToolNamesRef}
+                        aria-label="Allowed tool names"
+                      ref={permissionPolicyAllowedToolNamesRef}
                         defaultValue={permissionPolicyAllowedToolNames}
-                        onBlur={(e) => {
+                        onChange={(e) => {
                           if (e.target.value !== permissionPolicyAllowedToolNames) {
                             setPermissionPolicyAllowedToolNames(e.target.value);
                           }
@@ -22244,9 +17343,10 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                     <div className="grid gap-1.5">
                       <label className="text-xs text-muted-foreground">Blocked tool names</label>
                       <textarea
-                        ref={permissionPolicyBlockedToolNamesRef}
+                        aria-label="Blocked tool names"
+                      ref={permissionPolicyBlockedToolNamesRef}
                         defaultValue={permissionPolicyBlockedToolNames}
-                        onBlur={(e) => {
+                        onChange={(e) => {
                           if (e.target.value !== permissionPolicyBlockedToolNames) {
                             setPermissionPolicyBlockedToolNames(e.target.value);
                           }
@@ -22258,215 +17358,227 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                       />
                     </div>
                   </div>
-                </div>
-
-                <div className="rounded-xl border border-border/60 p-4 space-y-3 xl:col-span-2">
-                  <div>
-                    <div className="font-medium text-foreground">Audit retention</div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Keep a short in-memory log of recent decisions so policy changes can be verified without opening debug logs.
-                    </p>
-                  </div>
-                  <div className="grid gap-1.5">
-                    <label className="text-xs text-muted-foreground">Maximum audit entries</label>
-                    <input
-                      type="number"
-                      min={10}
-                      max={1000}
-                      step={10}
-                      ref={permissionPolicyAuditMaxEntriesRef}
-                      defaultValue={permissionPolicyAuditMaxEntries}
-                      onBlur={(e) => {
-                        if (e.target.value !== permissionPolicyAuditMaxEntries) {
-                          setPermissionPolicyAuditMaxEntries(e.target.value);
-                        }
-                        setPermissionPolicyStatus(null);
-                      }}
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    />
+                </>
+              }
+              preview={
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-medium text-foreground">OpenCode executor preview</div>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        Read-only preview of the built-in OpenCode permission rules generated from the saved global policy and the saved active or edited agent profile.
+                      </p>
+                    </div>
+                    <Button size="sm" variant="outline" onClick={() => void refreshPermissionPolicyOpenCodePreview(permissionPolicyPreviewTargetAgentId)} disabled={permissionPolicyOpenCodePreviewLoading}>
+                      {permissionPolicyOpenCodePreviewLoading ? 'Refreshing…' : 'Refresh preview'}
+                    </Button>
                   </div>
                   <div className="rounded-md border border-border/60 bg-background/60 px-3 py-2 text-xs text-muted-foreground">
-                    File policy currently routes file permission API requests. Runtime policy currently routes surfaced runtime permission callbacks.
+                    Preview target: {permissionPolicyOpenCodePreview?.targetAgentName
+                      ? `${permissionPolicyOpenCodePreview.targetAgentName} (${permissionPolicyOpenCodePreview.targetAgentId})`
+                      : (permissionPolicyPreviewTargetAgentId || 'Global only')}
                   </div>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <ButtonTip text="Restore only the Permission Policy section to its saved values. This does not reset other Settings sections.">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={revertPermissionPolicyChanges}
-                    disabled={permissionPolicySaving || !permissionPolicyHasUnsavedChanges}
-                  >
-                    Revert changes
-                  </Button>
-                </ButtonTip>
-                <ButtonTip text="Save the current permission policy settings.">
-                  <Button size="sm" onClick={savePermissionPolicy} disabled={permissionPolicySaving}>
-                    {permissionPolicySaving ? 'Saving…' : 'Save policy'}
-                  </Button>
-                </ButtonTip>
-                <ButtonTip text="Refresh the recent permission policy decisions captured during this app session.">
-                  <Button size="sm" variant="outline" onClick={refreshPermissionPolicyAudit} disabled={permissionPolicyAuditLoading}>
-                    Refresh audit
-                  </Button>
-                </ButtonTip>
-                <ButtonTip text="Clear the in-memory permission policy audit list for this app session.">
-                  <Button size="sm" variant="outline" onClick={clearPermissionPolicyAudit} disabled={permissionPolicyAuditLoading || permissionPolicyAuditEntries.length === 0}>
-                    Clear audit
-                  </Button>
-                </ButtonTip>
-              </div>
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="font-medium text-foreground">OpenCode executor preview</div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Read-only preview of the built-in OpenCode permission rules generated from the saved global policy and the saved active or edited agent profile.
+                  <div className="grid gap-3 xl:grid-cols-3">
+                    <div className="rounded-xl border border-border/60 p-3">
+                      <div className="font-medium text-foreground">Global rules</div>
+                      <pre className="mt-2 overflow-auto rounded-md border border-border/60 bg-background p-2 text-xs whitespace-pre-wrap break-all">
+                        {JSON.stringify(permissionPolicyOpenCodePreview?.globalRules ?? {}, null, 2)}
+                      </pre>
+                    </div>
+                    <div className="rounded-xl border border-border/60 p-3">
+                      <div className="font-medium text-foreground">Agent override</div>
+                      <pre className="mt-2 overflow-auto rounded-md border border-border/60 bg-background p-2 text-xs whitespace-pre-wrap break-all">
+                        {JSON.stringify(permissionPolicyOpenCodePreview?.targetAgentOverride ?? {}, null, 2)}
+                      </pre>
+                    </div>
+                    <div className="rounded-xl border border-border/60 p-3">
+                      <div className="font-medium text-foreground">Effective rules</div>
+                      <pre className="mt-2 overflow-auto rounded-md border border-border/60 bg-background p-2 text-xs whitespace-pre-wrap break-all">
+                        {JSON.stringify(permissionPolicyOpenCodePreview?.effectiveRules ?? {}, null, 2)}
+                      </pre>
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border/60 p-3">
+                    <div className="font-medium text-foreground">Effective rule sources</div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Shows why each effective executor rule exists so you can distinguish defaults, explicit built-in overrides, agent overrides, and fixed app rules.
                     </p>
-                  </div>
-                  <Button size="sm" variant="outline" onClick={() => void refreshPermissionPolicyOpenCodePreview(permissionPolicyPreviewTargetAgentId)} disabled={permissionPolicyOpenCodePreviewLoading}>
-                    {permissionPolicyOpenCodePreviewLoading ? 'Refreshing…' : 'Refresh preview'}
-                  </Button>
-                </div>
-                <div className="rounded-md border border-border/60 bg-background/60 px-3 py-2 text-xs text-muted-foreground">
-                  Preview target: {permissionPolicyOpenCodePreview?.targetAgentName
-                    ? `${permissionPolicyOpenCodePreview.targetAgentName} (${permissionPolicyOpenCodePreview.targetAgentId})`
-                    : (permissionPolicyPreviewTargetAgentId || 'Global only')}
-                </div>
-                <div className="grid gap-3 xl:grid-cols-3">
-                  <div className="rounded-xl border border-border/60 p-3">
-                    <div className="font-medium text-foreground">Global rules</div>
-                    <pre className="mt-2 overflow-auto rounded-md border border-border/60 bg-background p-2 text-xs whitespace-pre-wrap break-all">
-                      {JSON.stringify(permissionPolicyOpenCodePreview?.globalRules ?? {}, null, 2)}
-                    </pre>
-                  </div>
-                  <div className="rounded-xl border border-border/60 p-3">
-                    <div className="font-medium text-foreground">Agent override</div>
-                    <pre className="mt-2 overflow-auto rounded-md border border-border/60 bg-background p-2 text-xs whitespace-pre-wrap break-all">
-                      {JSON.stringify(permissionPolicyOpenCodePreview?.targetAgentOverride ?? {}, null, 2)}
-                    </pre>
-                  </div>
-                  <div className="rounded-xl border border-border/60 p-3">
-                    <div className="font-medium text-foreground">Effective rules</div>
-                    <pre className="mt-2 overflow-auto rounded-md border border-border/60 bg-background p-2 text-xs whitespace-pre-wrap break-all">
-                      {JSON.stringify(permissionPolicyOpenCodePreview?.effectiveRules ?? {}, null, 2)}
-                    </pre>
-                  </div>
-                </div>
-                <div className="rounded-xl border border-border/60 p-3">
-                  <div className="font-medium text-foreground">Effective rule sources</div>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Shows why each effective executor rule exists so you can distinguish defaults, explicit built-in overrides, agent overrides, and fixed app rules.
-                  </p>
-                  <div className="mt-3 space-y-2">
-                    {(permissionPolicyOpenCodePreview?.effectiveRuleSources ?? []).length === 0 ? (
-                      <div className="text-xs text-muted-foreground">No effective executor rules available.</div>
-                    ) : (
-                      permissionPolicyOpenCodePreview?.effectiveRuleSources.map((entry) => (
-                        <div key={`permission-preview-source-${entry.rule}`} className="rounded-md border border-border/50 bg-background/60 px-3 py-2.5">
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span className="font-mono font-medium text-foreground">{entry.rule}</span>
-                            <span className={`rounded-full px-2 py-0.5 ${
-                              entry.action === 'deny'
-                                ? 'bg-destructive/10 text-destructive'
-                                : entry.action === 'allow'
-                                  ? 'bg-success/10 text-success'
-                                  : 'bg-muted text-muted-foreground'
-                            }`}>
-                              {entry.action}
-                            </span>
-                            <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
-                              {entry.source.replace(/_/g, ' ')}
-                            </span>
+                    <div className="mt-3 space-y-2">
+                      {(permissionPolicyOpenCodePreview?.effectiveRuleSources ?? []).length === 0 ? (
+                        <div className="text-xs text-muted-foreground">No effective executor rules available.</div>
+                      ) : (
+                        permissionPolicyOpenCodePreview?.effectiveRuleSources.map((entry) => (
+                          <div key={`permission-preview-source-${entry.rule}`} className="rounded-md border border-border/50 bg-background/60 px-3 py-2.5">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-mono font-medium text-foreground">{entry.rule}</span>
+                              <span className={`rounded-full px-2 py-0.5 ${
+                                entry.action === 'deny'
+                                  ? 'bg-destructive/10 text-destructive'
+                                  : entry.action === 'allow'
+                                    ? 'bg-success/10 text-success'
+                                    : 'bg-muted text-muted-foreground'
+                              }`}>
+                                {entry.action}
+                              </span>
+                              <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
+                                {entry.source.replace(/_/g, ' ')}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-xs text-muted-foreground">{entry.reason}</div>
                           </div>
-                          <div className="mt-1 text-xs text-muted-foreground">{entry.reason}</div>
-                        </div>
-                      ))
-                    )}
+                        ))
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-medium text-foreground">Recent decisions</div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      value={permissionPolicyAuditQuery}
-                      onChange={(e) => setPermissionPolicyAuditQuery(e.target.value)}
-                      className="h-8 w-[220px] rounded-md border border-input bg-background px-2.5 text-xs"
-                      placeholder="Search audit"
-                    />
-                    <select
-                      value={permissionPolicyAuditOriginFilter}
-                      onChange={(e) => setPermissionPolicyAuditOriginFilter(e.target.value as 'all' | PermissionPolicyAuditOrigin)}
-                      className="h-8 rounded-md border border-input bg-background px-2.5 text-xs"
-                    >
-                      <option value="all">All origins</option>
-                      <option value="file-permission-api">File API</option>
-                      <option value="task-runtime">Task runtime</option>
-                      <option value="desktop-runtime">Desktop runtime</option>
-                    </select>
-                    <select
-                      value={permissionPolicyAuditDecisionFilter}
-                      onChange={(e) => setPermissionPolicyAuditDecisionFilter(e.target.value as 'all' | PermissionPolicyAction)}
-                      className="h-8 rounded-md border border-input bg-background px-2.5 text-xs"
-                    >
-                      <option value="all">All actions</option>
-                      <option value="allow">Allow</option>
-                      <option value="prompt">Prompt</option>
-                      <option value="deny">Deny</option>
-                    </select>
+              }
+              log={
+                <>
+                  <div className="rounded-xl border border-border/60 p-4 space-y-3 xl:col-span-2">
+                    <div>
+                      <div className="font-medium text-foreground">Audit retention</div>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        Keep a short in-memory log of recent decisions so policy changes can be verified without opening debug logs.
+                      </p>
+                    </div>
+                    <div className="grid gap-1.5">
+                      <label className="text-xs text-muted-foreground">Maximum audit entries</label>
+                      <input
+                        type="number"
+                        min={10}
+                        max={1000}
+                        step={10}
+                        aria-label="Maximum audit entries"
+                      ref={permissionPolicyAuditMaxEntriesRef}
+                        defaultValue={permissionPolicyAuditMaxEntries}
+                        onChange={(e) => {
+                          if (e.target.value !== permissionPolicyAuditMaxEntries) {
+                            setPermissionPolicyAuditMaxEntries(e.target.value);
+                          }
+                          setPermissionPolicyStatus(null);
+                        }}
+                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                      />
+                    </div>
                   </div>
-                </div>
-                {permissionPolicyAuditLoading ? (
-                  <div className="text-sm text-muted-foreground">Loading permission policy audit…</div>
-                ) : filteredPermissionPolicyAuditEntries.length === 0 ? (
-                  <div className="text-sm text-muted-foreground">No permission policy decisions recorded in this app session yet.</div>
-                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <ButtonTip text="Refresh the recent permission policy decisions captured during this app session.">
+                      <Button size="sm" variant="outline" onClick={refreshPermissionPolicyAudit} disabled={permissionPolicyAuditLoading}>
+                        Refresh audit
+                      </Button>
+                    </ButtonTip>
+                    <ButtonTip text="Clear the in-memory permission policy audit list for this app session.">
+                      <Button size="sm" variant="outline" onClick={clearPermissionPolicyAudit} disabled={permissionPolicyAuditLoading || permissionPolicyAuditEntries.length === 0}>
+                        Clear audit
+                      </Button>
+                    </ButtonTip>
+                  </div>
                   <div className="space-y-2">
-                    {filteredPermissionPolicyAuditEntries.slice(0, 12).map((entry) => (
-                      <div key={entry.id} className="rounded-xl border border-border/60 p-3">
-                        <div className="flex flex-wrap items-center gap-2 text-sm">
-                          <span className={`font-medium ${
-                            entry.decision.action === 'deny'
-                              ? 'text-destructive'
-                              : entry.decision.action === 'allow'
-                                ? 'text-success'
-                                : 'text-foreground'
-                          }`}>
-                            {entry.decision.action.toUpperCase()}
-                          </span>
-                          <span className="text-muted-foreground">{entry.origin}</span>
-                          <span className="text-muted-foreground">{entry.requestType}</span>
-                          <span className="text-xs text-muted-foreground">{formatIsoDateTime(entry.createdAt)}</span>
-                        </div>
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          Source: {entry.decision.source} • {entry.decision.reason}
-                        </div>
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          {entry.agentId && <span>agent: {entry.agentId} • </span>}
-                          {entry.toolName && <span>tool: {entry.toolName} • </span>}
-                          {entry.fileOperation && <span>file op: {entry.fileOperation} • </span>}
-                          {entry.filePath && <span>path: {entry.filePath} • </span>}
-                          {entry.targetPath && <span>target: {entry.targetPath} • </span>}
-                          {entry.taskId && <span>task: {entry.taskId}</span>}
-                          {!entry.toolName && !entry.fileOperation && !entry.filePath && !entry.targetPath && !entry.taskId && !entry.question && (
-                            <span>No extra context recorded.</span>
-                          )}
-                        </div>
-                        {entry.question && (
-                          <div className="mt-2 rounded-md border border-border/60 bg-background p-2 text-xs text-muted-foreground">
-                            {entry.question}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-medium text-foreground">Recent decisions</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={permissionPolicyAuditQuery}
+                          onChange={(e) => setPermissionPolicyAuditQuery(e.target.value)}
+                          className="h-8 w-[220px] rounded-md border border-input bg-background px-2.5 text-xs"
+                          placeholder="Search audit"
+                        />
+                        <select
+                          aria-label="Filter by origin" value={permissionPolicyAuditOriginFilter}
+                          onChange={(e) => setPermissionPolicyAuditOriginFilter(e.target.value as 'all' | PermissionPolicyAuditOrigin)}
+                          className="h-8 rounded-md border border-input bg-background px-2.5 text-xs"
+                        >
+                          <option value="all">All origins</option>
+                          <option value="file-permission-api">File API</option>
+                          <option value="task-runtime">Task runtime</option>
+                          <option value="desktop-runtime">Desktop runtime</option>
+                        </select>
+                        <select
+                          aria-label="Filter by decision" value={permissionPolicyAuditDecisionFilter}
+                          onChange={(e) => setPermissionPolicyAuditDecisionFilter(e.target.value as 'all' | PermissionPolicyAction)}
+                          className="h-8 rounded-md border border-input bg-background px-2.5 text-xs"
+                        >
+                          <option value="all">All actions</option>
+                          <option value="allow">Allow</option>
+                          <option value="prompt">Prompt</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </div>
+                    </div>
+                    {permissionPolicyAuditLoading ? (
+                      <div className="text-sm text-muted-foreground">Loading permission policy audit…</div>
+                    ) : filteredPermissionPolicyAuditEntries.length === 0 ? (
+                      <div className="text-sm text-muted-foreground">{permissionPolicyAuditEntries.length ? 'No matching decisions.' : 'No decisions recorded in this session yet.'}</div>
+                    ) : (
+                      <div className="space-y-2">
+                        {filteredPermissionPolicyAuditEntries.slice(0, auditDisplayLimit).map((entry) => (
+                          <div key={entry.id} className="rounded-xl border border-border/60 p-3">
+                            <div className="flex flex-wrap items-center gap-2 text-sm">
+                              <span className={`font-medium ${
+                                entry.decision.action === 'deny'
+                                  ? 'text-destructive'
+                                  : entry.decision.action === 'allow'
+                                    ? 'text-success'
+                                    : 'text-foreground'
+                              }`}>
+                                {entry.decision.action.toUpperCase()}
+                              </span>
+                              <span className="text-muted-foreground">{entry.origin}</span>
+                              <span className="text-muted-foreground">{entry.requestType}</span>
+                              <span className="text-xs text-muted-foreground">{formatIsoDateTime(entry.createdAt)}</span>
+                            </div>
+                            <div className="mt-1 text-xs text-muted-foreground">
+                              Source: {entry.decision.source} • {entry.decision.reason}
+                            </div>
+                            <div className="mt-1 text-xs text-muted-foreground">
+                              {entry.agentId && <span>agent: {entry.agentId} • </span>}
+                              {entry.toolName && <span>tool: {entry.toolName} • </span>}
+                              {entry.fileOperation && <span>file op: {entry.fileOperation} • </span>}
+                              {entry.filePath && <span>path: {entry.filePath} • </span>}
+                              {entry.targetPath && <span>target: {entry.targetPath} • </span>}
+                              {entry.taskId && <span>task: {entry.taskId}</span>}
+                              {!entry.toolName && !entry.fileOperation && !entry.filePath && !entry.targetPath && !entry.taskId && !entry.question && (
+                                <span>No extra context recorded.</span>
+                              )}
+                            </div>
+                            {entry.question && (
+                              <div className="mt-2 rounded-md border border-border/60 bg-background p-2 text-xs text-muted-foreground">
+                                {entry.question}
+                              </div>
+                            )}
                           </div>
+                        ))}
+                        {filteredPermissionPolicyAuditEntries.length > auditDisplayLimit && (
+                          <Button variant="outline" size="sm" onClick={() => setAuditDisplayLimit(limit => limit + 12)}>
+                            Show more decisions ({filteredPermissionPolicyAuditEntries.length - auditDisplayLimit} remaining)
+                          </Button>
                         )}
                       </div>
-                    ))}
+                    )}
                   </div>
-                )}
-              </div>
-            </div>
+                </>
+              }
+              actions={
+                <>
+                  <ButtonTip text="Restore only the Permission Policy section to its saved values. This does not reset other Settings sections.">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={revertPermissionPolicyChanges}
+                      disabled={permissionPolicyLoading || permissionPolicySaving || !permissionPolicyHasUnsavedChanges}
+                    >
+                      Revert changes
+                    </Button>
+                  </ButtonTip>
+                  <ButtonTip text="Save the current permission policy settings.">
+                    <Button size="sm" className="bg-emerald-300 text-slate-950 hover:bg-emerald-200" onClick={savePermissionPolicy} disabled={permissionPolicyLoading || permissionPolicySaving}>
+                      <Check className="mr-1.5 h-4 w-4" />{permissionPolicySaving ? 'Saving…' : 'Save policy'}
+                    </Button>
+                  </ButtonTip>
+                </>
+              }
+            />
             )} />
           </section>
 

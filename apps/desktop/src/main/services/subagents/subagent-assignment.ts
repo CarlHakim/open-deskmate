@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { FORMAL_TOOLSET_IDS, type SubagentAssignment, type ToolsetId } from '@accomplish/shared';
+import { DEFAULT_FORMAL_TOOLSETS, FORMAL_TOOLSET_IDS, type SubagentAssignment, type ToolsetId } from '@accomplish/shared';
 
 function strings(value: unknown, limit: number, width: number): string[] | undefined {
   if (value === undefined) return;
@@ -51,11 +51,21 @@ export function assignmentContextIds(assignment?: SubagentAssignment, dependenci
   return assignment ? [...new Set([...(assignment.contextRunIds ?? []), ...(dependencies ?? [])])] : undefined;
 }
 
+const capabilitiesById = new Map(DEFAULT_FORMAL_TOOLSETS.map(set => [set.id, set.capabilityNames]));
+
+export function coversToolsets(available: readonly ToolsetId[], required: readonly ToolsetId[]): boolean {
+  const capabilities = new Set(available.flatMap(id => capabilitiesById.get(id) ?? []));
+  return required.every(id => {
+    const names = capabilitiesById.get(id);
+    return !!names?.length && names.every(name => capabilities.has(name));
+  });
+}
+
 type Candidate = { id: string; roleName?: string; name: string; description?: string; tools: readonly ToolsetId[] };
 
 export function rankSpecialists(assignment: SubagentAssignment, task: string, candidates: Candidate[], parentId: string): { id?: string; reason: string } {
   const required = assignment.requiredToolsets ?? [];
-  const eligible = candidates.filter(candidate => required.every(tool => candidate.tools.includes(tool)));
+  const eligible = candidates.filter(candidate => coversToolsets(candidate.tools, required));
   if (!eligible.length) return { reason: required.length ? 'No allowed target has every required toolset: ' + required.join(', ') : 'No allowed targets.' };
   const words = (value: string) => new Set(value.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.filter(word => word.length > 2) ?? []);
   const requested = words(assignment.specialistRole || task);
@@ -91,8 +101,8 @@ export function measureSpecialistRouting() {
     const result=rankSpecialists({shape:'independent',specialistRole,requiredToolsets},specialistRole,allowed,'manager');
     const chosen=allowed.find(agent=>agent.id===result.id);
     correct+=Number(result.id===expected); fallbackCorrect+=Number(allowed[0].id===expected);
-    if (chosen && !requiredToolsets.every(tool=>chosen.tools.includes(tool))) forbidden++;
-    if (!requiredToolsets.every(tool=>allowed[0].tools.includes(tool))) fallbackForbidden++;
+    if (chosen && !coversToolsets(chosen.tools, requiredToolsets)) forbidden++;
+    if (!coversToolsets(allowed[0].tools, requiredToolsets)) fallbackForbidden++;
   }
   return {cases:cases.length,correct,fallbackCorrect,forbidden,fallbackForbidden};
 }

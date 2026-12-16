@@ -20,7 +20,17 @@ export interface ScheduleConfig {
   enabled: boolean;
 }
 
+export interface ScheduleRun {
+  id: string;
+  startedAt: string;
+  finishedAt?: string;
+  trigger: 'cron' | 'manual';
+  status: 'running' | 'success' | 'error' | 'interrupted';
+  error?: string;
+}
+
 export interface ScheduledTask extends ScheduleConfig {
+  runs?: ScheduleRun[];
   id: string;
   createdAt: string;
   updatedAt: string;

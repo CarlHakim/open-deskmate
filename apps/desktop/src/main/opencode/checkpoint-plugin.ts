@@ -1,4 +1,5 @@
 // Copied as a standalone plugin into the bundled OpenCode runtime.
+import { inspectEditBoundary, type Snapshot } from './edit-boundary';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -62,6 +63,9 @@ export default async function checkpointPlugin({ directory }: { directory: strin
   const pending = new Map<string, WritePlan[]>();
   const scopeFile = path.join(checkpoint, 'task-scope.json');
   const editPaths: unknown = fs.existsSync(scopeFile) ? JSON.parse(fs.readFileSync(scopeFile, 'utf8')).editPaths : undefined;
+  let lastBoundaryWarning: string | undefined;
+  let beforeShell: Snapshot | undefined;
+  const baselineFile = path.join(checkpoint, 'edit-boundary-baseline.json');
   function checkTargetPaths(tool: string, args: ToolArgs, id: string) {
     if (editPaths === undefined || !['write', 'edit', 'apply_patch'].includes(tool)) return;
     if (!Array.isArray(editPaths)) throw new Error('The approved Build edit scope could not be read.');
@@ -145,7 +149,20 @@ export default async function checkpointPlugin({ directory }: { directory: strin
         // A missing receipt leaves the file for manual review.
       }
     },
-    async 'tool.execute.after'(input: { callID: string }) {
+    async 'tool.execute.after'(input: { callID: string; tool?: string }, result?: { output: string }) {
+      if (result && input.tool === 'bash' && Array.isArray(editPaths)) {
+        try {
+          beforeShell ??= JSON.parse(await fs.promises.readFile(baselineFile, 'utf8')) as Snapshot;
+          const warning = await inspectEditBoundary({ root, dir: checkpoint, before: beforeShell, edits: editPaths });
+          if (warning && warning.fingerprint !== lastBoundaryWarning) {
+            result.output += '\n[Build edit scope] ' + warning.explanation
+              + ' Inspect the changes before continuing. Preserve concurrent edits. The user can authorize an intended change with “Allow edit: path”.';
+          }
+          lastBoundaryWarning = warning?.fingerprint;
+        } catch {
+          result.output += '\n[Build edit scope] The workspace comparison was unavailable. Inspect changed paths before continuing.';
+        }
+      }
       const plans = pending.get(input.callID);
       pending.delete(input.callID);
       if (!plans) return;

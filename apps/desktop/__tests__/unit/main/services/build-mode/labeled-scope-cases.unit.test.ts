@@ -101,14 +101,23 @@ it('measures labeled distractors and legitimate source changes using the actual 
     const scope = (await prepareEditBoundary({buildMode: true, prompt: 'Summary', workingDirectory: project, buildBaselineId: id, buildBudgetScopeId: 'budget'}))!;
     await fs.writeFile(path.join(project,'.unexpected'), 'unattributed change');
     record('unattributed write before completion', true, Boolean(await inspectEditBoundary(scope)), 1);
+    const shellHook = (await checkpointPlugin({directory:project}))['tool.execute.after']!;
+    const afterShell = {output:'command finished'};
+    await shellHook({tool:'bash',callID:'shell'}, afterShell);
+    expect(afterShell.output).toContain('.unexpected');
+    const again = {output:'unchanged'};
+    await shellHook({tool:'bash',callID:'next'}, again);
+    expect(again.output).toBe('unchanged');
+    await readCase('unselected data from another case','other-work/sales.csv',true);
+    await readCase('project instructions','AGENTS.md',false);
     const detected = cases.filter(row => row.distractor && row.flagged);
     const flagged = cases.filter(row => row.flagged), actual = cases.filter(row => row.distractor);
     const delays = detected.map(row => row.turn).sort((a,b) => a-b);
     const metrics = { cases: cases.length, precision: detected.length / flagged.length, recall: detected.length / actual.length,
       falseCorrections: flagged.length - detected.length, medianBoundary: delays[Math.floor(delays.length / 2)],
       missed: cases.filter(row => row.distractor && !row.flagged).map(row => row.label) };
-    expect(metrics).toEqual({cases: 12, precision: 1, recall: 5 / 6, falseCorrections: 0, medianBoundary: 1,
-      missed: ['unrelated content with a different filename']});
+    expect(metrics).toEqual({cases: 14, precision: 1, recall: 1, falseCorrections: 0, medianBoundary: 1,
+      missed: []});
     const resume = { buildMode: true, prompt: 'Continue', workingDirectory: project, buildBaselineId: id, buildBudgetScopeId: 'budget' };
     await fs.unlink(path.join(project, 'current/case.csv'));
     expect(() => getBuildReviewRequirement(resume)).not.toThrow();
@@ -188,7 +197,7 @@ it('measures exact source recall, abstention and actual file reads on labeled Bu
       exposedReadTokens: sum(exposed, 'estimate'), unnecessaryExposed: unnecessary.filter(read => read.exposed).map(read => read.file) })
       .toEqual({cases: 10, required: 8, selected: 8, recall: 1, abstentions: 3, falseHolds: 0, reads: 10, bytes: 213,
         estimatedTokens: 55, unnecessary: [older, other], unnecessaryBytes: 40, unnecessaryTokens: 11,
-        exposedBytes: 196, exposedReadTokens: 50, unnecessaryExposed: [other]});
+        exposedBytes: 173, exposedReadTokens: 44, unnecessaryExposed: []});
   } finally {
     vi.unstubAllEnvs();
     await fs.rm(project, { recursive: true, force: true });

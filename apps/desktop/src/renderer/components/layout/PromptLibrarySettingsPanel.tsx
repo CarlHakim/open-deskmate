@@ -1,18 +1,174 @@
-import { useEffect, useMemo, useState } from 'react';
-import { BookOpen, FileText, Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { BookOpen, Bug, Calendar, Check, ChevronDown, CodeXml, Copy, CopyPlus, Ellipsis,
+  FileText, Folder, FolderCog, Maximize2, Plug, Plus, Search, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { BUILD_RECIPES } from '@/lib/build-recipes';
-import {
-  DEFAULT_PROMPT_CATEGORIES,
-  DEFAULT_PROMPT_CATEGORY,
-  mergePromptCategories,
-  normalizePromptCategory,
-  type PromptCategory,
-} from '@/lib/prompt-categories';
+import { DEFAULT_PROMPT_CATEGORIES, DEFAULT_PROMPT_CATEGORY, mergePromptCategories, normalizePromptCategoryName } from '@/lib/prompt-categories';
 import { useSavedPromptsStore, type SavedPrompt } from '@/stores/savedPromptsStore';
 
-const BUILT_IN_CATEGORY_KEYS = new Set(DEFAULT_PROMPT_CATEGORIES.map((category) => category.toLowerCase()));
+const styles = [
+  { category: 'Build', glyph: '</>', Icon: CodeXml, color: '#2563eb', name: 'Blue' },
+  { category: 'Research', glyph: '🔍', Icon: Search, color: '#8055da', name: 'Purple' },
+  { category: 'Automation', glyph: '📅', Icon: Calendar, color: '#0d9488', name: 'Teal' },
+  { category: 'Files', glyph: '📁', Icon: Folder, color: '#d97706', name: 'Amber' },
+  { category: 'Troubleshooting', glyph: '🐞', Icon: Bug, color: '#e15252', name: 'Coral' },
+  { category: 'Connectors', glyph: '🔌', Icon: Plug, color: '#db4789', name: 'Pink' },
+];
+
+const field = 'h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm text-foreground focus:ring-2 focus:ring-ring';
+const primary = 'bg-emerald-300 font-semibold text-slate-950 hover:bg-emerald-200';
+const iconButton = 'rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40';
+const card = 'min-w-0 rounded-xl border border-border bg-background/30';
+type Draft = Pick<SavedPrompt, 'title' | 'category' | 'description' | 'content' | 'color' | 'icon'>;
+
+function appearance(item: Pick<Draft, 'category' | 'icon' | 'color'>) {
+  const preset = styles.find(style => style.category === item.category);
+  return { icon: item.icon || preset?.glyph || '', color: item.color || preset?.color || '#64748b' };
+}
+
+function PromptIcon({ item }: { item: Pick<Draft, 'category' | 'icon' | 'color'> }) {
+  const { icon, color } = appearance(item);
+  const Icon = styles.find(style => style.glyph === icon)?.Icon;
+  return (
+    <span style={{ backgroundColor: color }} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-semibold text-white">
+      {Icon ? <Icon className="h-5 w-5" /> : icon ? <span className="truncate px-1">{icon}</span> : <FileText className="h-5 w-5" />}
+    </span>
+  );
+}
+
+function Tip({ text, children }: { text: string; children: ReactElement }) {
+  return <Tooltip><TooltipTrigger asChild>{children}</TooltipTrigger><TooltipContent className="text-xs">{text}</TooltipContent></Tooltip>;
+}
+
+function AppearancePicker({ draft, patch }: { draft: Draft; patch: (changes: Partial<Draft>) => void }) {
+  const [open, setOpen] = useState(false);
+  const { color, icon } = appearance(draft);
+  return (
+    <div className="flex flex-wrap items-end gap-5">
+      <div>
+        <p className="mb-1.5 text-xs">Icon</p>
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger asChild>
+            <button type="button" aria-label="Choose icon" className="flex items-center gap-2 rounded-lg border border-input bg-background p-1 pr-2">
+              <PromptIcon item={draft} /><ChevronDown className="h-4 w-4" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="space-y-3">
+            <div className="flex justify-between">
+              {styles.map(({ Icon, glyph, category }) => (
+                <button key={category} type="button" aria-label={category + ' icon'} aria-pressed={icon === glyph}
+                  className="rounded-md p-2 hover:bg-muted aria-pressed:bg-primary/20"
+                  onClick={() => { patch({ icon: glyph }); setOpen(false); }}><Icon className="h-5 w-5" /></button>
+              ))}
+            </div>
+            <input aria-label="Icon text" placeholder="Custom icon text" maxLength={12} className={field}
+              value={draft.icon ?? ''} onChange={event => patch({ icon: event.target.value })} />
+            <Button size="sm" variant="outline" onClick={() => { patch({ icon: undefined }); setOpen(false); }}>Use category icon</Button>
+          </PopoverContent>
+        </Popover>
+      </div>
+      <div className="min-w-0">
+        <p className="mb-1.5 text-xs">Colour</p>
+        <div className="flex min-h-11 flex-wrap items-center gap-2">
+          {styles.map(style => (
+            <button key={style.color} type="button" aria-label={style.name} aria-pressed={color === style.color}
+              className="flex h-7 w-7 items-center justify-center rounded-full text-white hover:ring-2 hover:ring-ring"
+              style={{ backgroundColor: style.color }} onClick={() => patch({ color: style.color })}>
+              {color === style.color && <Check className="h-4 w-4" />}
+            </button>
+          ))}
+          <Tip text="Choose a custom colour">
+            <input type="color" aria-label="Prompt card color" value={color} className="h-8 w-7 cursor-pointer bg-transparent"
+              onChange={event => patch({ color: event.target.value })} />
+          </Tip>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CategoryManager({ categories, prompts, onMove }: {
+  categories: string[];
+  prompts: SavedPrompt[];
+  onMove: (from: string, to: string) => void;
+}) {
+  const { createCategory, renameCategory, deleteCategory } = useSavedPromptsStore();
+  const [selected, setSelected] = useState<string>(DEFAULT_PROMPT_CATEGORY);
+  const [name, setName] = useState('');
+  const [rename, setRename] = useState(selected);
+  const [replacement, setReplacement] = useState<string>(DEFAULT_PROMPT_CATEGORY);
+  const builtIn = DEFAULT_PROMPT_CATEGORIES.some(category => category === selected);
+  const exists = (value: string) => categories.some(category => category.toLowerCase() === value.toLowerCase());
+  const next = normalizePromptCategoryName(name);
+  const renamed = normalizePromptCategoryName(rename);
+
+  function choose(category: string) {
+    setSelected(category);
+    setRename(category);
+    setReplacement(DEFAULT_PROMPT_CATEGORY);
+  }
+
+  return (
+    <div className="grid gap-4 text-sm sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
+      <div className="max-h-80 space-y-1 overflow-y-auto">
+        {categories.map(category => (
+          <button type="button" key={category} aria-pressed={category === selected} onClick={() => choose(category)}
+            className="flex w-full justify-between gap-2 rounded-md p-2 text-left hover:bg-muted aria-pressed:bg-sky-500/15">
+            <span className="truncate">{category}</span>
+            <span className="text-muted-foreground">{prompts.filter(prompt => prompt.category === category).length}</span>
+          </button>
+        ))}
+      </div>
+      <div className="min-w-0 space-y-4">
+        <form className="space-y-2" onSubmit={event => {
+          event.preventDefault();
+          if (!next || exists(next)) return;
+          createCategory(next);
+          choose(next);
+          setName('');
+        }}>
+          <label htmlFor="prompt-category-name">Add category</label>
+          <div className="flex gap-2">
+            <input id="prompt-category-name" placeholder="Client work" maxLength={80} className={field} value={name} onChange={event => setName(event.target.value)} />
+            <Button type="submit" disabled={!next || exists(next)}>Add</Button>
+          </div>
+          {next && exists(next) && <p className="text-xs text-muted-foreground">This category already exists.</p>}
+        </form>
+        {builtIn ? <p className="text-xs text-muted-foreground">Built-in categories are shared with recipes. Select a custom category to rename or delete it.</p> : (
+          <>
+            <div className="space-y-2">
+              <label htmlFor="rename-prompt-category">Rename category</label>
+              <div className="flex gap-2">
+                <input id="rename-prompt-category" className={field} maxLength={80} value={rename} onChange={event => setRename(event.target.value)} />
+                <Button variant="outline" disabled={!renamed || renamed === selected || (exists(renamed) && selected.toLowerCase() !== renamed.toLowerCase())} onClick={() => {
+                  renameCategory(selected, renamed);
+                  onMove(selected, renamed);
+                  choose(renamed);
+                }}>Rename</Button>
+              </div>
+            </div>
+            <label className="grid gap-2">Move prompts before deleting
+              <select className={field} value={replacement} onChange={event => setReplacement(event.target.value)}>
+                {categories.filter(category => category !== selected).map(category => <option key={category}>{category}</option>)}
+              </select>
+            </label>
+            <Button variant="outline" className="text-destructive" onClick={() => {
+              if (!window.confirm('Delete “' + selected + '” and move its prompts to “' + replacement + '”?')) return;
+              deleteCategory(selected, replacement);
+              onMove(selected, replacement);
+              choose(replacement);
+            }}>Delete selected category</Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function firstPromptTitle(content: string): string {
   const firstLine = content.split(/\r?\n/).find((line) => line.trim())?.trim() || 'Saved prompt';
@@ -20,448 +176,249 @@ function firstPromptTitle(content: string): string {
 }
 
 export default function PromptLibrarySettingsPanel() {
-  const {
-    prompts,
-    categories,
-    loadPrompts,
-    savePrompt,
-    updatePrompt,
-    deletePrompt,
-    createCategory,
-    renameCategory,
-    deleteCategory,
-  } = useSavedPromptsStore();
+  const { prompts, categories, loadPrompts, savePrompt, updatePrompt, deletePrompt } = useSavedPromptsStore();
+  const [recipes, setRecipes] = useState(false);
+  const [categoryOpen, setCategoryOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('');
+  const [selectedId, setSelectedId] = useState('');
+  const [recipeId, setRecipeId] = useState('');
+  const [editor, setEditor] = useState<{ id?: string; draft: Draft } | null>(null);
+  const [feedback, setFeedback] = useState('');
 
-  const [selectedPromptId, setSelectedPromptId] = useState<string | null>(null);
-  const [titleInput, setTitleInput] = useState('');
-  const [categoryInput, setCategoryInput] = useState<PromptCategory>(DEFAULT_PROMPT_CATEGORY);
-  const [contentInput, setContentInput] = useState('');
-  const [descriptionInput, setDescriptionInput] = useState('');
-  const [iconInput, setIconInput] = useState('');
-  const [colorInput, setColorInput] = useState('#2563eb');
-  const [categoryDraft, setCategoryDraft] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<PromptCategory>(DEFAULT_PROMPT_CATEGORY);
-  const [renameDraft, setRenameDraft] = useState<PromptCategory>(DEFAULT_PROMPT_CATEGORY);
-  const [replacementCategory, setReplacementCategory] = useState<PromptCategory>(DEFAULT_PROMPT_CATEGORY);
-  const [filterCategory, setFilterCategory] = useState<'All' | string>('All');
-  const [searchQuery, setSearchQuery] = useState('');
+  useEffect(() => { loadPrompts(); }, [loadPrompts]);
 
-  useEffect(() => {
-    loadPrompts();
-  }, [loadPrompts]);
+  const allCategories = useMemo(() => mergePromptCategories(categories, prompts.map(p => p.category),
+    BUILD_RECIPES.map(recipe => recipe.category)), [categories, prompts]);
+  const matches = (item: Draft) => (!filter || item.category === filter) &&
+    [item.title, item.description, item.category, item.content].join(' ').toLowerCase().includes(query.trim().toLowerCase());
+  const saved = prompts.filter(matches);
+  const bundled = BUILD_RECIPES.filter(recipe => matches({ ...recipe, content: recipe.prompt }));
+  const recipe = bundled.find(item => item.id === recipeId) ?? bundled[0];
+  const selected = editor ? prompts.find(item => item.id === editor.id) : saved.find(item => item.id === selectedId) ?? saved[0];
+  const blank: Draft = { title: '', category: filter || DEFAULT_PROMPT_CATEGORY, content: '' };
+  const draft: Draft = editor?.draft ?? selected ?? blank;
+  const dirty = Boolean(editor && (['title', 'content', 'description', 'category', 'icon', 'color'] as const)
+    .some(key => (draft[key] || '') !== ((selected ?? blank)[key] || '')));
+  const items = recipes ? bundled : saved;
+  const noun = recipes ? 'recipe' : 'prompt';
+  const content = recipes ? recipe?.prompt ?? '' : draft.content;
 
-  const allCategories = useMemo(() => mergePromptCategories(
-    categories,
-    prompts.map((prompt) => prompt.category),
-    BUILD_RECIPES.map((recipe) => recipe.category)
-  ), [categories, prompts]);
+  function patch(changes: Partial<Draft>) {
+    setFeedback('');
+    setEditor({ id: selected?.id, draft: { ...draft, ...changes } });
+  }
 
-  useEffect(() => {
-    if (!allCategories.some((category) => category === categoryInput)) {
-      setCategoryInput(allCategories[0] || DEFAULT_PROMPT_CATEGORY);
+  function canLeave() {
+    return !dirty || window.confirm('Discard unsaved prompt changes?');
+  }
+
+  function resetView(id: string) {
+    setSelectedId(id);
+    setEditor(null);
+    setQuery('');
+    setFilter('');
+    setRecipes(false);
+    setFeedback('');
+  }
+
+  function save() {
+    if (!draft.content.trim()) return;
+    const title = draft.title.trim() || firstPromptTitle(draft.content);
+    const metadata = { description: draft.description, icon: draft.icon, color: draft.color };
+    if (selected) {
+      updatePrompt(selected.id, title, draft.content, draft.category, metadata);
+      resetView(selected.id);
+    } else {
+      resetView(savePrompt(title, draft.content, draft.category, metadata).id);
     }
-    if (!allCategories.some((category) => category === selectedCategory)) {
-      setSelectedCategory(allCategories[0] || DEFAULT_PROMPT_CATEGORY);
-    }
-    if (!allCategories.some((category) => category === replacementCategory)) {
-      setReplacementCategory(allCategories.find((category) => category !== selectedCategory) || DEFAULT_PROMPT_CATEGORY);
-    }
-  }, [allCategories, categoryInput, replacementCategory, selectedCategory]);
+    setFeedback('Prompt saved');
+  }
 
-  useEffect(() => {
-    setRenameDraft(selectedCategory);
-    const fallbackReplacement = allCategories.find((category) => category !== selectedCategory) || DEFAULT_PROMPT_CATEGORY;
-    setReplacementCategory(fallbackReplacement);
-  }, [allCategories, selectedCategory]);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(content);
+      setFeedback('Copied');
+    } catch {
+      setFeedback('Copy failed. Select the text to copy it manually.');
+    }
+  }
 
-  const selectedPrompt = useMemo(
-    () => prompts.find((prompt) => prompt.id === selectedPromptId) || null,
-    [prompts, selectedPromptId]
+  const textArea = (
+    <textarea aria-label="Prompt content" placeholder="Prompt content" value={content}
+      readOnly={recipes} onChange={event => patch({ content: event.target.value })}
+      className={cn(field, 'resize-y py-3 leading-relaxed', expanded ? 'h-[65vh]' : 'h-[clamp(9rem,100vh-47rem,23rem)]')} />
   );
 
-  const filteredPrompts = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    return prompts.filter((prompt) => {
-      if (filterCategory !== 'All' && prompt.category !== filterCategory) return false;
-      if (!query) return true;
-      return `${prompt.title} ${prompt.category} ${prompt.description || ''} ${prompt.content}`.toLowerCase().includes(query);
-    });
-  }, [filterCategory, prompts, searchQuery]);
-
-  const filteredRecipes = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    return BUILD_RECIPES.filter((recipe) => {
-      if (filterCategory !== 'All' && recipe.category !== filterCategory) return false;
-      if (!query) return true;
-      return `${recipe.title} ${recipe.category} ${recipe.description} ${recipe.prompt}`.toLowerCase().includes(query);
-    });
-  }, [filterCategory, searchQuery]);
-
-  const promptCountByCategory = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const prompt of prompts) {
-      counts.set(prompt.category, (counts.get(prompt.category) || 0) + 1);
-    }
-    return counts;
-  }, [prompts]);
-
-  const selectPrompt = (prompt: SavedPrompt) => {
-    setSelectedPromptId(prompt.id);
-    setTitleInput(prompt.title);
-    setCategoryInput(prompt.category);
-    setContentInput(prompt.content);
-    setDescriptionInput(prompt.description || '');
-    setIconInput(prompt.icon || '');
-    setColorInput(prompt.color || '#2563eb');
-  };
-
-  const startNewPrompt = () => {
-    setSelectedPromptId(null);
-    setTitleInput('');
-    setCategoryInput(filterCategory === 'All' ? DEFAULT_PROMPT_CATEGORY : filterCategory);
-    setContentInput('');
-    setDescriptionInput('');
-    setIconInput('');
-    setColorInput('#2563eb');
-  };
-
-  const saveCurrentPrompt = () => {
-    const content = contentInput.trim();
-    if (!content) return;
-    const title = titleInput.trim() || firstPromptTitle(content);
-    const category = normalizePromptCategory(categoryInput);
-    const metadata = {
-      description: descriptionInput,
-      icon: iconInput,
-      color: colorInput,
-    };
-    if (selectedPromptId) {
-      updatePrompt(selectedPromptId, title, content, category, metadata);
-      return;
-    }
-    const created = savePrompt(title, content, category, metadata);
-    setSelectedPromptId(created.id);
-    setTitleInput(created.title);
-    setCategoryInput(created.category);
-    setContentInput(created.content);
-    setDescriptionInput(created.description || '');
-    setIconInput(created.icon || '');
-    setColorInput(created.color || '#2563eb');
-  };
-
-  const addCategory = () => {
-    const category = normalizePromptCategory(categoryDraft, '');
-    if (!category) return;
-    createCategory(category);
-    setSelectedCategory(category);
-    setFilterCategory(category);
-    setCategoryDraft('');
-  };
-
-  const renameSelectedCategory = () => {
-    const next = normalizePromptCategory(renameDraft, '');
-    if (!next || next === selectedCategory || isSelectedCategoryBuiltIn) return;
-    renameCategory(selectedCategory, next);
-    setSelectedCategory(next);
-    setFilterCategory((current) => (current === selectedCategory ? next : current));
-  };
-
-  const deleteSelectedCategory = () => {
-    if (isSelectedCategoryBuiltIn) return;
-    deleteCategory(selectedCategory, replacementCategory);
-    setSelectedCategory(replacementCategory);
-    setFilterCategory((current) => (current === selectedCategory ? replacementCategory : current));
-  };
-
-  const deleteCurrentPrompt = () => {
-    if (!selectedPromptId) return;
-    deletePrompt(selectedPromptId);
-    startNewPrompt();
-  };
-
-  const saveRecipe = (recipe: typeof BUILD_RECIPES[number]) => {
-    const created = savePrompt(`Recipe: ${recipe.title}`, recipe.prompt, recipe.category);
-    selectPrompt(created);
-  };
-
-  const selectedCategoryKey = selectedCategory.toLowerCase();
-  const isSelectedCategoryBuiltIn = BUILT_IN_CATEGORY_KEYS.has(selectedCategoryKey);
-  const replacementOptions = allCategories.filter((category) => category !== selectedCategory);
-
   return (
-    <div className="space-y-4">
-      <div className="space-y-3">
-        <div className="space-y-3 rounded-lg border border-border/60 bg-muted/10 p-3">
-          <div>
-            <div className="text-sm font-semibold text-foreground">Categories</div>
-            <div className="mt-1 text-xs text-muted-foreground">
-              Built-in recipe categories stay available so recipes and saved prompts remain aligned. Add custom categories for your own prompts.
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            {allCategories.map((category) => {
-              const active = selectedCategory === category;
-              const isBuiltIn = BUILT_IN_CATEGORY_KEYS.has(category.toLowerCase());
+    <TooltipProvider delayDuration={250}>
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border pb-2">
+          <div className="flex flex-wrap gap-4" role="group" aria-label="Prompt library">
+            {[false, true].map(isRecipe => {
+              const Icon = isRecipe ? BookOpen : FileText;
               return (
-                <button
-                  key={category}
-                  type="button"
-                  onClick={() => setSelectedCategory(category)}
-                  className={cn(
-                    'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs',
-                    active ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-                  )}
-                >
-                  <span className="truncate">{category}</span>
-                  <span className="shrink-0 rounded-full bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                    {promptCountByCategory.get(category) || 0}
-                    {isBuiltIn ? ' builtin' : ''}
-                  </span>
+                <button key={String(isRecipe)} type="button" aria-pressed={recipes === isRecipe}
+                  className="-mb-2 flex items-center gap-2 border-b-2 border-transparent px-1 pb-3 pt-1 text-sm font-medium text-muted-foreground hover:text-foreground aria-pressed:border-sky-500 aria-pressed:text-sky-700 dark:aria-pressed:text-sky-300"
+                  onClick={() => { setRecipes(isRecipe); setFeedback(''); }}>
+                  <Icon className="h-4 w-4" />{isRecipe ? 'Bundled recipes' : 'Saved prompts'}
+                  {!isRecipe && <span aria-hidden="true" className="rounded-full bg-sky-500/15 px-2 text-xs">{prompts.length}</span>}
                 </button>
               );
             })}
           </div>
-
-          <div className="rounded-md border border-border/50 bg-background/70 p-2">
-            <div className="mb-1 text-[11px] font-medium text-muted-foreground">Add category</div>
-            <div className="flex gap-2">
-              <input
-                value={categoryDraft}
-                onChange={(event) => setCategoryDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    addCategory();
-                  }
-                }}
-                placeholder="Client work"
-                className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus:ring-2 focus:ring-ring"
-              />
-              <Button type="button" size="sm" variant="outline" className="h-8 px-2" onClick={addCategory}>
-                <Plus className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-          </div>
-
-          <div className="rounded-md border border-border/50 bg-background/70 p-2">
-            <div className="mb-1 text-[11px] font-medium text-muted-foreground">Rename category</div>
-            <div className="flex gap-2">
-              <input
-                value={renameDraft}
-                onChange={(event) => setRenameDraft(event.target.value)}
-                disabled={isSelectedCategoryBuiltIn}
-                className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
-              />
-              <Button type="button" size="sm" variant="outline" className="h-8 px-2" disabled={isSelectedCategoryBuiltIn} onClick={renameSelectedCategory}>
-                <Pencil className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-          </div>
-
-          <div className="rounded-md border border-border/50 bg-background/70 p-2">
-            <div className="mb-1 text-[11px] font-medium text-muted-foreground">Delete category</div>
-            <select
-              value={replacementCategory}
-              onChange={(event) => setReplacementCategory(event.target.value)}
-              disabled={replacementOptions.length === 0}
-              className="mb-2 h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
-            >
-              {replacementOptions.map((category) => (
-                <option key={category} value={category}>
-                  Move prompts to {category}
-                </option>
-              ))}
-            </select>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-8 w-full justify-start px-2 text-xs"
-              disabled={isSelectedCategoryBuiltIn || replacementOptions.length === 0}
-              onClick={deleteSelectedCategory}
-              title={isSelectedCategoryBuiltIn ? 'Built-in recipe categories cannot be deleted' : undefined}
-            >
-              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-              Delete selected category
-            </Button>
-          </div>
+          <Button size="sm" variant="outline" className="ml-auto" onClick={() => setCategoryOpen(true)}>
+            <FolderCog className="mr-2 h-4 w-4" /> Manage categories
+          </Button>
         </div>
 
-        <div className="min-w-0 space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[220px] flex-1">
-              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-              <input
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Search saved prompts and recipes..."
-                className="h-9 w-full rounded-md border border-input bg-background pl-7 pr-2 text-sm outline-none focus:ring-2 focus:ring-ring"
-              />
-            </div>
-            <select
-              value={filterCategory}
-              onChange={(event) => setFilterCategory(event.target.value)}
-              className="h-9 rounded-md border border-input bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring"
-            >
-              <option value="All">All categories</option>
-              {allCategories.map((category) => (
-                <option key={category} value={category}>
-                  {category}
-                </option>
-              ))}
-            </select>
-            <Button type="button" size="sm" variant="outline" onClick={startNewPrompt}>
-              <Plus className="mr-1.5 h-3.5 w-3.5" />
-              New prompt
-            </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative min-w-[12rem] flex-1">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+            <input type="search" aria-label="Search prompts and recipes" placeholder={recipes ? 'Search recipes…' : 'Search prompts…'}
+              className={cn(field, 'pl-9')} value={query} onChange={event => { setQuery(event.target.value); setFeedback(''); }} />
           </div>
+          <select aria-label="Filter by category" className={cn(field, 'w-40 min-[1250px]:w-52')} value={filter}
+            onChange={event => { setFilter(event.target.value); setFeedback(''); }}>
+            <option value="">All categories</option>
+            {allCategories.map(category => <option key={category}>{category}</option>)}
+          </select>
+          <Button className={primary} onClick={() => {
+            if (!canLeave()) return;
+            setRecipes(false);
+            setFeedback('');
+            setEditor({ draft: blank });
+          }}><Plus className="mr-1.5 h-4 w-4" /> New prompt</Button>
+        </div>
 
-          <div className="grid gap-3">
-            <div className="min-h-[320px] rounded-lg border border-border/60 bg-muted/10 p-2">
-              <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-muted-foreground">
-                <FileText className="h-3.5 w-3.5" />
-                Saved prompts
-              </div>
-              <div className="max-h-[420px] space-y-1 overflow-y-auto pr-1">
-                {filteredPrompts.length === 0 ? (
-                  <div className="rounded-md border border-dashed border-border/60 p-4 text-center text-xs text-muted-foreground">
-                    No saved prompts match this view.
-                  </div>
-                ) : filteredPrompts.map((prompt) => (
-                  <button
-                    key={prompt.id}
-                    type="button"
-                    onClick={() => selectPrompt(prompt)}
-                    className={cn(
-                      'w-full rounded-md px-2 py-1.5 text-left transition-colors',
-                      selectedPromptId === prompt.id ? 'bg-primary/15' : 'hover:bg-accent/50'
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex min-w-0 items-center gap-2">
-                        {prompt.icon || prompt.color ? (
-                          <span
-                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[10px] font-semibold text-white"
-                            style={{ backgroundColor: prompt.color || '#64748b' }}
-                          >
-                            {prompt.icon || prompt.title.slice(0, 1)}
-                          </span>
-                        ) : null}
-                        <span className="truncate text-sm font-medium text-foreground">{prompt.title}</span>
-                      </span>
-                      <span className="shrink-0 rounded-full bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                        {prompt.category}
-                      </span>
-                    </div>
-                    <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">{prompt.description || prompt.content}</div>
-                  </button>
-                ))}
-              </div>
-
-              <div className="mt-3 border-t border-border/60 pt-2">
-                <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-muted-foreground">
-                  <BookOpen className="h-3.5 w-3.5" />
-                  Bundled recipes
+        <div className="grid items-stretch gap-4 min-[1100px]:grid-cols-[minmax(14rem,35%)_minmax(0,1fr)]">
+          <aside aria-label={recipes ? 'Recipe list' : 'Prompt list'} className={cn(card, 'flex max-h-60 flex-col p-2 min-[1100px]:max-h-none')}>
+            <div className="min-h-0 overflow-y-auto min-[1100px]:h-0 min-[1100px]:min-h-80 min-[1100px]:flex-1">
+              {items.length === 0 && (
+                <div className="space-y-2 p-4 text-sm text-muted-foreground">
+                  <p>{query || filter ? 'No matching ' + noun + 's.' : 'Create your first prompt or choose a bundled recipe.'}</p>
+                  {(query || filter) && <button className="text-primary" onClick={() => { setQuery(''); setFilter(''); }}>Clear filters</button>}
                 </div>
-                <div className="max-h-[280px] space-y-1 overflow-y-auto pr-1">
-                  {filteredRecipes.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-border/60 p-4 text-center text-xs text-muted-foreground">
-                      No recipes match this view.
-                    </div>
-                  ) : filteredRecipes.map((recipe) => (
-                    <div key={recipe.id} className="rounded-md border border-border/50 bg-background/70 p-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-medium text-foreground">{recipe.title}</div>
-                          <div className="mt-0.5 text-xs text-muted-foreground">{recipe.description}</div>
-                        </div>
-                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                          {recipe.category}
-                        </span>
-                      </div>
-                      <div className="mt-2 flex justify-end">
-                        <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={() => saveRecipe(recipe)}>
-                          Save as prompt
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              )}
+              {items.map(item => (
+                <button type="button" key={item.id} aria-pressed={item.id === (recipes ? recipe?.id : selected?.id)}
+                  className="flex w-full items-center gap-3 rounded-lg border border-transparent px-3 py-3 text-left hover:bg-muted aria-pressed:border-sky-500/70 aria-pressed:bg-sky-500/15"
+                  onClick={() => {
+                    if (recipes) setRecipeId(item.id);
+                    else if (item.id !== selected?.id && canLeave()) {
+                      setEditor(null);
+                      setSelectedId(item.id);
+                    }
+                    setFeedback('');
+                  }}>
+                  <PromptIcon item={item} />
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-semibold">{item.title}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{item.category}</span>
+                  </span>
+                </button>
+              ))}
             </div>
+            <p className="px-3 pb-1 pt-3 text-xs text-muted-foreground">{items.length} {noun}{items.length !== 1 && 's'}</p>
+          </aside>
 
-            <div className="rounded-lg border border-border/60 bg-background/70 p-3">
-              <div className="mb-2 text-sm font-semibold text-foreground">
-                {selectedPrompt ? 'Edit saved prompt' : 'Create saved prompt'}
-              </div>
+          <section className={cn(card, 'flex flex-col gap-2.5 p-4')}>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="mr-auto text-base font-semibold">{recipes ? 'Recipe preview' : selected ? 'Edit prompt' : 'New prompt'}</h3>
+              {!recipes && dirty && <span className="text-xs text-amber-600 dark:text-amber-300">Unsaved changes</span>}
+              <Tip text="Copy prompt content">
+                <button className={iconButton} aria-label="Copy prompt content" disabled={!content} onClick={copy}><Copy className="h-4 w-4" /></button>
+              </Tip>
+              {!recipes && (
+                <DropdownMenu>
+                  <Tip text="More prompt actions">
+                    <DropdownMenuTrigger className={iconButton} aria-label="More prompt actions"><Ellipsis className="h-5 w-5" /></DropdownMenuTrigger>
+                  </Tip>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem disabled={!selected} onSelect={() => {
+                      if (!selected) return;
+                      setEditor({ draft: { ...draft, title: ('Copy of ' + draft.title).slice(0, 120) } });
+                      setFeedback('');
+                    }}><CopyPlus className="mr-2 h-4 w-4" />Duplicate prompt</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setExpanded(true)}><Maximize2 className="mr-2 h-4 w-4" />Expand editor</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
+            {recipes ? recipe && (
               <div className="space-y-2">
-                <input
-                  value={titleInput}
-                  onChange={(event) => setTitleInput(event.target.value)}
-                  placeholder="Prompt title"
-                  maxLength={120}
-                  className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring"
-                />
-                <select
-                  value={categoryInput}
-                  onChange={(event) => setCategoryInput(event.target.value)}
-                  className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring"
-                >
-                  {allCategories.map((category) => (
-                    <option key={category} value={category}>
-                      {category}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={descriptionInput}
-                  onChange={(event) => setDescriptionInput(event.target.value)}
-                  placeholder="Short description"
-                  maxLength={240}
-                  className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring"
-                />
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
-                  <input
-                    value={iconInput}
-                    onChange={(event) => setIconInput(event.target.value)}
-                    placeholder="Icon text"
-                    maxLength={12}
-                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus:ring-2 focus:ring-ring"
-                  />
-                  <label className="flex h-9 items-center gap-2 rounded-md border border-input bg-background px-2 text-xs text-muted-foreground">
-                    <span>Color</span>
-                    <input
-                      type="color"
-                      value={colorInput}
-                      onChange={(event) => setColorInput(event.target.value)}
-                      className="h-5 w-7 cursor-pointer border-0 bg-transparent p-0"
-                      aria-label="Prompt card color"
-                    />
+                <h4 className="font-semibold">{recipe.title}</h4>
+                <p className="text-sm text-muted-foreground">{recipe.description}</p>
+              </div>
+            ) : (
+              <>
+                <div className="grid gap-3 min-[850px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+                  <label className="grid gap-1.5 text-xs">Title
+                    <input className={field} value={draft.title} placeholder="Prompt title" maxLength={120} onChange={event => patch({ title: event.target.value })} />
+                  </label>
+                  <label className="grid gap-1.5 text-xs">Category
+                    <select className={field} value={draft.category} onChange={event => patch({ category: event.target.value })}>
+                      {allCategories.map(category => <option key={category}>{category}</option>)}
+                    </select>
                   </label>
                 </div>
-                <textarea
-                  value={contentInput}
-                  onChange={(event) => setContentInput(event.target.value)}
-                  placeholder="Prompt content"
-                  className="min-h-[260px] w-full resize-y rounded-md border border-input bg-background p-2 text-sm outline-none focus:ring-2 focus:ring-ring"
-                />
-                <div className="flex flex-wrap gap-2">
-                  <Button type="button" onClick={saveCurrentPrompt} disabled={!contentInput.trim()}>
-                    Save prompt
-                  </Button>
-                  <Button type="button" variant="outline" onClick={startNewPrompt}>
-                    New
-                  </Button>
-                  <Button type="button" variant="outline" disabled={!selectedPromptId} onClick={deleteCurrentPrompt}>
-                    Delete
-                  </Button>
+                <label className="grid gap-1.5 text-xs">Description
+                  <input className={field} value={draft.description ?? ''} placeholder="Short description" maxLength={240} onChange={event => patch({ description: event.target.value })} />
+                </label>
+              </>
+            )}
+            {recipes && !recipe ? <p className="text-sm text-muted-foreground">Select a recipe to preview it.</p> : (
+              <div>
+                <div className="mb-1 flex items-center justify-between text-xs">Prompt content
+                  <Tip text="Expand prompt content"><button aria-label="Expand prompt content" className={iconButton} onClick={() => setExpanded(true)}><Maximize2 className="h-4 w-4" /></button></Tip>
                 </div>
+                {!expanded && textArea}
               </div>
+            )}
+            {!recipes && <AppearancePicker draft={draft} patch={patch} />}
+            <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3">
+              {!recipes && selected && (
+                <Button variant="ghost" className="text-destructive" onClick={() => {
+                  if (!window.confirm('Delete “' + selected.title + '” and any unsaved changes?')) return;
+                  deletePrompt(selected.id);
+                  resetView('');
+                }}><Trash2 className="mr-1.5 h-4 w-4" /> Delete</Button>
+              )}
+              <span role="status" className="mr-auto text-xs text-muted-foreground">{feedback}</span>
+              {recipes ? (
+                <Button className={primary} disabled={!recipe} onClick={() => {
+                  if (!recipe || !canLeave()) return;
+                  resetView(savePrompt('Recipe: ' + recipe.title, recipe.prompt, recipe.category, { description: recipe.description }).id);
+                  setFeedback('Prompt saved');
+                }}>Save as prompt</Button>
+              ) : (
+                <>
+                  <Button variant="outline" onClick={() => { setEditor(null); setFeedback(''); }}>Cancel</Button>
+                  <Button className={primary} disabled={!content.trim()} onClick={save}><Check className="mr-1.5 h-4 w-4" />Save prompt</Button>
+                </>
+              )}
             </div>
-          </div>
+          </section>
         </div>
       </div>
-    </div>
+      <Dialog open={expanded} onOpenChange={setExpanded}>
+        <DialogContent className="w-[90vw] max-w-5xl">
+          <DialogHeader><DialogTitle>{recipes ? recipe?.title : draft.title || 'Prompt content'}</DialogTitle></DialogHeader>
+          {expanded && textArea}
+          <Button className="justify-self-end" onClick={() => setExpanded(false)}>Done</Button>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={categoryOpen} onOpenChange={setCategoryOpen}>
+        <DialogContent className="w-[90vw] max-w-2xl">
+          <DialogHeader><DialogTitle>Manage categories</DialogTitle></DialogHeader>
+          <CategoryManager categories={allCategories} prompts={prompts} onMove={(from, to) => {
+            if (filter === from) setFilter(to);
+            if (editor?.draft.category === from) patch({ category: to });
+          }} />
+          <Button className="justify-self-end" onClick={() => setCategoryOpen(false)}>Done</Button>
+        </DialogContent>
+      </Dialog>
+    </TooltipProvider>
   );
 }

@@ -33,9 +33,14 @@ function errorResult(message: string): CallToolResult {
   };
 }
 
+function rejectedInteraction(error: string): CallToolResult {
+  return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error, steps: [], interactionEffects: 'none' }) }] };
+}
+
 async function callBuildRuntimeApi(tool: string, args: JsonObject = {}): Promise<CallToolResult> {
   if (!BUILD_MODE_ENABLED || !AGENT_ID) {
-    return errorResult('Build runtime tools are only available inside an active Build mode AI task.');
+    const message = 'Build runtime tools are only available inside an active Build mode AI task.';
+    return tool === 'run_ui_interaction_test' ? rejectedInteraction(message) : errorResult(message);
   }
 
   const payload = {
@@ -54,7 +59,11 @@ async function callBuildRuntimeApi(tool: string, args: JsonObject = {}): Promise
         body: JSON.stringify(payload),
       });
       const result = await response.json().catch(() => null);
-      if (!response.ok || !result || result.ok === false) {
+      // The host can attest which preview inputs were dispatched. Keep that evidence
+      // in the native tool transcript; a transport error cannot make the same claim.
+      const interactionReceipt = tool === 'run_ui_interaction_test' && Array.isArray(result?.steps)
+        && ['none', 'dispatched', 'unknown'].includes(result.interactionEffects);
+      if (!response.ok || !result || (result.ok === false && !interactionReceipt)) {
         return errorResult(result?.detail || result?.error || `Build runtime API returned ${response.status}.`);
       }
       return {
@@ -149,12 +158,14 @@ const catalog = createToolCatalog([
     {
       name: 'run_ui_interaction_test',
       description:
-        'Smoke test the preview. Returns screenshots before and after, matches, ambiguous candidates and console errors.',
+        'Test the preview. Stops at the first failed step. Inspect steps and interactionEffects before trying again. Each test opens a fresh preview window.',
       inputSchema: {
         type: 'object',
         properties: {
           actions: {
             type: 'array',
+            minItems: 1,
+            maxItems: 20,
             description: 'Use get_page_snapshot first. Match short labels by role and exact text. Resolve ambiguity with selector or nth.',
             items: {
               type: 'object',
@@ -205,7 +216,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: catalog.t
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const invalid = catalog.validate(request.params.name, request.params.arguments ?? {});
-  if (invalid) return invalidToolInput(invalid);
+  if (invalid) return request.params.name === 'run_ui_interaction_test' ? rejectedInteraction(invalid) : invalidToolInput(invalid);
   const args = (request.params.arguments || {}) as JsonObject;
   switch (request.params.name) {
     case 'get_prior_result':

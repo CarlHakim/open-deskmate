@@ -343,6 +343,7 @@ export interface SubagentSpawnRequest {
 }
 
 export interface SubagentSpawnResult {
+  toolsetMismatch?: boolean;
   status: 'accepted' | 'direct' | 'forbidden' | 'error';
   routingReason?: string;
   runId?: string;

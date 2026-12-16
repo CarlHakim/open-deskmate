@@ -8,10 +8,12 @@ import { fixtures, grade, qualifies, requestBound, summarize } from '@main/servi
 import { localSolver } from '@main/services/harness-lab/ollama';
 import { callSolver, resolveLabSolver } from '@main/services/harness-lab/solver';
 import { sourceControls, interaction } from '@main/services/harness-lab/source-ablation';
+import { sourceManifest, visibleSourceCaseCount } from '@main/services/harness-lab/source-manifest';
 import * as isolated from '@main/services/harness-lab/local-runner';
 import * as grading from '@main/services/harness-lab/evaluation';
 import { signConfidence, trialStatistics } from '@main/services/harness-lab/statistics';
 vi.mock('@main/store/secureStorage', () => ({ getApiKey: vi.fn(() => 'fake-test-key') }));
+vi.mock('@main/services/harness-lab/native-task-gates', () => ({ runNativeTaskGate: async () => true }));
 vi.mock('@main/services/harness-lab/tool-preflight', () => ({ inspectInstalledTools: async () => 'Synthetic catalog verified' }));
 import { WorkspaceVersions } from '@main/services/harness-lab/workspace-versions';
 
@@ -80,9 +82,83 @@ it('derives four-arm source scores from worker predictions, records the observed
   await waitForEvidence(() => expect(lab.view(scope(), null).trials[0].state).toBe('observed'));
   expect(worker).toHaveBeenCalledTimes(4);
   const replay = await lab.dispatch(scope(), null, { action: 'replay', trialId: trials[0].id });
-  expect(replay.trials[0]).toMatchObject({ candidateTasks: 9, replayed: true, tokensUsed: 0, workspaceEligible: false });
+  expect(replay.trials[0]).toMatchObject({ candidateTasks: 21, replayed: true, tokensUsed: 0, workspaceEligible: false });
   expect(replay.trials[0].interaction?.arms).toHaveLength(4);
   expect(worker).toHaveBeenCalledTimes(4);
+});
+
+it('holds out 12 new policy boundaries, keeps answers on the host and replays the original seed', async () => {
+  const publicInputs = sourceManifest('public reference').slice(0, visibleSourceCaseCount);
+  const publicThresholds = Object.fromEntries(publicInputs.map(({limit}) => [limit, [Math.min(4000,Math.floor(limit*0.04)), Math.min(10000,Math.floor(limit*0.08))]]));
+  // The guest candidate knows the published examples. Its two incompatible fallback thresholds fail every unseen limit.
+  const source = `const examples = ${JSON.stringify(publicThresholds)};
+    export function computeCompactionThresholds({contextLimitTokens: n}) {
+      const [triggerTokens,targetTokens] = examples[n] ?? [n+1,0];
+      return {triggerTokens,targetTokens};
+    }`;
+  vi.mocked(isolated.sourceRunnerIssue).mockReturnValue(undefined);
+  const worker = vi.mocked(isolated.runIsolatedSource).mockImplementation(async (code, inputs) => inputs.map(input => {
+    expect(Object.keys(input).sort()).toEqual(['limit','remaining']);
+    const [trigger,target] = code === source ? publicThresholds[input.limit] ?? [input.limit+1,0] :
+      [Math.min(4000,Math.floor(input.limit*0.03)), Math.min(10000,Math.floor(input.limit*0.07))];
+    return [Number(input.remaining < trigger),Number(input.remaining >= target)];
+  }));
+  worker.mockClear();
+  await lab.dispatch(scope(),null,{action:'enable'});
+  const row = (await lab.dispatch(scope(),null,{action:'prepare',kind:'source',value:source,tokenLimit:0})).trials[0];
+  const reader = new DatabaseSync(path.join(dir,'lab.db'),{readOnly:true});
+  const getManifest = (id: string) => JSON.parse(String(reader.prepare("SELECT json_extract(payload,'$.manifest') AS plan FROM trials WHERE id=?").get(id)!.plan)) as
+    {seed:string;source:isolated.CompactionCase[]};
+  try {
+    const original = getManifest(row.id);
+    expect(original.seed).not.toBe(row.id);
+    expect(original.source).toEqual(sourceManifest(original.seed));
+    const hidden = original.source.slice(visibleSourceCaseCount);
+    expect(hidden).toHaveLength(12);
+    expect(new Set(hidden.map(c=>c.limit)).size).toBe(12);
+    for (const [i,c] of hidden.entries()) {
+      expect(publicThresholds[c.limit]).toBeUndefined();
+      const boundary=i%2 ? Math.min(10000,Math.floor(c.limit*0.08)) : Math.min(4000,Math.floor(c.limit*0.04));
+      expect(Math.abs(c.remaining-boundary)).toBeLessThanOrEqual(1);
+    }
+    await lab.dispatch(scope(),null,{action:'run',trialId:row.id});
+    await waitForEvidence(()=>expect(lab.view(scope(),null).trials[0].state).toBe('observed'));
+    const originalCalls=worker.mock.calls.length;
+    expect(worker.mock.calls.at(-1)![1]).toEqual(original.source);
+    const replay=(await lab.dispatch(scope(),null,{action:'replay',trialId:row.id})).trials[0];
+    expect(replay).toMatchObject({replayed:true,candidateTasks:visibleSourceCaseCount,plannedPairs:visibleSourceCaseCount+12,outcome:'task-failure'});
+    expect(worker).toHaveBeenCalledTimes(originalCalls);
+    expect(getManifest(row.id)).toEqual(original);
+    const repeat=(await lab.dispatch(scope(),null,{action:'prepareRepeat',trialId:row.id})).trials[0];
+    expect(getManifest(repeat.id)).toEqual(original);
+    const fresh=(await lab.dispatch(scope(),null,{action:'prepare',kind:'source',value:source,tokenLimit:0})).trials[0];
+    const next=getManifest(fresh.id);
+    expect(next.seed).not.toBe(original.seed);
+    expect(next.source.slice(0,visibleSourceCaseCount)).toEqual(publicInputs);
+    expect(next.source.slice(visibleSourceCaseCount)).not.toEqual(hidden);
+    const app = (await import('electron')).app;
+    vi.spyOn(app,'getVersion').mockReturnValue('next-release-fixture');
+    const archived = (await lab.dispatch(scope(),null,{action:'replay',trialId:row.id})).trials.find(t=>t.id===row.id)!;
+    expect(archived).toMatchObject({evaluatorStatus:'previous release',replayed:true,workspaceEligible:false});
+    expect(archived.evidenceDigest).toBe(replay.evidenceDigest);
+    await expect(lab.dispatch(scope(),null,{action:'prepareRepeat',trialId:row.id})).rejects.toThrow('previous trial');
+    expect(worker).toHaveBeenCalledTimes(originalCalls);
+    // Two unreleased builds can report the same version. Load the preserved evidence under a different actual gate fingerprint.
+    vi.mocked(app.getVersion).mockRestore();
+    await lab.close();
+    vi.doMock('../../../../src/main/services/harness-lab/product-gates.ts?raw',()=>({default:'A different release gate implementation.'}));
+    vi.resetModules();
+    try {
+      const {HarnessLab:RevisedLab}=await import('@main/services/harness-lab/lab');
+      lab=new RevisedLab(path.join(dir,'lab.db'),path.join(dir,'tokens.db'));
+      expect(lab.view(scope(),null).trials.find(t=>t.id===row.id)).toMatchObject({evaluatorStatus:'grader changed',evidenceDigest:replay.evidenceDigest});
+      await expect(lab.dispatch(scope(),null,{action:'replay',trialId:row.id})).rejects.toThrow('grader version');
+      await expect(lab.dispatch(scope(),null,{action:'prepareRepeat',trialId:row.id})).rejects.toThrow('previous trial');
+    } finally {
+      vi.doUnmock('../../../../src/main/services/harness-lab/product-gates.ts?raw');
+      vi.resetModules();
+    }
+  } finally {reader.close();}
 });
 
 it('separates a broken grader from model failure and excludes invalid comparisons', async () => {
@@ -120,6 +196,165 @@ function fakeLocalModel(answer: (url: string, init?: RequestInit) => unknown) {
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
 }
+
+it('runs distinct generations under one grant, promotes the qualified winner as the next experimental baseline and can roll it back', async () => {
+  const { suggestedPrompt } = grading;
+  const reader = new DatabaseSync(path.join(dir, 'lab.db'), { readOnly: true });
+  const casesByTrial = new Map<string, ReturnType<typeof fixtures>>();
+  const runningId = reader.prepare("SELECT id FROM trials WHERE state='running'");
+  const casePlan = reader.prepare("SELECT json_extract(payload,'$.manifest.seed') AS seed, json_extract(payload,'$.view.kind') AS kind FROM trials WHERE id=?");
+  let outbound = 0;
+  fakeLocalModel((_url, init) => {
+    outbound++;
+    const id = String(runningId.get()!.id);
+    if (!casesByTrial.has(id)) {
+      const active = casePlan.get(id)!;
+      casesByTrial.set(id, fixtures(String(active.seed), String(active.kind)));
+    }
+    const { messages } = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> };
+    const fixture = casesByTrial.get(id)!.find(f => messages.some(m => m.content.startsWith(f.task)))!;
+    const pass = !!fixture.chatHistory || messages[0].content.includes(suggestedPrompt);
+    const report = JSON.stringify({ answer: fixture.answer, evidence: fixture.evidence });
+    const ops = [{ action: 'read', file: 'task.log' }, { action: 'write', file: 'draft.json', text: report }, { action: 'rename', file: 'draft.json', to: 'report.json' },
+    { action: 'delete', file: 'stale.txt' }, { action: 'validate', file: 'report.json' }, { action: 'finish' }];
+    const turn = messages.filter(m => m.role === 'assistant').length;
+    const content = fixture.workspace ? JSON.stringify(pass ? ops[turn] : { action: 'finish' }) : pass ? report : '{}';
+    return { model: 'test', done: true, message: { content }, prompt_eval_count: 12, eval_count: 12 };
+  });
+  try {
+    await lab.dispatch(scope(), solver, { action: 'enable' });
+    await lab.dispatch(scope(), solver, { action: 'grantSeriesDeployment', enabled: true });
+    const draft = (await lab.dispatch(scope(), solver, { action: 'prepareSeries', maxTokens: 100_000, maxGenerations: 3, noGainLimit: 1 })).automation!;
+    expect(draft.state).toBe('prepared'); expect(outbound).toBe(0);
+    await lab.dispatch(scope(), solver, { action: 'runSeries', seriesId: draft.id });
+    await expect(lab.dispatch(scope(), solver, { action: 'runSeries', seriesId: draft.id })).rejects.toThrow();
+    const seriesState = reader.prepare("SELECT json_extract(payload,'$.state') AS state FROM experiment_series WHERE id=?");
+    await vi.waitFor(() => expect(seriesState.get(draft.id)?.state).toBe('finished'), {timeout:60_000,interval:250});
+    const end = lab.view(scope(), solver);
+    const series = end.automation!;
+    expect(series, series.reason).toMatchObject({ noGains: 1, reason: expect.stringMatching(/no-gain/), reserved: 0, spent: 24 * outbound });
+    expect(series.steps).toHaveLength(2);
+    expect(series.steps[0]).toMatchObject({ state: 'qualified', promoted: true, applied: true });
+    expect(series.steps[1].hypothesis).not.toBe(series.steps[0].hypothesis);
+    expect(end.trials[0].basisTrialId).toBe(series.steps[0].trialId);
+    expect(end.trials[0].baselineValue).not.toBe(end.trials[0].value);
+    expect(end.activeDigest).toBe(end.trials[1].digest);
+    expect(end.trials.reduce((sum, t) => sum + t.tokensUsed, 0)).toBe(series.spent);
+    expect(end.trials[0].tokenLimit).toBe(series.maxTokens - end.trials[1].tokensUsed);
+    const restored = await lab.dispatch(scope(), solver, { action: 'rollback', generation: end.generation });
+    expect(restored.activeDigest).toBeNull(); expect(restored.deploymentGranted).toBe(false);
+  } finally { reader.close(); }
+}, 75_000);
+
+it('keeps an uncertain series call reserved through shutdown and explicit resume without duplicating a provider call', async () => {
+  let requests = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/tags')) return new Response(JSON.stringify({ models: [{ name: 'test', digest: 'e'.repeat(64) }] }));
+    if (url.endsWith('/api/show')) return new Response(JSON.stringify({ details: { format: 'gguf' } }));
+    requests++;
+    return new Promise((_res, reject) => init!.signal!.addEventListener('abort', () => reject(new Error('Stopped')), { once: true }));
+  });
+  await lab.dispatch(scope(), solver, { action: 'enable' });
+  const series = (await lab.dispatch(scope(), solver, { action: 'prepareSeries', maxTokens: 100_000, maxGenerations: 3, noGainLimit: 2 })).automation!;
+  await lab.dispatch(scope(), solver, { action: 'runSeries', seriesId: series.id });
+  await waitForEvidence(() => expect(requests).toBe(1));
+  await lab.close();
+  lab = new HarnessLab(path.join(dir, 'lab.db'), path.join(dir, 'tokens.db'));
+  expect(lab.view(scope(), solver).automation).toMatchObject({ state: 'paused', reserved: solver.bound, spent: 0 });
+  await lab.dispatch(scope(), solver, { action: 'resumeSeries', seriesId: series.id });
+  await waitForEvidence(() => expect(lab.view(scope(), solver).automation).toMatchObject({ state: 'finished', reserved: solver.bound, reason: expect.stringMatching(/unconfirmed/) }));
+  expect(requests).toBe(1);
+});
+
+it('cancels the owned series, preserves its reservation and refuses to spend against a changed reviewed cap', async () => {
+  let requests = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/tags')) return new Response(JSON.stringify({ models: [{ name: 'test', digest: 'e'.repeat(64) }] }));
+    if (url.endsWith('/api/show')) return new Response(JSON.stringify({ details: { format: 'gguf' } }));
+    requests++;
+    return new Promise((_res, reject) => init!.signal!.addEventListener('abort', () => reject(new Error('Stopped')), { once: true }));
+  });
+  await lab.dispatch(scope(), solver, { action: 'enable' });
+  const command = { action: 'prepareSeries' as const, maxTokens: 100_000, maxGenerations: 2, noGainLimit: 1 };
+  const changed = (await lab.dispatch(scope(), solver, command)).automation!;
+  const db = new DatabaseSync(path.join(dir, 'lab.db'));
+  try { db.prepare("UPDATE experiment_series SET payload=json_set(payload,'$.maxTokens',200000) WHERE id=?").run(changed.id); } finally { db.close(); }
+  await expect(lab.dispatch(scope(), solver, { action: 'runSeries', seriesId: changed.id })).rejects.toThrow('changed');
+  const current = (await lab.dispatch(scope(), solver, command)).automation!;
+  await lab.dispatch(scope(), solver, { action: 'runSeries', seriesId: current.id });
+  await waitForEvidence(() => expect(requests).toBe(1));
+  const other = { ...scope(), model: 'other' };
+  await expect(lab.dispatch(other, solver, { action: 'cancelSeries', seriesId: current.id })).rejects.toThrow('different configuration');
+  await lab.dispatch(scope(), solver, { action: 'cancelSeries', seriesId: current.id });
+  await waitForEvidence(() => expect(lab.view(scope(), solver).trials[0].state).not.toBe('running'));
+  expect(lab.view(scope(), solver).automation).toMatchObject({ state: 'cancelled', reserved: solver.bound, spent: 0 });
+  expect(requests).toBe(1);
+});
+
+it('runs an explicitly approved controlled comparison, counts all real child requests and replays its saved workspace grades', async () => {
+  const fetchCalls = fakeLocalModel((_url, init) => {
+    const messages = JSON.parse(String(init?.body)).messages;
+    const task = JSON.parse(messages[1].content.split('\n').at(-1));
+    const completed = new Set((task.completed ?? []).map((f: { file: string }) => f.file));
+    const result = task.available ? { assign: task.available.filter((n: string) => !completed.has(n)) }
+      : task.assignments ? { writes: task.assignments.filter((a: { output: string }) => !completed.has(a.output)).map((a: { output: string; text: string }) => ({ file: a.output, text: a.text.split('active=')[1] })) }
+        : { files: task.files.map((f: { file: string }) => f.file) };
+    return { model: 'test', done: true, message: { content: JSON.stringify(result) }, prompt_eval_count: 70, eval_count: 5, prompt_eval_cached_count: 20 };
+  });
+  const draft = { action: 'prepare', kind: 'delegation', value: 'scoped-children', tokenLimit: 60_000 } as const;
+  await expect(lab.dispatch(scope(), solver, draft)).rejects.toThrow('Enable');
+  await lab.dispatch(scope(), solver, { action: 'enable' });
+  await expect(lab.dispatch(scope(), { ...solver, immutable: false }, draft)).rejects.toThrow('pinned');
+  await expect(lab.dispatch(scope(), solver, { ...draft, tokenLimit: requestBound * 2 })).rejects.toThrow('each task');
+  const review = (await lab.dispatch(scope(), solver, draft)).trials[0];
+  expect(fetchCalls).not.toHaveBeenCalled();
+  expect(review).toMatchObject({ plannedPairs: 6, tokenLimit: 60_000, workspaceEligible: false, resourcePlan: { maxCalls: 40, armLimit: 30_000 } });
+  await lab.dispatch(scope(), solver, { action: 'run', trialId: review.id });
+  await waitForEvidence(() => expect(lab.view(scope(), solver).trials[0].state).toBe('observed'));
+  const replay = (await lab.dispatch(scope(), solver, { action: 'replay', trialId: review.id })).trials[0];
+  expect(replay).toMatchObject({
+replayed: true, baselineTasks: 6, candidateTasks: 6, workspaceEligible: false, baselineTokens: 1050, candidateTokens: 1800,
+    statistics: {
+taskMetrics: {
+baseline: { attempts: 6, verified: 6, children: 0, tokensPerSuccess: 175 },
+        candidate: { attempts: 6, verified: 6, children: 10, interrupted: 2, missedOutputs: 0, duplicateWrites: 0, tokensPerSuccess: 300 }
+}
+}
+});
+  expect(fetchCalls.mock.calls.filter(([url]) => url.endsWith('/api/chat'))).toHaveLength(38);
+});
+
+it('ends only the arm that exhausts its per-task allowance and charges each attempted call exactly once', async () => {
+  const fetchCalls = fakeLocalModel(() => ({ model: 'test', done: true, message: { content: '{}' }, prompt_eval_count: 70, eval_count: 5 }));
+  await lab.dispatch(scope(), solver, { action: 'enable' });
+  const trial = (await lab.dispatch(scope(), solver, { action: 'prepare', kind: 'delegation', value: 'scoped-children', tokenLimit: 12 * requestBound })).trials[0];
+  await lab.dispatch(scope(), solver, { action: 'run', trialId: trial.id });
+  await waitForEvidence(() => expect(lab.view(scope(), solver).trials[0].state).toBe('observed'));
+  const result = lab.view(scope(), solver).trials[0];
+  expect(result).toMatchObject({
+completedPairs: 6, baselineTasks: 0, candidateTasks: 0, tokensUsed: 900, workspaceEligible: false,
+    statistics: { taskMetrics: { baseline: { attempts: 6, tokensPerSuccess: null }, candidate: { attempts: 6, tokensPerSuccess: null } } }
+});
+  expect(fetchCalls.mock.calls.filter(([url]) => url.endsWith('/api/chat'))).toHaveLength(12);
+});
+
+it('stops the entire series when the next solver request could exceed its reserved share', async () => {
+  let outbound = 0;
+  fakeLocalModel(() => {
+    outbound++;
+    return { model: 'test', done: true, message: { content: '{}' }, prompt_eval_count: 7, eval_count: 2 };
+  });
+  await lab.dispatch(scope(), solver, { action: 'enable' });
+  const series = (await lab.dispatch(scope(), solver, { action: 'prepareSeries', maxTokens: 2 * solver.bound, maxGenerations: 4, noGainLimit: 2 })).automation!;
+  await lab.dispatch(scope(), solver, { action: 'runSeries', seriesId: series.id });
+  await waitForEvidence(() => expect(lab.view(scope(), solver).automation?.state).toBe('finished'));
+  const end = lab.view(scope(), solver);
+  expect(outbound).toBeGreaterThan(0);
+  expect(outbound).toBeLessThanOrEqual(2);
+  expect(end.automation).toMatchObject({ spent: 9 * outbound, reserved: 0, reason: expect.stringMatching(/approved allowance/) });
+  expect(end.automation?.steps).toHaveLength(1);
+  expect(end.trials[0].outcome).toBe('policy-block');
+});
 
 it('requires a new approval on a different model and labels a partial same-manifest comparison observational',async () => {
   const firstModel = fakeLocalModel(() => ({model:'test',done:true,message:{content:'{}'},prompt_eval_count:70,eval_count:5}));

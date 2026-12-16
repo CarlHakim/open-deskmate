@@ -65,16 +65,19 @@ try {
       body: JSON.stringify(value) });
     const text = await res.text();
     assert(res.ok, res.status + ' ' + text.slice(0, 1000));
-    return JSON.parse(text);
+    return text ? JSON.parse(text) : undefined;
   };
-  const session = await post('/session', { title: 'Fixture' });
-  const ask = () => post('/session/' + session.id + '/message', { agent: 'bench', model: { providerID: 'fixture', modelID: 'chat' },
-    parts: [{ type: 'text', text: 'Record this turn.' }] });
+  const { data: session } = await post('/api/session', { title: 'Fixture', agent: 'bench', model: { providerID: 'fixture', id: 'chat' } });
+  const ask = async () => {
+    await post('/api/session/' + session.id + '/prompt', { text: 'Record this turn.' });
+    await post('/api/experimental/session/' + session.id + '/wait', {});
+  };
   await ask();
   const firstMs = Date.now() - start;
   assert(captured.at(-1)?.includes('CITRON-902'));
   await prepare('Updated-turn-policy marker AZURE-673');
   const followup = Date.now();
+  await post('/api/location/reload', {});
   await ask();
   console.log(JSON.stringify({ processStartToFirstAnswerMs: firstMs, warmFollowupMs: Date.now() - followup,
     changedAgentConfigurationApplied: captured.at(-1)?.includes('AZURE-673'), requests: captured.length }));

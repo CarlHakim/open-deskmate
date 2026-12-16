@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import type { BuildTokenBudgetStatus } from '@accomplish/shared';
+import { validBuildBudget, type BuildBudgetPolicy, type BuildTokenBudgetStatus } from '@accomplish/shared';
 
 export class BuildBudgetError extends Error {
   constructor(message: string, readonly status: number) {
@@ -27,6 +27,11 @@ export class BuildTokenBudgetLedger {
         scope TEXT PRIMARY KEY, allowance INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0,
         reserved INTEGER NOT NULL DEFAULT 0, cached_input INTEGER
       );
+      CREATE TABLE IF NOT EXISTS build_policies (scope TEXT PRIMARY KEY, policy TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS build_increases (
+        scope TEXT NOT NULL, seq INTEGER PRIMARY KEY, stamp TEXT NOT NULL, previous INTEGER NOT NULL, next INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS increases_scope ON build_increases(scope, seq);
       CREATE TABLE IF NOT EXISTS build_requests (
         scope TEXT NOT NULL, id TEXT NOT NULL, bound INTEGER NOT NULL, actual INTEGER, cached_input INTEGER,
         PRIMARY KEY (scope, id)
@@ -67,24 +72,40 @@ export class BuildTokenBudgetLedger {
     const limit = Number(row.allowance);
     const used = Number(row.used);
     const reserved = Number(row.reserved);
+    const saved = this.db.prepare('SELECT policy FROM build_policies WHERE scope = ?').get(scope);
+    const policy = saved && { ...JSON.parse(String(saved.policy)), limit } as BuildBudgetPolicy;
+    const increases = this.db.prepare('SELECT stamp, previous, next FROM build_increases WHERE scope = ? ORDER BY seq DESC LIMIT 50')
+      .all(scope).map(item => ({ at: String(item.stamp), from: Number(item.previous), to: Number(item.next) }));
     return {
+      ...(policy && { policy }),
+      ...(increases.length ? { increases } : {}),
       limit, used, reserved, remaining: Math.max(0, limit - used - reserved),
       ...(row.cached_input === null ? {} : { cachedInput: Number(row.cached_input) }),
     };
   }
 
-  setLimit(scope: string, limit: number): BuildTokenBudgetStatus {
-    assertTokens(limit, 1);
+  setLimit(scope: string, value: number | BuildBudgetPolicy): BuildTokenBudgetStatus {
+    const policy: BuildBudgetPolicy = typeof value === 'number' ? { mode: 'fixed', limit: value } : value;
+    if (!validBuildBudget(policy)) throw new BuildBudgetError('Invalid Build token limit or automatic increase.', 400);
     return this.update(scope, () => {
-      this.db.prepare('UPDATE build_budgets SET allowance = ? WHERE scope = ?').run(limit, scope);
+      this.db.prepare('UPDATE build_budgets SET allowance = ? WHERE scope = ?').run(policy.limit, scope);
+      if (typeof value === 'number') this.db.prepare('DELETE FROM build_policies WHERE scope = ?').run(scope);
+      else this.db.prepare('INSERT OR REPLACE INTO build_policies VALUES (?, ?)').run(scope, JSON.stringify(policy));
     });
   }
 
   reserve(scope: string, requestId: string, bound: number): BuildTokenBudgetStatus {
     assertTokens(bound, 1);
     return this.update(scope, () => {
-      const { remaining } = this.snapshot(scope);
-      if (bound > remaining) {
+      const { remaining, limit, used, reserved, policy } = this.snapshot(scope);
+      const required = used + reserved + bound;
+      assertTokens(required, 1);
+      if (bound > remaining && policy?.mode === 'auto' && required <= policy.maximum!) {
+        const next = Math.min(policy.maximum!, limit + Math.ceil((required - limit) / policy.increment!) * policy.increment!);
+        this.db.prepare('UPDATE build_budgets SET allowance = ? WHERE scope = ?').run(next, scope);
+        this.db.prepare('INSERT INTO build_increases (scope,stamp,previous,next) VALUES (?,?,?,?)')
+          .run(scope, new Date().toISOString(), limit, next);
+      } else if (bound > remaining && policy?.mode !== 'warn' && policy?.mode !== 'unlimited') {
         throw new BuildBudgetError(`Build paused. The next request needs up to ${bound.toLocaleString('en-US')} tokens, with ${remaining.toLocaleString('en-US')} available. Raise the task limit to resume.`, 409);
       }
       const inserted = this.db.prepare('INSERT OR IGNORE INTO build_requests (scope, id, bound) VALUES (?, ?, ?)')

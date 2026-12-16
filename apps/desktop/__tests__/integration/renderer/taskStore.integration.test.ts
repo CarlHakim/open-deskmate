@@ -386,6 +386,24 @@ describe('taskStore Integration', () => {
       );
     });
 
+    it('resumes the original output request only for a deliberate continuation of an interrupted Chat', async () => {
+      const { useTaskStore } = await import('@/stores/taskStore');
+      const task:Task = { ...createMockTask('task-123','Report','interrupted'), sessionId:'ses_verified',
+        chatDelivery:{id:'00000000-0000-4000-8000-000000000001', answerSchema:{type:'object'}} };
+      for (const [message,reuse] of [['continue',true],['What time is it?',false]] as const) {
+        useTaskStore.setState({currentTask:task,tasks:[task]});
+        mockAccomplish.resumeSession.mockResolvedValueOnce({...task,status:'running'});
+        await useTaskStore.getState().sendFollowUp(message);
+        const call = mockAccomplish.resumeSession.mock.calls.at(-1)!;
+        expect(call[6]).toEqual(reuse ? {resumeChatDelivery:true} : undefined);
+      }
+      useTaskStore.setState({currentTask:task,tasks:[task]});
+      mockAccomplish.resumeSession.mockRejectedValueOnce(new Error('The previous Chat output request is unavailable for this session.'));
+      await useTaskStore.getState().sendFollowUp('retry');
+      expect(useTaskStore.getState().currentTask).toEqual(task);
+      expect(useTaskStore.getState().error).toMatch(/unavailable/);
+    });
+
     it('should add user message optimistically', async () => {
       // Arrange
       const { useTaskStore } = await import('@/stores/taskStore');

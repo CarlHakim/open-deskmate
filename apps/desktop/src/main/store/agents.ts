@@ -169,6 +169,8 @@ function normalizeAgentAppearance(value: unknown): AgentProfile['appearance'] {
     avatarFrame: normalizeAppearanceString(source.avatarFrame),
     accentColor: normalizeAppearanceString(source.accentColor, 32),
     answerStyle: normalizeAppearanceString(source.answerStyle),
+    chatRichAnswers: normalizeAppearanceString(source.chatRichAnswers, 12),
+    buildRichAnswers: normalizeAppearanceString(source.buildRichAnswers, 12),
     chatBackgroundId: normalizeAppearanceString(source.chatBackgroundId),
     showAvatarOnAnswers: typeof source.showAvatarOnAnswers === 'boolean' ? source.showAvatarOnAnswers : undefined,
     presenceAnimation: normalizeAppearanceString(source.presenceAnimation),

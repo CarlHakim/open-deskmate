@@ -1,5 +1,6 @@
 import type { ModelConfig, ProviderConfig } from "@accomplish/shared";
 import type { IpcMainInvokeEvent } from "electron";
+import { connectedSubscriptions, isPlan, manageSubscription } from '../opencode/subscriptions';
 import { listModelProviders } from "../services/model-providers";
 import { sanitizeToolsetIds } from "../services/toolsets";
 import { deleteBuiltinProviderModel, deleteCustomModelProvider, listBuiltinProviderModelOverrides, listCustomModelProviders, upsertBuiltinProviderModel, upsertCustomModelProvider } from "../store/modelProviders";
@@ -13,7 +14,11 @@ export function registerModelProviderHandlers(): void {
 
   // Model providers: merged list (built-ins + user custom)
   handle('model-providers:list', async () => {
-    return listModelProviders();
+    return [...listModelProviders(), ...connectedSubscriptions()];
+  });
+
+  handle('model-providers:subscription', async (_event: IpcMainInvokeEvent, id: string, action: string) => {
+    await manageSubscription(id, action);
   });
 
 
@@ -79,6 +84,7 @@ export function registerModelProviderHandlers(): void {
     }
 
     const providerId = sanitizeProviderId(config.id, 'provider.id');
+    if (isPlan(providerId)) throw new Error('Reserved subscription provider.');
     const name = sanitizeString(config.name || providerId, 'provider.name', 128);
     const requiresApiKey = config.requiresApiKey !== false;
     const baseUrl = config.baseUrl ? sanitizeString(config.baseUrl, 'provider.baseUrl', 1024) : undefined;

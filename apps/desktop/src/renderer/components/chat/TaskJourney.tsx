@@ -38,12 +38,13 @@ export function AnswerHighlight({ messageId, children }: { messageId: string; ch
   return <div className={highlighted && enabled ? 'task-result-highlight rounded-xl' : undefined}>{children}</div>;
 }
 
-export function TaskJourney({ taskId, status, messages, activity = EMPTY_ACTIVITY, agent, onOpenMessage, compact, liveActivity }: {
+export function TaskJourney({ taskId, status, messages, activity = EMPTY_ACTIVITY, agent, onOpenMessage, compact, liveActivity, waitingForAnswer }: {
   taskId: string; status?: TaskStatus; messages: TaskMessage[]; activity?: TaskActivityEvent[];
   agent?: { name?: string; avatar?: string; avatarColor?: string; avatarImageDataUrl?: string };
   onOpenMessage?: (id: string) => void;
   compact?: boolean;
   liveActivity?: { label: string; details: ReactNode };
+  waitingForAnswer?: boolean;
 }) {
   const journey = useMemo(() => buildTaskJourney(messages, activity, status), [messages, activity, status]);
   const [selected, setSelected] = useState<JourneyStage | null>(null);
@@ -77,8 +78,10 @@ export function TaskJourney({ taskId, status, messages, activity = EMPTY_ACTIVIT
   }, [taskId, status, journey.needsGuidance, answerId]);
 
   const stages = journey.entries.some(entry => entry.stage === 'Working') ? [...journeyStages, 'Working' as const] : journeyStages;
-  const needsAttention = journey.label === 'Needs attention' || journey.needsGuidance || status === 'waiting_permission';
-  const activityLabel = needsAttention ? journey.label : liveActivity?.label || journey.label;
+  const journeyLabel = waitingForAnswer ? 'Waiting for your answer' : journey.label;
+  const needsAttention = waitingForAnswer || journey.label === 'Needs attention' || journey.needsGuidance || status === 'waiting_permission';
+  const activityLabel = needsAttention ? journeyLabel : liveActivity?.label || journeyLabel;
+  const sweepActivity = !needsAttention && (status === 'running' || journey.label === 'Ready');
   const journeyPanel = <section aria-label="Task journey" className="shrink-0 rounded-lg border border-border/60 bg-card/80 px-2 py-1.5 text-xs">
     <div className="flex items-center gap-2">
       <span className={moment && celebrations && mode !== 'calm' ? 'task-completion-avatar' : ''}>
@@ -86,7 +89,7 @@ export function TaskJourney({ taskId, status, messages, activity = EMPTY_ACTIVIT
           <AgentAvatarIcon avatar={agent?.avatar} color={agent?.avatarColor} imageDataUrl={agent?.avatarImageDataUrl} className="h-6 w-6" />
         </AgentCharacterButton>
       </span>
-      <span role={compact ? undefined : 'status'} className={needsAttention ? 'font-medium text-amber-600 dark:text-amber-400' : 'font-medium'}>{journey.label}</span>
+      <span role={compact ? undefined : 'status'} className={needsAttention ? 'font-medium text-amber-600 dark:text-amber-400' : 'font-medium'}>{journeyLabel}</span>
       {moment && mode === 'playful' && celebrations && <Sparkles aria-hidden="true" className="task-completion-sparkle h-4 w-4 text-primary" />}
       <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
         <PopoverTrigger asChild><button type="button" className="ml-auto rounded p-1 hover:bg-accent" aria-label="Interaction appearance" title="Calm, Balanced or Playful"><SlidersHorizontal className="h-3.5 w-3.5" /></button></PopoverTrigger>
@@ -112,7 +115,7 @@ export function TaskJourney({ taskId, status, messages, activity = EMPTY_ACTIVIT
       <PopoverTrigger asChild>
         <button type="button" title={activityLabel}
           aria-label={`Task activity, ${activityLabel}`}
-          className="inline-flex h-7 max-w-[9rem] min-w-0 items-center gap-1.5 rounded-md border border-border/70 px-1.5 text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          className={`inline-flex h-7 max-w-[9rem] min-w-0 items-center gap-1.5 rounded-md border border-border/70 px-1.5 text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${sweepActivity ? 'build-operator-phase' : ''}`}>
           <Activity aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${needsAttention ? 'text-amber-600 dark:text-amber-400' : isActive(status) || moment ? 'text-primary' : 'text-muted-foreground'}`} />
           <span role="status" className="truncate">{activityLabel}</span>
         </button>

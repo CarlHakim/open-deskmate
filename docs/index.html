@@ -1,941 +1,504 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Open Deskmate | Open-source AI work operating system</title>
-  <meta name="description" content="Open Deskmate is an open-source desktop AI work operating system that combines chat, build workflows, project budgets, workboards, Git review, screenshots, notes, and local-first control.">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles.css">
-  <script>
-    if ('scrollRestoration' in history) {
-      history.scrollRestoration = 'manual';
-    }
-    window.addEventListener('pageshow', () => {
-      window.scrollTo(0, 0);
-    });
-    document.addEventListener('DOMContentLoaded', () => {
-      const footerYear = document.getElementById('footer-year');
-      if (footerYear) {
-        footerYear.textContent = String(new Date().getFullYear());
-      }
-
-      const header = document.querySelector('.site-header');
-      const toggle = document.querySelector('.menu-toggle');
-      const menu = document.getElementById('site-menu');
-      if (header && toggle && menu) {
-        const closeMenu = () => {
-          header.classList.remove('menu-open');
-          toggle.setAttribute('aria-expanded', 'false');
-        };
-
-        toggle.addEventListener('click', () => {
-          const open = header.classList.toggle('menu-open');
-          toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-        });
-
-        menu.querySelectorAll('a').forEach((link) => {
-          link.addEventListener('click', closeMenu);
-        });
-
-        window.addEventListener('resize', () => {
-          if (window.innerWidth > 980) {
-            closeMenu();
-          }
-        });
-      }
-
-      const lightbox = document.getElementById('screenshot-lightbox');
-      const lightboxImage = document.getElementById('screenshot-lightbox-image');
-      const lightboxStage = document.querySelector('.screenshot-lightbox-stage');
-      const lightboxTitle = document.getElementById('screenshot-lightbox-title');
-      const lightboxText = document.getElementById('screenshot-lightbox-text');
-      const lightboxClose = document.querySelector('[data-lightbox-close]');
-      const lightboxZoomValue = document.getElementById('screenshot-lightbox-zoom-value');
-      const lightboxZoomButtons = document.querySelectorAll('[data-lightbox-zoom]');
-      const screenshotLinks = document.querySelectorAll('.screenshot-card a[href$=".png"]');
-      let lightboxZoom = 1;
-
-      const applyLightboxZoom = () => {
-        if (!lightboxImage || !lightboxZoomValue) return;
-        lightboxImage.style.width = `${Math.round(lightboxZoom * 100)}%`;
-        lightboxZoomValue.textContent = `${Math.round(lightboxZoom * 100)}%`;
-      };
-
-      const setLightboxZoom = (nextZoom) => {
-        lightboxZoom = Math.max(0.5, Math.min(3, nextZoom));
-        applyLightboxZoom();
-      };
-
-      const closeLightbox = () => {
-        if (!lightbox) return;
-        lightbox.classList.remove('is-open');
-        lightbox.setAttribute('aria-hidden', 'true');
-        document.body.classList.remove('lightbox-open');
-      };
-
-      screenshotLinks.forEach((link) => {
-        link.addEventListener('click', (event) => {
-          if (!lightbox || !lightboxImage || !lightboxTitle || !lightboxText) return;
-          event.preventDefault();
-          const figure = link.closest('figure');
-          const title = figure?.querySelector('figcaption strong')?.textContent || 'Screenshot';
-          const text = figure?.querySelector('figcaption span')?.textContent || '';
-          const image = link.querySelector('img');
-          lightboxImage.setAttribute('src', link.getAttribute('href') || '');
-          lightboxImage.setAttribute('alt', image?.getAttribute('alt') || title);
-          lightboxTitle.textContent = title;
-          lightboxText.textContent = text;
-          lightboxZoom = 1;
-          applyLightboxZoom();
-          if (lightboxStage) {
-            lightboxStage.scrollLeft = 0;
-            lightboxStage.scrollTop = 0;
-          }
-          lightbox.classList.add('is-open');
-          lightbox.setAttribute('aria-hidden', 'false');
-          document.body.classList.add('lightbox-open');
-          if (lightboxClose instanceof HTMLElement) {
-            lightboxClose.focus();
-          }
-        });
-      });
-
-      lightboxZoomButtons.forEach((button) => {
-        button.addEventListener('click', () => {
-          const action = button.getAttribute('data-lightbox-zoom');
-          if (action === 'in') setLightboxZoom(lightboxZoom + 0.25);
-          if (action === 'out') setLightboxZoom(lightboxZoom - 0.25);
-          if (action === 'reset') {
-            setLightboxZoom(1);
-            if (lightboxStage) {
-              lightboxStage.scrollLeft = 0;
-              lightboxStage.scrollTop = 0;
-            }
-          }
-        });
-      });
-
-      lightbox?.addEventListener('click', (event) => {
-        if (event.target === lightbox || event.target instanceof HTMLElement && event.target.dataset.lightboxClose !== undefined) {
-          closeLightbox();
-        }
-      });
-
-      document.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') {
-          closeLightbox();
-        }
-      });
-    });
-  </script>
-</head>
-<body>
-  <div class="page-shell">
-    <header class="site-header">
-      <div class="container header-inner">
-        <a class="brand" href="#top" aria-label="Open Deskmate home">
-          <img src="./logo.png" alt="Open Deskmate logo">
-          <span>Open Deskmate</span>
-        </a>
-        <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu" aria-label="Open navigation menu">
-          <span></span>
-          <span></span>
-          <span></span>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenDeskMate — Open-source AI workspace for Windows</title>
+    <meta
+      name="description"
+      content="Chat with local files, build and preview apps, and coordinate AI agents in one Windows desktop app. Use Ollama, an API key or a supported subscription."
+    />
+    <link rel="canonical" href="https://opendeskmate.com/" />
+    <link rel="icon" type="image/png" href="./logo.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="OpenDeskMate — Your AI workspace for Windows" />
+    <meta
+      property="og:description"
+      content="Chat, build and manage projects on your PC with the AI models you choose."
+    />
+    <meta property="og:url" content="https://opendeskmate.com/" />
+    <meta property="og:image" content="https://opendeskmate.com/build-mode.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script defer src="./site.js"></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="#top"><img width="40" height="40" src="./logo.png" alt="" />OpenDeskMate</a>
+        <button id="menu" aria-label="Toggle navigation" aria-controls="nav" aria-expanded="false" hidden>
+          <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M3 7h18M3 17h18" />
+          </svg>
         </button>
-        <div class="header-menu" id="site-menu">
-          <nav class="site-nav" aria-label="Primary">
-            <a href="#what-it-does">What it does</a>
-            <a href="#why-different">Why it's different</a>
-            <a href="#work-os">Work OS</a>
-            <a href="#features">Features</a>
-            <a href="#screenshots">Screenshots</a>
-            <a href="#faq">FAQ</a>
-            <a href="#get-started">Get started</a>
-            <a href="#open-source">Open source</a>
-            <a href="#contact">Contact</a>
-          </nav>
-          <a class="header-link" href="https://github.com/CarlHakim/open-deskmate" target="_blank" rel="noreferrer">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 2.5A9.5 9.5 0 0 0 9 21.5c.5.1.7-.2.7-.5v-1.8c-2.8.6-3.4-1.2-3.4-1.2-.4-1-.9-1.3-.9-1.3-.8-.5.1-.5.1-.5.9.1 1.4 1 1.4 1 .8 1.4 2.2 1 2.8.8.1-.6.3-1 .6-1.3-2.3-.3-4.7-1.2-4.7-5.1 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.8 0 0 .8-.3 2.8 1a9.3 9.3 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .5 1.5.2 2.5.1 2.8.6.7 1 1.6 1 2.7 0 3.9-2.4 4.8-4.7 5.1.4.3.7.9.7 1.9V21c0 .3.2.6.7.5A9.5 9.5 0 0 0 12 2.5Z"/>
+        <nav id="nav" aria-label="Main">
+          <a href="#screenshots">Product tour</a><a href="#features">Features</a
+          ><a href="#integrations">Integrations</a><a href="#faq">FAQ</a>
+        </nav>
+        <div class="links">
+          <a class="github" href="https://github.com/CarlHakim/open-deskmate"
+            ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+              <path
+                fill="currentColor"
+                stroke="none"
+                d="M12 .7a11.6 11.6 0 0 0-3.66 22.61c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.52-1.34-1.29-1.7-1.29-1.7-1.06-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.04 1.77 2.71 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.29-5.3-1.29-5.3-5.74 0-1.27.45-2.31 1.2-3.13-.12-.3-.52-1.48.12-3.09 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.82 0c2.22-1.5 3.2-1.19 3.2-1.19.64 1.61.24 2.79.12 3.09a4.49 4.49 0 0 1 1.2 3.13c0 4.46-2.73 5.44-5.32 5.73.42.36.79 1.07.79 2.16v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"
+              />
             </svg>
-            <span>GitHub</span>
-          </a>
+            GitHub</a
+          ><a class="button small" href="#get-started"
+            ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+            </svg>
+            Download</a
+          >
         </div>
       </div>
     </header>
-
-    <main id="top">
-      <section class="hero section">
-        <div class="container hero-grid">
-          <div class="hero-copy">
-            <div class="eyebrow">Open-source AI work operating system for Windows</div>
-            <h1>Run AI work from prompt to deliverable, not just prompt to answer.</h1>
-            <p class="hero-lead">Open Deskmate brings OpenClaw-style capabilities, chat, build automation, multi-agent workflows, connector routing, project budgets, Workboard tracking, Git review, screenshots, notes, documents, and reusable workflows into one local-first desktop app that runs with your own provider keys for people doing real client, product, and project work.</p>
-            <div class="hero-actions">
-              <a class="button button-primary" href="https://github.com/CarlHakim/open-deskmate" target="_blank" rel="noreferrer">View on GitHub</a>
-              <a class="button button-accent" href="https://github.com/CarlHakim/open-deskmate/releases/latest" target="_blank" rel="noreferrer">Download for Windows</a>
-              <a class="button button-secondary" href="#get-started">Get Started</a>
-            </div>
-            <div class="hero-meta" aria-label="Audience and positioning">
-              <span>Local-first</span>
-              <span>Open source</span>
-              <span>Chat + Build + Git</span>
-              <span>Project budgets</span>
-              <span>Workboard + notes</span>
-            </div>
+    <main id="main">
+      <div class="intro">
+        <div class="glow" aria-hidden="true"></div>
+        <section class="headline wrap">
+          <a class="release" href="https://github.com/CarlHakim/open-deskmate#readme"
+            ><span>v0.7.0</span> What’s new in OpenDeskMate
+            <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+          ></a>
+          <h1>Your AI workspace <em>for Windows.</em></h1>
+          <p>
+            Chat with your files, build apps and coordinate agents from one desktop.<br />
+            Choose a cloud model or run one locally with Ollama.
+          </p>
+          <div class="actions">
+            <a class="button accent" href="https://github.com/CarlHakim/open-deskmate/releases/tag/v0.7.0"
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  fill="currentColor"
+                  stroke="none"
+                  d="M2 2h9v9H2zm11 0h9v9h-9zM2 13h9v9H2zm11 0h9v9h-9z"
+                />
+              </svg>
+              Download for Windows</a
+            >
+            <a class="button outline" href="https://github.com/CarlHakim/open-deskmate"
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  fill="currentColor"
+                  stroke="none"
+                  d="M12 .7a11.6 11.6 0 0 0-3.66 22.61c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.52-1.34-1.29-1.7-1.29-1.7-1.06-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.04 1.77 2.71 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.29-5.3-1.29-5.3-5.74 0-1.27.45-2.31 1.2-3.13-.12-.3-.52-1.48.12-3.09 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.82 0c2.22-1.5 3.2-1.19 3.2-1.19.64 1.61.24 2.79.12 3.09a4.49 4.49 0 0 1 1.2 3.13c0 4.46-2.73 5.44-5.32 5.73.42.36.79 1.07.79 2.16v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"
+                />
+              </svg>
+              View on GitHub</a
+            >
           </div>
-
-          <div class="hero-visual card glass-card">
-            <div class="hero-visual-header">
-              <span class="pulse pulse-ready"></span>
-              <strong>Designed for accountable AI work</strong>
-            </div>
-            <div class="hero-workspace">
-              <div class="hero-window">
-                <div class="hero-window-topbar">
-                  <span class="window-dot"></span>
-                  <span class="window-dot"></span>
-                  <span class="window-dot"></span>
-                  <div class="hero-window-title">Open Deskmate</div>
-                </div>
-                <div class="hero-window-body">
-                  <aside class="hero-sidebar">
-                    <div class="hero-sidebar-brand">
-                      <img src="./logo.png" alt="" aria-hidden="true">
-                      <span>Workspace</span>
-                    </div>
-                    <div class="hero-sidebar-stack">
-                      <span class="hero-sidebar-pill active">Chat Mode</span>
-                      <span class="hero-sidebar-pill">Build Mode</span>
-                      <span class="hero-sidebar-pill">Projects</span>
-                      <span class="hero-sidebar-pill">Changes & Git</span>
-                    </div>
-                  </aside>
-                  <div class="hero-main">
-                    <div class="hero-main-card hero-main-card-primary">
-                      <span class="panel-label">Prompt to project</span>
-                      <h2>One app for the work around the agent.</h2>
-                      <p>Move from chat to build work, then track budgets, files, Git changes, notes, screenshots, documents, and follow-up tasks without changing tools.</p>
-                    </div>
-                    <div class="hero-main-grid">
-                      <article class="hero-panel">
-                        <span class="panel-label">Cost visibility</span>
-                        <p>Track input hit, input miss, output tokens, and estimated spend by project.</p>
-                      </article>
-                      <article class="hero-panel">
-                        <span class="panel-label">Built for delivery</span>
-                        <p>Review files, capture previews, save answers, manage work items, and push updates with guided Git flows.</p>
-                      </article>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div class="hero-float hero-float-chat">
-                <div class="hero-float-label">Chat Mode</div>
-                <img src="./chat-mode.png" alt="Chat Mode preview">
-              </div>
-              <div class="hero-float hero-float-subagents">
-                <div class="hero-float-label">Project tracking</div>
-                <div class="hero-float-metrics">
-                  <span>Budget</span>
-                  <span>Workboard</span>
-                  <span>Git review</span>
-                </div>
-              </div>
-            </div>
-          </div>
+        </section>
+        <section id="screenshots" class="wrap tour" aria-label="Product tour">
+          <nav class="tabs" aria-label="Screenshots">
+            <a
+              href="./build-mode.png"
+              data-description="Preview a website, inspect the files and check build results alongside the AI Build Operator."
+              aria-current="true"
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18" />
+              </svg>
+              Build Mode</a
+            >
+            <a
+              href="./chat-mode.png"
+              data-description="Explore a chart inside the conversation and ask about individual data points."
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 4h14q2 0 2 2v10q0 2-2 2H9l-6 4V6q0-2 2-2ZM8 9h8m-8 4h5" />
+              </svg>
+              Chat Mode</a
+            >
+            <a
+              href="./project-work.png"
+              data-description="Track editorial and design tasks from the first brief to final review."
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <rect x="3" y="3" width="18" height="18" rx="3" />
+                <path d="M8 8v7m4-7v4m4-4v9" />
+              </svg>
+              Workboard</a
+            >
+            <a
+              href="./project-management-page.png"
+              data-description="Keep a client’s budget, due dates, notes and work items together."
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M3 19V5q0-1 1-1h6l2 3h8q1 0 1 1v11q0 1-1 1H4q-1 0-1-1Zm0-9h18" />
+              </svg>
+              Projects</a
+            >
+            <a
+              href="./settings.png"
+              data-description="Choose a model, workspace, instructions and tools for each agent."
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <rect x="3" y="7" width="18" height="14" rx="4" />
+                <path d="M12 7V3H9m-1 9v2m8-2v2m-6 3h4" />
+              </svg>
+              Agents</a
+            >
+            <a
+              href="./subagents.png"
+              data-description="Follow delegated assignments and open a run to inspect its results."
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <rect x="9" y="2" width="6" height="6" rx="1" />
+                <rect x="2" y="16" width="6" height="6" rx="1" />
+                <rect x="16" y="16" width="6" height="6" rx="1" />
+                <path d="M12 8v4m-7 4v-4h14v4" />
+              </svg>
+              Subagents</a
+            >
+          </nav>
+          <figure>
+            <a id="open" href="./build-mode.png" aria-label="Enlarge screenshot">
+              <img
+                id="screen"
+                src="./build-mode.png"
+                alt="Build Mode. Preview a website, inspect the files and check build results alongside the AI Build Operator."
+                width="1680"
+                height="960"
+                fetchpriority="high"
+              />
+              <span
+                ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5" /></svg
+              ></span>
+            </a>
+            <figcaption aria-live="polite">
+              Preview a website, inspect the files and check build results alongside the AI Build Operator.
+            </figcaption>
+          </figure>
+        </section>
+      </div>
+      <section id="features" class="wrap section">
+        <div id="what-it-does" class="kicker">Inside OpenDeskMate</div>
+        <h2>From the first question to <em>the final check.</em></h2>
+        <div class="cards" id="work-os">
+          <article>
+            <span
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 4h14q2 0 2 2v10q0 2-2 2H9l-6 4V6q0-2 2-2ZM8 9h8m-8 4h5" /></svg
+            ></span>
+            <h3>Answers you can work with</h3>
+            <p>
+              Sort a table, change a chart, mark up an image or try a calculator inside the conversation. Send
+              a selected version to Build as a draft.
+            </p>
+            <a class="more" href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/rich-answers.md"
+              >Explore 20 answer features
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
+          </article>
+          <article>
+            <span
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18" /></svg
+            ></span>
+            <h3>A live view of your changes</h3>
+            <p>
+              Keep the AI Build Operator beside your editor and preview. Compare layouts, inspect the Git diff
+              and see which checks passed.
+            </p>
+            <a
+              class="more"
+              href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/build-scope-verification.md"
+              >Review the Build workflow
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
+          </article>
+          <article>
+            <span
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <rect x="3" y="3" width="18" height="18" rx="3" />
+                <path d="M8 8v7m4-7v4m4-4v9" /></svg
+            ></span>
+            <h3>One place for project work</h3>
+            <p>
+              Turn a passage into a task, save an annotated screenshot or add a note to the Scrapbook. Switch
+              between Kanban, table, timeline and calendar views.
+            </p>
+            <a
+              class="more"
+              href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/interactive-work-features.md"
+              >See how projects work
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
+          </article>
+          <article>
+            <span
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <rect x="9" y="2" width="6" height="6" rx="1" />
+                <rect x="2" y="16" width="6" height="6" rx="1" />
+                <rect x="16" y="16" width="6" height="6" rx="1" />
+                <path d="M12 8v4m-7 4v-4h14v4" /></svg
+            ></span>
+            <h3>Agents with different roles</h3>
+            <p>
+              Give each agent its own folder, tools and model. Delegate a review to a second agent and follow
+              the conversation that produced its findings.
+            </p>
+            <a
+              class="more"
+              href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/subagent-improvements.md"
+              >Learn about subagents
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
+          </article>
+          <article>
+            <span
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <rect x="4" y="10" width="16" height="11" rx="2" />
+                <path d="M7 10V7a5 5 0 1 1 10 0v3m-5 5v2" /></svg
+            ></span>
+            <h3>Control over access and spend</h3>
+            <p>
+              Choose when an agent must ask before acting. Set a task allowance, raise it when you need more
+              room or track costs against a project budget.
+            </p>
+            <a
+              class="more"
+              href="https://github.com/CarlHakim/open-deskmate/blob/main/apps/desktop/resources/help-defaults/settings/permission-policy.md"
+              >Review permission settings
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
+          </article>
+          <article>
+            <span
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" /></svg
+            ></span>
+            <h3>Experiments in Harness Lab</h3>
+            <p>
+              Opt in to compare agent instructions and settings on repeatable tasks. Set a trial budget,
+              inspect the evidence and roll back supported changes.
+            </p>
+            <a class="more" href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/harness-lab.md"
+              >Read the Lab guide
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
+          </article>
         </div>
       </section>
-
-      <section class="section section-trust">
-        <div class="container">
-          <div class="trust-band card">
-            <div class="trust-copy">
-              <div class="eyebrow">From agent harness to work system</div>
-              <h2>Built to make AI work visible, reusable, and billable.</h2>
-              <p>Most agent tools focus on running the model. Open Deskmate focuses on the whole working loop around the model: project context, cost tracking, file changes, Git status, screenshots, notes, documents, and follow-up work.</p>
-              <p>It offers OpenClaw-style capabilities including multi-agent workflows, connector routing, automation loops, tool-driven execution, and tracked subagent orchestration, but with a full desktop settings UI instead of CLI-only setup. Run locally with your own provider keys, configure models, permissions, connectors, plugins, and automation from the app, and install directly on Windows with an installer or portable executable without depending on a hosted Open Deskmate cloud service.</p>
-            </div>
-            <div class="trust-points" aria-label="Trust points">
-              <span>Open source (MIT)</span>
-              <span>Runs from your desktop</span>
-              <span>Bring your own providers</span>
-              <span>Multi-agent workflows</span>
-              <span>Connector routing</span>
-              <span>Automation loops</span>
-              <span>Tool-driven execution</span>
-              <span>Tracked subagents</span>
-              <span>No app cloud required</span>
-              <span>Per-project costs</span>
-              <span>Beginner-friendly Git</span>
-              <span>Project workboard</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="section">
-        <div class="container">
-          <div class="section-heading">
-            <div class="eyebrow">Windows downloads</div>
-            <h2>Download Open Deskmate from GitHub Releases.</h2>
-            <p>Windows builds are published on GitHub Releases. Choose the installer for the standard setup flow or the portable executable if you want to run the app without installing it.</p>
-          </div>
-          <div class="download-grid">
-            <article class="card download-card">
-              <div class="download-card-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24">
-                  <path d="M3 4.5 10 3v8H3V4.5Zm8 7.5h10V2l-10 1.4V12ZM3 12.9h7v8.1L3 19.6v-6.7Zm8 0v8.2L21 22v-9.1H11Z"/>
-                </svg>
-              </div>
-              <div class="download-card-body">
-                <div class="download-card-kicker">Recommended</div>
-                <h3>Windows Installer</h3>
-                <p>Best for most users who want the normal install flow and desktop integration.</p>
-              </div>
-              <a class="button button-primary" href="https://github.com/CarlHakim/open-deskmate/releases/latest" target="_blank" rel="noreferrer">Open Latest Release</a>
-            </article>
-            <article class="card download-card">
-              <div class="download-card-icon download-card-icon-alt" aria-hidden="true">
-                <svg viewBox="0 0 24 24">
-                  <path d="M12 3 4 7v5c0 5 3.4 8.5 8 9 4.6-.5 8-4 8-9V7l-8-4Zm1 5v4.2l2.4 2.4-1.4 1.4L11 13V8h2Z"/>
-                </svg>
-              </div>
-              <div class="download-card-body">
-                <div class="download-card-kicker">No install</div>
-                <h3>Portable EXE</h3>
-                <p>Run Open Deskmate directly if you prefer a portable Windows build without installation.</p>
-              </div>
-              <a class="button button-secondary" href="https://github.com/CarlHakim/open-deskmate/releases/latest" target="_blank" rel="noreferrer">Browse Portable Build</a>
-            </article>
-          </div>
-          <div class="download-warning">
-            <strong>Installer note:</strong> The Windows installer for this prerelease is not yet code-signed, so Windows may show a warning before installation or launch. That is expected for this build. If you prefer to avoid the installer, the portable version is also available.
-          </div>
-          <p class="download-assets-note">On the GitHub release page, click the <strong>Assets</strong> section to expand the available downloads.</p>
-          <p class="download-note">Looking for older versions or the full asset list? <a href="https://github.com/CarlHakim/open-deskmate/releases" target="_blank" rel="noreferrer">Browse all GitHub Releases</a>.</p>
-        </div>
-      </section>
-
-      <section id="what-it-does" class="section">
-        <div class="container">
-          <div class="section-heading">
-            <div class="eyebrow">What it does</div>
-            <h2>An AI workspace for doing the work, tracking the work, and handing it off.</h2>
-            <p>Open Deskmate is built for practical AI work that has a project, a cost, files, decisions, notes, screenshots, and follow-up tasks. It combines conversational help, workspace-aware build flows, project management, Git review, and local-first operation in one interface.</p>
-          </div>
-          <div class="explain-grid">
-            <article class="card explain-card">
-              <h3>Run AI against real work</h3>
-              <p>Use Chat Mode for research and task conversations, then switch to Build Mode when the job needs a workspace, runtime preview, terminal, logs, file tree, and Git review.</p>
-            </article>
-            <article class="card explain-card">
-              <h3>Track cost by project</h3>
-              <p>Attach Chat projects, tasks, Build presets, and sessions to a budget project so input hit, input miss, output tokens, and estimated costs stay visible.</p>
-            </article>
-            <article class="card explain-card">
-              <h3>Turn answers into assets</h3>
-              <p>Save answers as rich notes or RTF files, attach documents to work items, capture annotated runtime screenshots, and keep useful output tied to the project.</p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section class="section section-tinted">
-        <div class="container">
-          <div class="section-heading">
-            <div class="eyebrow">Works with your setup</div>
-            <h2>Built around common AI providers and the connector catalog already in the app.</h2>
-            <p>Open Deskmate is designed to work with the providers and workflow surfaces people already use.</p>
-          </div>
-        </div>
-        <div class="logo-bleed" aria-label="Supported providers and integrations">
-          <div class="logo-strip card">
-            <div class="logo-group">
-              <div class="logo-group-label">Providers</div>
-              <div class="logo-marquee logo-marquee-providers">
-                <div class="logo-marquee-track">
-                  <div class="logo-marquee-group">
-                    <span class="logo-item logo-openai">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 3.2c1.5 0 2.8.8 3.5 2l2.1 1.2c1.6.9 2.4 2.8 2 4.6.9 1.4.9 3.2 0 4.6.4 1.8-.4 3.7-2 4.6l-2.1 1.2A4.03 4.03 0 0 1 12 20.8a4.03 4.03 0 0 1-3.5 2l-2.1-1.2c-1.6-.9-2.4-2.8-2-4.6a4.8 4.8 0 0 1 0-4.6c-.4-1.8.4-3.7 2-4.6L8.5 5.2c.7-1.2 2-2 3.5-2Zm0 2.2c-.8 0-1.5.4-1.9 1.1l-.3.5 2.2 1.3 2.2-1.3-.3-.5c-.4-.7-1.1-1.1-1.9-1.1Zm-4.8 3c-.9.5-1.3 1.6-1.1 2.6l.1.6 2.2-1.3V7.9l-1.2.7Zm9.6-.5v2.6l2.2 1.3.1-.6c.2-1-.2-2.1-1.1-2.6l-1.2-.7Zm-4.8 2-2.2 1.3v2.6l2.2 1.3 2.2-1.3v-2.6L12 9.9Zm-6 4.1c-.3.9.1 2 .9 2.5l1.2.7v-2.6l-2.1-1.2Zm13.9-.1-2.1 1.2v2.6l1.2-.7c.8-.5 1.2-1.6.9-2.5Zm-9.5 3.1-.7.4.3.5c.4.7 1.1 1.1 1.9 1.1s1.5-.4 1.9-1.1l.3-.5-.7-.4-1.5.9-1.5-.9Z"/>
-                      </svg>
-                      <span>OpenAI</span>
-                    </span>
-                    <span class="logo-item logo-anthropic">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M11.1 3 4 21h3.1l1.5-4h6.8l1.5 4H20L12.9 3h-1.8Zm1 4.2 2.2 6h-4.4l2.2-6Z"/>
-                      </svg>
-                      <span>Anthropic</span>
-                    </span>
-                    <span class="logo-item logo-google">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path class="google-blue" d="M21.8 12.2c0-.7-.1-1.3-.2-1.9H12v3.6h5.5a4.7 4.7 0 0 1-2 3.1v2.6h3.2c1.9-1.8 3.1-4.4 3.1-7.4Z"/>
-                        <path class="google-green" d="M12 22c2.7 0 5-.9 6.7-2.4l-3.2-2.6c-.9.6-2 .9-3.5.9-2.7 0-5-1.8-5.8-4.3H2.9v2.7A10 10 0 0 0 12 22Z"/>
-                        <path class="google-yellow" d="M6.2 13.6a6 6 0 0 1 0-3.2V7.7H2.9a10 10 0 0 0 0 8.6l3.3-2.7Z"/>
-                        <path class="google-red" d="M12 6.1c1.5 0 2.8.5 3.9 1.5l2.9-2.9A10 10 0 0 0 2.9 7.7l3.3 2.7C7 7.9 9.3 6.1 12 6.1Z"/>
-                      </svg>
-                      <span>Google</span>
-                    </span>
-                    <span class="logo-item logo-xai">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M5 5h3.2l3.8 5.4L15.8 5H19l-5.2 7L19 19h-3.2L12 13.6 8.2 19H5l5.2-7L5 5Z"/>
-                      </svg>
-                      <span>xAI</span>
-                    </span>
-                    <span class="logo-item logo-ollama">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M7 10a5 5 0 0 1 10 0v6a2 2 0 0 1-2 2h-1.5v2H10.5v-2H9a2 2 0 0 1-2-2v-6Zm3.5-1.5a1.5 1.5 0 1 0 0 .1Zm3 0a1.5 1.5 0 1 0 0 .1ZM9 13h6v-1H9v1Z"/>
-                      </svg>
-                      <span>Ollama</span>
-                    </span>
-                    <span class="logo-item logo-openrouter">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Zm0 2.5 5.5 3.1L12 11.7 6.5 8.6 12 5.5Zm-6 4.8 5 2.8v5.8l-5-2.8v-5.8Zm7 8.6v-5.8l5-2.8v5.8l-5 2.8Z"/>
-                      </svg>
-                      <span>OpenRouter</span>
-                    </span>
-                    <span class="logo-item logo-minimax">
-                      <img src="provider-logos/minimax-logo.png" alt="MiniMax" class="provider-logo-image provider-logo-image-minimax">
-                    </span>
-                    <span class="logo-item logo-kimi">
-                      <img src="provider-logos/kimi-logo.png" alt="" class="provider-logo-image provider-logo-image-kimi">
-                      <span>Kimi</span>
-                    </span>
-                    <span class="logo-item logo-deepseek">
-                      <img src="provider-logos/deepseek-logo.png" alt="DeepSeek" class="provider-logo-image provider-logo-image-deepseek">
-                    </span>
-                  </div>
-                  <div class="logo-marquee-group" aria-hidden="true">
-                    <span class="logo-item logo-openai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2c1.5 0 2.8.8 3.5 2l2.1 1.2c1.6.9 2.4 2.8 2 4.6.9 1.4.9 3.2 0 4.6.4 1.8-.4 3.7-2 4.6l-2.1 1.2A4.03 4.03 0 0 1 12 20.8a4.03 4.03 0 0 1-3.5 2l-2.1-1.2c-1.6-.9-2.4-2.8-2-4.6a4.8 4.8 0 0 1 0-4.6c-.4-1.8.4-3.7 2-4.6L8.5 5.2c.7-1.2 2-2 3.5-2Zm0 2.2c-.8 0-1.5.4-1.9 1.1l-.3.5 2.2 1.3 2.2-1.3-.3-.5c-.4-.7-1.1-1.1-1.9-1.1Zm-4.8 3c-.9.5-1.3 1.6-1.1 2.6l.1.6 2.2-1.3V7.9l-1.2.7Zm9.6-.5v2.6l2.2 1.3.1-.6c.2-1-.2-2.1-1.1-2.6l-1.2-.7Zm-4.8 2-2.2 1.3v2.6l2.2 1.3 2.2-1.3v-2.6L12 9.9Zm-6 4.1c-.3.9.1 2 .9 2.5l1.2.7v-2.6l-2.1-1.2Zm13.9-.1-2.1 1.2v2.6l1.2-.7c.8-.5 1.2-1.6.9-2.5Zm-9.5 3.1-.7.4.3.5c.4.7 1.1 1.1 1.9 1.1s1.5-.4 1.9-1.1l.3-.5-.7-.4-1.5.9-1.5-.9Z"/></svg><span>OpenAI</span></span>
-                    <span class="logo-item logo-anthropic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11.1 3 4 21h3.1l1.5-4h6.8l1.5 4H20L12.9 3h-1.8Zm1 4.2 2.2 6h-4.4l2.2-6Z"/></svg><span>Anthropic</span></span>
-                    <span class="logo-item logo-google"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="google-blue" d="M21.8 12.2c0-.7-.1-1.3-.2-1.9H12v3.6h5.5a4.7 4.7 0 0 1-2 3.1v2.6h3.2c1.9-1.8 3.1-4.4 3.1-7.4Z"/><path class="google-green" d="M12 22c2.7 0 5-.9 6.7-2.4l-3.2-2.6c-.9.6-2 .9-3.5.9-2.7 0-5-1.8-5.8-4.3H2.9v2.7A10 10 0 0 0 12 22Z"/><path class="google-yellow" d="M6.2 13.6a6 6 0 0 1 0-3.2V7.7H2.9a10 10 0 0 0 0 8.6l3.3-2.7Z"/><path class="google-red" d="M12 6.1c1.5 0 2.8.5 3.9 1.5l2.9-2.9A10 10 0 0 0 2.9 7.7l3.3 2.7C7 7.9 9.3 6.1 12 6.1Z"/></svg><span>Google</span></span>
-                    <span class="logo-item logo-xai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h3.2l3.8 5.4L15.8 5H19l-5.2 7L19 19h-3.2L12 13.6 8.2 19H5l5.2-7L5 5Z"/></svg><span>xAI</span></span>
-                    <span class="logo-item logo-ollama"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10a5 5 0 0 1 10 0v6a2 2 0 0 1-2 2h-1.5v2H10.5v-2H9a2 2 0 0 1-2-2v-6Zm3.5-1.5a1.5 1.5 0 1 0 0 .1Zm3 0a1.5 1.5 0 1 0 0 .1ZM9 13h6v-1H9v1Z"/></svg><span>Ollama</span></span>
-                    <span class="logo-item logo-openrouter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Zm0 2.5 5.5 3.1L12 11.7 6.5 8.6 12 5.5Zm-6 4.8 5 2.8v5.8l-5-2.8v-5.8Zm7 8.6v-5.8l5-2.8v5.8l-5 2.8Z"/></svg><span>OpenRouter</span></span>
-                    <span class="logo-item logo-minimax"><img src="provider-logos/minimax-logo.png" alt="" class="provider-logo-image provider-logo-image-minimax"></span>
-                    <span class="logo-item logo-kimi"><img src="provider-logos/kimi-logo.png" alt="" class="provider-logo-image provider-logo-image-kimi"><span>Kimi</span></span>
-                    <span class="logo-item logo-deepseek"><img src="provider-logos/deepseek-logo.png" alt="" class="provider-logo-image provider-logo-image-deepseek"></span>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="logo-group">
-              <div class="logo-group-label">Messaging Connectors</div>
-              <div class="logo-marquee logo-marquee-messaging">
-                <div class="logo-marquee-track">
-                  <div class="logo-marquee-group">
-                    <span class="logo-item logo-item-text logo-brand-discord"><span class="logo-badge" aria-hidden="true">Di</span><span>Discord</span></span>
-                    <span class="logo-item logo-item-text logo-brand-telegram"><span class="logo-badge" aria-hidden="true">Te</span><span>Telegram</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">BB</span><span>BlueBubbles</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">GC</span><span>Google Chat</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">iM</span><span>iMessage</span></span>
-                    <span class="logo-item logo-item-text logo-brand-line"><span class="logo-badge" aria-hidden="true">Li</span><span>LINE</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">Mx</span><span>Matrix</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">Mm</span><span>Mattermost</span></span>
-                    <span class="logo-item logo-item-text logo-brand-microsoft"><span class="logo-badge" aria-hidden="true">MT</span><span>Microsoft Teams</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">NC</span><span>Nextcloud Talk</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">No</span><span>Nostr</span></span>
-                    <span class="logo-item logo-item-text logo-brand-signal"><span class="logo-badge" aria-hidden="true">Si</span><span>Signal</span></span>
-                    <span class="logo-item logo-item-text logo-brand-slack"><span class="logo-badge" aria-hidden="true">Sl</span><span>Slack</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">Tl</span><span>Tlon</span></span>
-                    <span class="logo-item logo-item-text logo-brand-whatsapp"><span class="logo-badge" aria-hidden="true">WA</span><span>WhatsApp</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">ZO</span><span>Zalo OA</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">ZU</span><span>Zalo User</span></span>
-                  </div>
-                  <div class="logo-marquee-group" aria-hidden="true">
-                    <span class="logo-item logo-item-text logo-brand-discord"><span class="logo-badge" aria-hidden="true">Di</span><span>Discord</span></span>
-                    <span class="logo-item logo-item-text logo-brand-telegram"><span class="logo-badge" aria-hidden="true">Te</span><span>Telegram</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">BB</span><span>BlueBubbles</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">GC</span><span>Google Chat</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">iM</span><span>iMessage</span></span>
-                    <span class="logo-item logo-item-text logo-brand-line"><span class="logo-badge" aria-hidden="true">Li</span><span>LINE</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">Mx</span><span>Matrix</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">Mm</span><span>Mattermost</span></span>
-                    <span class="logo-item logo-item-text logo-brand-microsoft"><span class="logo-badge" aria-hidden="true">MT</span><span>Microsoft Teams</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">NC</span><span>Nextcloud Talk</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">No</span><span>Nostr</span></span>
-                    <span class="logo-item logo-item-text logo-brand-signal"><span class="logo-badge" aria-hidden="true">Si</span><span>Signal</span></span>
-                    <span class="logo-item logo-item-text logo-brand-slack"><span class="logo-badge" aria-hidden="true">Sl</span><span>Slack</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">Tl</span><span>Tlon</span></span>
-                    <span class="logo-item logo-item-text logo-brand-whatsapp"><span class="logo-badge" aria-hidden="true">WA</span><span>WhatsApp</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">ZO</span><span>Zalo OA</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">ZU</span><span>Zalo User</span></span>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="logo-group">
-              <div class="logo-group-label">App Connectors</div>
-              <div class="logo-marquee logo-marquee-apps">
-                <div class="logo-marquee-track">
-                  <div class="logo-marquee-group">
-                    <span class="logo-item logo-item-text logo-brand-notion"><span class="logo-badge" aria-hidden="true">No</span><span>Notion</span></span>
-                    <span class="logo-item logo-item-text logo-brand-trello"><span class="logo-badge" aria-hidden="true">Tr</span><span>Trello</span></span>
-                    <span class="logo-item logo-item-text logo-brand-obsidian"><span class="logo-badge" aria-hidden="true">Ob</span><span>Obsidian</span></span>
-                    <span class="logo-item logo-item-text logo-brand-github"><span class="logo-badge" aria-hidden="true">GH</span><span>GitHub</span></span>
-                    <span class="logo-item logo-item-text logo-brand-slack"><span class="logo-badge" aria-hidden="true">Sl</span><span>Slack</span></span>
-                    <span class="logo-item logo-item-text logo-brand-dropbox"><span class="logo-badge" aria-hidden="true">Dr</span><span>Dropbox</span></span>
-                    <span class="logo-item logo-item-text logo-brand-canva"><span class="logo-badge" aria-hidden="true">Ca</span><span>Canva</span></span>
-                    <span class="logo-item logo-item-text logo-brand-microsoft"><span class="logo-badge" aria-hidden="true">OD</span><span>OneDrive</span></span>
-                    <span class="logo-item logo-item-text logo-brand-supabase"><span class="logo-badge" aria-hidden="true">Su</span><span>Supabase</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">GS</span><span>Google Slides</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">GT</span><span>Google Tasks</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">Sh</span><span>Google Sheets</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">GD</span><span>Google Docs</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">Dr</span><span>Google Drive</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">Ph</span><span>Google Photos</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">Mp</span><span>Google Maps</span></span>
-                    <span class="logo-item logo-item-text logo-brand-youtube"><span class="logo-badge" aria-hidden="true">YT</span><span>YouTube</span></span>
-                    <span class="logo-item logo-item-text logo-brand-figma"><span class="logo-badge" aria-hidden="true">Fi</span><span>Figma</span></span>
-                    <span class="logo-item logo-item-text logo-brand-miro"><span class="logo-badge" aria-hidden="true">Mi</span><span>Miro</span></span>
-                    <span class="logo-item logo-item-text logo-brand-gmail"><span class="logo-badge" aria-hidden="true">Gm</span><span>Gmail</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">ET</span><span>Email Triggers</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">GC</span><span>Google Calendar</span></span>
-                    <span class="logo-item logo-item-text logo-brand-microsoft"><span class="logo-badge" aria-hidden="true">MO</span><span>Microsoft Outlook</span></span>
-                  </div>
-                  <div class="logo-marquee-group" aria-hidden="true">
-                    <span class="logo-item logo-item-text logo-brand-notion"><span class="logo-badge" aria-hidden="true">No</span><span>Notion</span></span>
-                    <span class="logo-item logo-item-text logo-brand-trello"><span class="logo-badge" aria-hidden="true">Tr</span><span>Trello</span></span>
-                    <span class="logo-item logo-item-text logo-brand-obsidian"><span class="logo-badge" aria-hidden="true">Ob</span><span>Obsidian</span></span>
-                    <span class="logo-item logo-item-text logo-brand-github"><span class="logo-badge" aria-hidden="true">GH</span><span>GitHub</span></span>
-                    <span class="logo-item logo-item-text logo-brand-slack"><span class="logo-badge" aria-hidden="true">Sl</span><span>Slack</span></span>
-                    <span class="logo-item logo-item-text logo-brand-dropbox"><span class="logo-badge" aria-hidden="true">Dr</span><span>Dropbox</span></span>
-                    <span class="logo-item logo-item-text logo-brand-canva"><span class="logo-badge" aria-hidden="true">Ca</span><span>Canva</span></span>
-                    <span class="logo-item logo-item-text logo-brand-microsoft"><span class="logo-badge" aria-hidden="true">OD</span><span>OneDrive</span></span>
-                    <span class="logo-item logo-item-text logo-brand-supabase"><span class="logo-badge" aria-hidden="true">Su</span><span>Supabase</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">GS</span><span>Google Slides</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">GT</span><span>Google Tasks</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">Sh</span><span>Google Sheets</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">GD</span><span>Google Docs</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">Dr</span><span>Google Drive</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">Ph</span><span>Google Photos</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">Mp</span><span>Google Maps</span></span>
-                    <span class="logo-item logo-item-text logo-brand-youtube"><span class="logo-badge" aria-hidden="true">YT</span><span>YouTube</span></span>
-                    <span class="logo-item logo-item-text logo-brand-figma"><span class="logo-badge" aria-hidden="true">Fi</span><span>Figma</span></span>
-                    <span class="logo-item logo-item-text logo-brand-miro"><span class="logo-badge" aria-hidden="true">Mi</span><span>Miro</span></span>
-                    <span class="logo-item logo-item-text logo-brand-gmail"><span class="logo-badge" aria-hidden="true">Gm</span><span>Gmail</span></span>
-                    <span class="logo-item logo-item-text"><span class="logo-badge" aria-hidden="true">ET</span><span>Email Triggers</span></span>
-                    <span class="logo-item logo-item-text logo-brand-google"><span class="logo-badge" aria-hidden="true">GC</span><span>Google Calendar</span></span>
-                    <span class="logo-item logo-item-text logo-brand-microsoft"><span class="logo-badge" aria-hidden="true">MO</span><span>Microsoft Outlook</span></span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-      <section id="why-different" class="section">
-        <div class="container">
-          <div class="section-heading narrow">
-            <div class="eyebrow">Why it's different</div>
-            <h2>More than a model runner or agent harness.</h2>
-            <p>Open Deskmate keeps the power of local agent workflows, but adds the project, cost, review, and handoff layers that make AI work easier to trust, repeat, and use for real delivery.</p>
-          </div>
-          <div class="difference-grid">
-            <article class="card difference-card">
-              <h3>Manages the work around the agent</h3>
-              <p>Most tools stop at the answer or file edit. Open Deskmate keeps project budgets, work items, notes, documents, screenshots, Git state, and exports connected to the task.</p>
-            </article>
-            <article class="card difference-card">
-              <h3>Built for client and project accountability</h3>
-              <p>Track usage by project, see input hit/miss/output costs, set budget windows, assign people, and understand which Chat projects or Build presets created the spend.</p>
-            </article>
-            <article class="card difference-card">
-              <h3>Beginner-friendly Git review</h3>
-              <p>Changes & Git explains repository state, changed files, branch sync, remotes, commit, push, and mismatch recovery in a workflow built for people who do not live in Git all day.</p>
-            </article>
-            <article class="card difference-card">
-              <h3>Local-first with visible controls</h3>
-              <p>Use your own providers, local workspaces, UI-managed permissions, saved prompts, schedules, connectors, plugins, and Help docs without turning normal operation into hidden config.</p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section id="work-os" class="section section-tinted">
-        <div class="container">
-          <div class="section-heading">
-            <div class="eyebrow">AI work operating system</div>
-            <h2>The new pieces make Open Deskmate useful after the answer arrives.</h2>
-            <p>For freelancers, agencies, consultants, builders, and small teams, the hard part is not only getting an AI answer. It is keeping the cost, files, decisions, screenshots, notes, tasks, and client handoff organized.</p>
-          </div>
-          <div class="feature-grid">
-            <article class="card feature-card">
-              <div class="feature-kicker">Project costs</div>
-              <h3>Per-project budgets</h3>
-              <p>Create usage projects, attach Chat projects and Build presets, and track input hit, input miss, output tokens, estimated cost, budget windows, warning limits, and blocking limits.</p>
-            </article>
-            <article class="card feature-card">
-              <div class="feature-kicker">Work tracking</div>
-              <h3>Workboard built around AI output</h3>
-              <p>Turn work into Table, Kanban, Timeline, and Calendar views with states, checklists, assignees, due dates, rich notes, drawings, documents, and progress tracking.</p>
-            </article>
-            <article class="card feature-card">
-              <div class="feature-kicker">Git review</div>
-              <h3>Changes & Git for non-experts</h3>
-              <p>See edited files, total additions/deletions, branch status, remote/upstream state, commit and push guidance, remote setup, mismatch recovery, and conflict help.</p>
-            </article>
-            <article class="card feature-card">
-              <div class="feature-kicker">Visual feedback</div>
-              <h3>Runtime screenshots with annotation</h3>
-              <p>Capture a selected area or full runtime preview, mark it up with shapes, arrows, lines, text, colors, and thickness controls, then attach, export, or save it to project work.</p>
-            </article>
-            <article class="card feature-card">
-              <div class="feature-kicker">Knowledge capture</div>
-              <h3>Save answers where work happens</h3>
-              <p>Copy rich answers, pop them out for reading, save them as formatted project notes, export RTF files, and attach saved files to the right project work item.</p>
-            </article>
-            <article class="card feature-card">
-              <div class="feature-kicker">Repeatability</div>
-              <h3>Recipes, prompts, activity, and recovery</h3>
-              <p>Reuse prompt recipes, manage saved prompt categories, inspect activity timelines, separate reasoning from answers, and recover when an agent stops without a useful final answer.</p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section id="features" class="section">
-        <div class="container">
-          <div class="section-heading narrow">
-            <div class="eyebrow">Key features</div>
-            <h2>Everything needed to move from idea to finished work.</h2>
-          </div>
-          <div class="feature-grid">
-            <article class="card feature-card">
-              <div class="feature-icon feature-icon-chat" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v6A2.5 2.5 0 0 1 16.5 15H11l-4 3v-3H7.5A2.5 2.5 0 0 1 5 12.5v-6Z"/></svg>
-              </div>
-              <h3>Chat Mode and Build Mode</h3>
-              <p>Start with normal task conversations, then switch into a workspace-aware build surface with runtime preview, file tree, logs, terminals, screenshots, and task history.</p>
-            </article>
-            <article class="card feature-card">
-              <div class="feature-icon feature-icon-subagents" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><path d="M8 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6Zm8 2a3 3 0 1 1 0-6 3 3 0 0 1 0 6ZM3.5 19c0-2.5 2.2-4 4.5-4s4.5 1.5 4.5 4v1h-9v-1Zm8 1c0-2.1 1.8-3.5 4.1-3.5 2.2 0 4.4 1.3 4.4 3.5v1h-8.5v-1Z"/></svg>
-              </div>
-              <h3>Project Management</h3>
-              <p>Create usage projects with client details, owners, assignees, notes, budget windows, analytics, work contents, and active project status.</p>
-            </article>
-            <article class="card feature-card">
-              <div class="feature-icon feature-icon-settings" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><path d="m19.4 13 .1-1-.1-1 2-1.6-2-3.4-2.4 1a8.5 8.5 0 0 0-1.7-1l-.4-2.6H9.1l-.4 2.6c-.6.2-1.2.6-1.7 1l-2.4-1-2 3.4L4.6 11a6.7 6.7 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.8 1.7 1l.4 2.6h5.8l.4-2.6c.6-.2 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.6ZM12 15.5A3.5 3.5 0 1 1 12 8a3.5 3.5 0 0 1 0 7.5Z"/></svg>
-              </div>
-              <h3>Usage analytics and budgets</h3>
-              <p>Track spend over time, token mix, model usage, input hit/miss/output costs, and budget health by project instead of only globally.</p>
-            </article>
-            <article class="card feature-card">
-              <div class="feature-icon feature-icon-connectors" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><path d="M7 7h4V3h2v4h4v2h-4v6h4v2h-4v4h-2v-4H7v-2h4V9H7V7Zm-2 4a3 3 0 1 1 0 6 3 3 0 0 1 0-6Zm14-4a3 3 0 1 1 0 6 3 3 0 0 1 0-6Z"/></svg>
-              </div>
-              <h3>Build review and Git</h3>
-              <p>Review edited files, run checks, inspect Git status, commit with a message, push, create branches, add remotes, and resolve mismatch states from the UI.</p>
-            </article>
-            <article class="card feature-card">
-              <div class="feature-icon feature-icon-plugins" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><path d="M11 2h2v4h3a2 2 0 0 1 2 2v3h4v2h-4v3a2 2 0 0 1-2 2h-3v4h-2v-4H8a2 2 0 0 1-2-2v-3H2v-2h4V8a2 2 0 0 1 2-2h3V2Zm-3 6v8h8V8H8Z"/></svg>
-              </div>
-              <h3>Reusable workflows</h3>
-              <p>Use saved prompts, bundled recipes, categorized prompt libraries, natural-language automation drafting, schedules, plugins, skills, and markdown Help docs.</p>
-            </article>
-            <article class="card feature-card">
-              <div class="feature-icon feature-icon-productivity" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><path d="M12 2 4 6v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V6l-8-4Zm-1 14-3-3 1.4-1.4 1.6 1.6 4.6-4.6L17 10l-6 6Z"/></svg>
-              </div>
-              <h3>Local-first control</h3>
-              <p>Bring your own providers, manage models and permissions from Settings, work against local folders, and keep day-to-day AI work visible from the desktop.</p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section id="how-it-works" class="section section-tinted">
-        <div class="container">
-          <div class="section-heading narrow">
-            <div class="eyebrow">How it works</div>
-            <h2>A simple loop for accountable AI work.</h2>
-            <p>The product is designed around the whole job: start the task, do the work, review what changed, then save the useful output back into the project.</p>
-          </div>
-          <div class="workflow-grid">
-            <article class="card workflow-card">
-              <div class="workflow-step">Step 1</div>
-              <h3>Choose the task and project</h3>
-              <p>Start in Chat Mode or Build Mode, choose the agent and model, and attach the work to a project budget when cost or client tracking matters.</p>
-            </article>
-            <article class="card workflow-card">
-              <div class="workflow-step">Step 2</div>
-              <h3>Run, inspect, and guide the agent</h3>
-              <p>Watch activity, review tool use, capture screenshots, inspect logs, use saved prompts, and keep the task grounded in the selected files or workspace.</p>
-            </article>
-            <article class="card workflow-card">
-              <div class="workflow-step">Step 3</div>
-              <h3>Review, save, and hand off</h3>
-              <p>Use Changes & Git for files, save answers as notes or RTF files, attach documents to work items, and track follow-up work on the Workboard.</p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section id="screenshots" class="section section-screenshots">
-        <div class="container">
-          <div class="section-heading">
-            <div class="eyebrow">Screenshots</div>
-            <h2>See the core product surfaces.</h2>
-            <p>The app is designed around a few clear working modes so you can stay oriented while tasks, settings, and child-agent runs remain visible.</p>
-          </div>
-          <div class="screenshot-grid">
-            <figure class="card screenshot-card screenshot-card-wide">
-              <a href="./chat-mode.png" target="_blank" rel="noopener" aria-label="Open Chat Mode screenshot full size">
-                <img src="./chat-mode.png" alt="Open Deskmate Chat Mode screenshot">
-              </a>
-              <figcaption>
-                <strong>Chat Mode</strong>
-                <span>Task conversations with saved prompts, project budget selection, image previews, answer export, and project-work capture.</span>
-              </figcaption>
-            </figure>
-            <figure class="card screenshot-card">
-              <a href="./build-mode.png" target="_blank" rel="noopener" aria-label="Open Build Mode screenshot full size">
-                <img src="./build-mode.png" alt="Open Deskmate Build Mode screenshot">
-              </a>
-              <figcaption>
-                <strong>Build Mode</strong>
-                <span>Workspace-aware execution with runtime preview, screenshots, file tree, logs, terminals, Changes & Git, and project context.</span>
-              </figcaption>
-            </figure>
-            <figure class="card screenshot-card">
-              <a href="./project-work.png" target="_blank" rel="noopener" aria-label="Open Project Work Popup screenshot full size">
-                <img src="./project-work.png" alt="Open Deskmate Project Work popup screenshot">
-              </a>
-              <figcaption>
-                <strong>Project Work Popup</strong>
-                <span>Floating project work access for lists, notes, drawings, documents, and work item updates while staying inside Chat or Build Mode.</span>
-              </figcaption>
-            </figure>
-            <figure class="card screenshot-card screenshot-card-wide">
-              <a href="./project-management-page.png" target="_blank" rel="noopener" aria-label="Open Project Management screenshot full size">
-                <img src="./project-management-page.png" alt="Open Deskmate Project Management screenshot">
-              </a>
-              <figcaption>
-                <strong>Project Management</strong>
-                <span>Budget projects, client details, assignees, analytics, Workboard tracking, usage windows, notes, documents, and assigned Chat or Build work in one place.</span>
-              </figcaption>
-            </figure>
-            <figure class="card screenshot-card">
-              <a href="./settings.png" target="_blank" rel="noopener" aria-label="Open Settings screenshot full size">
-                <img src="./settings.png" alt="Open Deskmate Settings screenshot">
-              </a>
-              <figcaption>
-                <strong>Settings</strong>
-                <span>Simple UI for models, permissions, agents, connectors, plugins, voice, pricing, automations, and Help docs.</span>
-              </figcaption>
-            </figure>
-            <figure class="card screenshot-card">
-              <a href="./subagents.png" target="_blank" rel="noopener" aria-label="Open Subagents screenshot full size">
-                <img src="./subagents.png" alt="Open Deskmate Subagents screenshot">
-              </a>
-              <figcaption>
-                <strong>Subagents</strong>
-                <span>A global control surface for tracked child-agent runs, visible activity, reusable sessions, and delegated work.</span>
-              </figcaption>
-            </figure>
-          </div>
-        </div>
-      </section>
-
-      <section id="use-cases" class="section">
-        <div class="container">
-          <div class="section-heading">
-            <div class="eyebrow">Use cases</div>
-            <h2>Built for people who need AI work to become organized project work.</h2>
-            <p>Open Deskmate is strongest when AI work has a client, budget, repository, task list, due date, screenshot, note, or deliverable attached to it.</p>
-          </div>
-          <div class="use-case-grid">
-            <article class="card use-case-card">
-              <h3>Freelancers and agencies</h3>
-              <p>Track client AI costs, save outputs to project work items, manage deliverables, and keep notes, files, screenshots, and Git updates tied to the right budget.</p>
-            </article>
-            <article class="card use-case-card">
-              <h3>Consultants</h3>
-              <p>Prepare reports, research, client notes, RTF exports, reusable prompt recipes, and project-specific usage summaries from one desktop surface.</p>
-            </article>
-            <article class="card use-case-card">
-              <h3>Solo builders</h3>
-              <p>Use Build Mode for real repositories, preview screenshots, beginner-friendly Git actions, runtime logs, terminals, and AI-generated code changes.</p>
-            </article>
-            <article class="card use-case-card">
-              <h3>Knowledge workers</h3>
-              <p>Turn research, notes, drafts, images, documents, and follow-up actions into saved project knowledge instead of leaving them buried in chat history.</p>
-            </article>
-            <article class="card use-case-card">
-              <h3>Small technical teams</h3>
-              <p>Assign people to budgets, track Chat projects and Build presets, review work item progress, and understand project usage across sessions and tasks.</p>
-            </article>
-            <article class="card use-case-card">
-              <h3>Open-source contributors</h3>
-              <p>Explore the codebase, test workflows, improve Help docs, and shape a desktop AI tool focused on practical work rather than hidden agent plumbing.</p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section id="get-started" class="section section-tinted">
-        <div class="container get-started-grid">
+      <section id="integrations" class="band">
+        <div class="wrap split" id="use-cases">
           <div>
-            <div class="section-heading align-left compact">
-              <div class="eyebrow">Get started</div>
-              <h2>Start with the repo, then build or run locally.</h2>
-              <p>Open Deskmate is served through the repository and designed to be straightforward to evaluate from source.</p>
-            </div>
-            <ol class="steps-list">
-              <li><strong>Open the repository.</strong> Review the README and installation notes on GitHub.</li>
-              <li><strong>Install dependencies.</strong> Use Node.js 20+ and pnpm 9+.</li>
-              <li><strong>Run development or build the app.</strong> Start locally with `pnpm dev` or package for Windows with `pnpm -F @accomplish/desktop build:win`.</li>
-              <li><strong>Configure your providers in the app.</strong> Add your own keys and tune models, permissions, and agents from the settings UI.</li>
-            </ol>
-            <div class="inline-actions">
-              <a class="button button-primary" href="https://github.com/CarlHakim/open-deskmate" target="_blank" rel="noreferrer">Open Repository</a>
-              <a class="button button-secondary" href="https://github.com/CarlHakim/open-deskmate#readme" target="_blank" rel="noreferrer">Read Installation Guide</a>
-            </div>
+            <div class="kicker">Connected work</div>
+            <h2>Bring your tools <em>into the chat.</em></h2>
+            <p>
+              Ask an agent to summarise open GitHub issues and send a morning briefing to Telegram. Reply to
+              that message to follow up where the connector supports conversation history.
+            </p>
+            <a class="more" href="https://github.com/CarlHakim/open-deskmate#connect-apps-and-conversations"
+              >Browse the connector catalog
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
           </div>
-          <aside class="card code-card" aria-label="Quick setup commands">
-            <div class="code-card-label">Quick start</div>
-            <pre><code>git clone https://github.com/CarlHakim/open-deskmate.git
-cd open-deskmate
-pnpm install
-pnpm dev</code></pre>
-            <p>For Windows builds, the repository README includes the current prerequisites and packaging steps.</p>
-          </aside>
+          <div class="routes">
+            <a href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/opencode-runtime.md"
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+              </svg>
+              <div>
+                <h3>Models</h3>
+                <p>Ollama, API keys, ChatGPT Plus or Pro and the Google AI Ultra pilot</p>
+              </div>
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
+            <a
+              href="https://github.com/CarlHakim/open-deskmate/blob/main/apps/desktop/resources/help-defaults/settings/app-connectors.md"
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M3 19V5q0-1 1-1h6l2 3h8q1 0 1 1v11q0 1-1 1H4q-1 0-1-1Zm0-9h18" />
+              </svg>
+              <div>
+                <h3>23 app integrations</h3>
+                <p>GitHub, Notion, Google Drive, Figma, Outlook and more</p>
+              </div>
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
+            <a
+              href="https://github.com/CarlHakim/open-deskmate/blob/main/apps/desktop/resources/help-defaults/settings/messaging-connectors.md"
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 4h14q2 0 2 2v10q0 2-2 2H9l-6 4V6q0-2 2-2ZM8 9h8m-8 4h5" />
+              </svg>
+              <div>
+                <h3>17 messaging connectors</h3>
+                <p>Telegram, WhatsApp, Slack, Discord, Teams and more</p>
+              </div>
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
+          </div>
+        </div>
+        <details class="wrap catalog">
+          <summary>View all apps and messaging services</summary>
+          <p>
+            Some services require an external bridge, a webhook or a specific account plan. Review access for
+            each agent and test a connection before scheduling work.
+          </p>
+          <h3>Apps</h3>
+          <ul>
+            <li>Canva</li>
+            <li>Dropbox</li>
+            <li>Email Triggers</li>
+            <li>Figma</li>
+            <li>GitHub</li>
+            <li>Gmail</li>
+            <li>Google Calendar</li>
+            <li>Google Docs</li>
+            <li>Google Drive</li>
+            <li>Google Maps</li>
+            <li>Google Photos</li>
+            <li>Google Sheets</li>
+            <li>Google Slides</li>
+            <li>Google Tasks</li>
+            <li>Miro</li>
+            <li>Notion</li>
+            <li>Obsidian</li>
+            <li>OneDrive</li>
+            <li>Outlook</li>
+            <li>Slack</li>
+            <li>Supabase</li>
+            <li>Trello</li>
+            <li>YouTube</li>
+          </ul>
+          <h3>Messaging services</h3>
+          <ul>
+            <li>BlueBubbles</li>
+            <li>Discord</li>
+            <li>Google Chat</li>
+            <li>iMessage</li>
+            <li>LINE</li>
+            <li>Matrix</li>
+            <li>Mattermost</li>
+            <li>Microsoft Teams</li>
+            <li>Nextcloud Talk</li>
+            <li>Nostr</li>
+            <li>Signal</li>
+            <li>Slack</li>
+            <li>Telegram</li>
+            <li>Tlon</li>
+            <li>WhatsApp</li>
+            <li>Zalo OA</li>
+            <li>Zalo User</li>
+          </ul>
+        </details>
+      </section>
+      <section class="wrap section split" id="faq">
+        <div>
+          <div class="kicker" id="why-different">Common questions</div>
+          <h2>Before you <em>start.</em></h2>
+        </div>
+        <div>
+          <details>
+            <summary>Do I need a paid AI subscription?</summary>
+            <p>
+              No. You can run a suitable local model using Ollama. Hosted alternatives include API keys,
+              ChatGPT Plus or Pro and a Google AI Ultra pilot. Account availability and provider usage limits
+              apply. See
+              <a href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/opencode-runtime.md"
+                >connection instructions</a
+              >.
+            </p>
+          </details>
+          <details>
+            <summary>What stays on my PC?</summary>
+            <p>
+              OpenDeskMate runs locally. A cloud model receives the prompts and context sent to it. Connectors
+              and web tools can contact external services. Incognito starts a fresh local conversation and
+              leaves provider policies unchanged. Files you explicitly save can persist.
+            </p>
+          </details>
+          <details>
+            <summary>Can an agent change my files?</summary>
+            <p>
+              Yes, if its tools and permissions allow it. Start with a dedicated folder and review the
+              permission policy. In Build Mode, inspect changed files, review recorded checks and use
+              checkpoint undo where available. Overlapping edits need review.
+            </p>
+          </details>
+          <details>
+            <summary>What does the token allowance cover?</summary>
+            <p>
+              Build counts input, cached history and output tokens. You can increase the allowance or choose
+              unlimited for a task. Project budgets and provider limits still apply. Usage costs are
+              estimates.
+            </p>
+          </details>
+          <details>
+            <summary>Can I build it myself?</summary>
+            <p>
+              Yes. OpenDeskMate is an MIT-licensed Electron app built with React and TypeScript. The
+              <a href="https://github.com/CarlHakim/open-deskmate#build-from-source">Windows build guide</a>
+              lists prerequisites, commands and verification steps.
+            </p>
+          </details>
         </div>
       </section>
-
-      <section id="faq" class="section">
-        <div class="container">
-          <div class="section-heading narrow">
-            <div class="eyebrow">FAQ</div>
-            <h2>Questions people are likely to ask first.</h2>
-          </div>
-          <div class="faq-grid">
-            <article class="card faq-card">
-              <h3>What makes Open Deskmate different from other agent harnesses?</h3>
-              <p>It manages the work around the agent: project budgets, Workboard items, notes, documents, screenshots, Git review, saved prompts, activity timelines, and exports.</p>
-            </article>
-            <article class="card faq-card">
-              <h3>Who is it for?</h3>
-              <p>It is built for freelancers, agencies, consultants, solo builders, knowledge workers, and small teams who want AI work tied to real projects and deliverables.</p>
-            </article>
-            <article class="card faq-card">
-              <h3>Can it track AI costs by project?</h3>
-              <p>Yes. Project budgets can track input hit, input miss, output tokens, estimated costs, budget windows, warn-only limits, and optional blocking limits.</p>
-            </article>
-            <article class="card faq-card">
-              <h3>Does it help with Git?</h3>
-              <p>Yes. Changes & Git shows repository status, changed files, additions/deletions, branches, remotes, commit/push actions, and mismatch or conflict guidance.</p>
-            </article>
-            <article class="card faq-card">
-              <h3>Does it run locally?</h3>
-              <p>It is designed as a local-first desktop app. You configure your own providers and operate against local workspaces from the desktop UI.</p>
-            </article>
-            <article class="card faq-card">
-              <h3>Is Open Deskmate open source?</h3>
-              <p>Yes. The project is open source and contributor-friendly, with the product direction focused on practical desktop AI work.</p>
-            </article>
+      <section class="wrap start" id="get-started">
+        <div id="how-it-works">
+          <div class="kicker">Windows x64 · MIT licensed</div>
+          <h2>Make it <em>your workspace.</em></h2>
+          <p>
+            Choose the installer for a standard setup or the portable executable to run without installation.
+            Both downloads are for v0.7.0, a Windows prerelease. The tour uses sample data.
+          </p>
+          <div class="actions">
+            <a class="button accent" href="https://github.com/CarlHakim/open-deskmate/releases/tag/v0.7.0"
+              ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path
+                  fill="currentColor"
+                  stroke="none"
+                  d="M2 2h9v9H2zm11 0h9v9h-9zM2 13h9v9H2zm11 0h9v9h-9z"
+                />
+              </svg>
+              Get the Windows release</a
+            >
+            <a class="more" href="https://github.com/CarlHakim/open-deskmate#quick-start"
+              >Quick start guide
+              <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+            ></a>
           </div>
         </div>
-      </section>
-
-      <section id="open-source" class="section">
-        <div class="container open-source-grid">
-          <div>
-            <div class="section-heading align-left compact">
-              <div class="eyebrow">Open source</div>
-              <h2>Built in public and open to contributors.</h2>
-              <p>Open Deskmate is an MIT-licensed project. Contributions are welcome, especially from early users who care about making desktop AI more usable, project-aware, cost-aware, and grounded in practical work.</p>
-            </div>
-          </div>
-          <div class="open-source-cards">
-            <article class="card action-card">
-              <h3>Contribute</h3>
-              <p>Fork the repository, create a feature branch, and open a pull request against <code>main</code>.</p>
-              <a href="https://github.com/CarlHakim/open-deskmate/blob/main/CONTRIBUTING.md" target="_blank" rel="noreferrer">Read CONTRIBUTING.md</a>
-            </article>
-            <article class="card action-card">
-              <h3>Follow development</h3>
-              <p>Explore the codebase, screenshots, Help docs, project-management workflows, Git review surface, and evolving desktop AI work system directly in the repository.</p>
-              <a href="https://github.com/CarlHakim/open-deskmate" target="_blank" rel="noreferrer">View repository</a>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section class="section section-tinted section-final-cta">
-        <div class="container">
-          <div class="final-cta card glass-card">
-            <div>
-              <div class="eyebrow">Get involved</div>
-              <h2>Explore the repo, try the desktop app, and help shape the AI work operating system.</h2>
-              <p>Open Deskmate is early enough to be shaped by contributors and practical users, but already focused on a clear gap: managing real work before, during, and after the AI runs.</p>
-            </div>
-            <div class="final-cta-actions">
-              <a class="button button-primary" href="https://github.com/CarlHakim/open-deskmate" target="_blank" rel="noreferrer">View on GitHub</a>
-              <a class="button button-secondary" href="https://github.com/CarlHakim/open-deskmate/blob/main/CONTRIBUTING.md" target="_blank" rel="noreferrer">Read CONTRIBUTING.md</a>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section id="contact" class="section section-contact">
-        <div class="container contact-card card glass-card">
-          <div>
-            <div class="eyebrow">Contact</div>
-            <h2>Questions, collaborations, or early contribution interest?</h2>
-            <p>Reach out directly if you want to talk about the product, contributing, or how Open Deskmate is evolving into a practical desktop AI work operating system.</p>
-          </div>
-          <div class="contact-actions">
-            <a class="button button-primary" href="mailto:opendeskmate@renewai.nl">opendeskmate@renewai.nl</a>
-            <a class="button button-secondary" href="https://github.com/CarlHakim/open-deskmate" target="_blank" rel="noreferrer">GitHub</a>
-          </div>
-        </div>
+        <img src="./logo.png" alt="" width="216" height="216" loading="lazy" />
       </section>
     </main>
-
-    <footer class="site-footer">
-      <div class="container footer-inner">
-        <div class="footer-brand">
-          <strong>Open Deskmate</strong>
-          <p>Open-source desktop AI work operating system for practical project delivery.</p>
-          <div class="footer-legal">© <span id="footer-year">2026</span> RenewAI B.V. Open source under the MIT License.</div>
-        </div>
-        <div class="footer-links">
-          <div class="footer-link-group">
-            <a href="https://github.com/CarlHakim/open-deskmate" target="_blank" rel="noreferrer">GitHub</a>
-          </div>
-          <div class="footer-built-by">
-            <span>Built by RenewAI</span>
-            <a href="https://renewai.nl" target="_blank" rel="noreferrer">AI Solutions Consultancy • renewai.nl</a>
-          </div>
-        </div>
+    <footer id="contact">
+      <div class="wrap">
+        <a class="brand" href="#top"><img width="40" height="40" src="./logo.png" alt="" />OpenDeskMate</a>
+        <nav aria-label="Footer" id="open-source">
+          <a href="https://github.com/CarlHakim/open-deskmate">GitHub</a
+          ><a href="https://github.com/CarlHakim/open-deskmate/releases">All releases</a
+          ><a href="https://github.com/CarlHakim/open-deskmate/blob/main/CONTRIBUTING.md">Contribute</a
+          ><a href="https://github.com/CarlHakim/open-deskmate/issues">Issues</a
+          ><a href="mailto:opendeskmate@renewai.nl">Contact</a>
+        </nav>
+        <small
+          >© 2026 <a href="https://renewai.nl/">RenewAI B.V.</a> ·
+          <a href="https://github.com/CarlHakim/open-deskmate/blob/main/LICENSE">MIT license</a></small
+        >
       </div>
     </footer>
-  </div>
-  <div class="screenshot-lightbox" id="screenshot-lightbox" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="screenshot-lightbox-title">
-    <div class="screenshot-lightbox-panel">
-      <div class="screenshot-lightbox-toolbar" aria-label="Screenshot zoom controls">
-        <button type="button" data-lightbox-zoom="out" aria-label="Zoom out">-</button>
-        <span id="screenshot-lightbox-zoom-value">100%</span>
-        <button type="button" data-lightbox-zoom="in" aria-label="Zoom in">+</button>
-        <button type="button" data-lightbox-zoom="reset">Reset</button>
+    <dialog aria-labelledby="title">
+      <div class="tools">
+        <strong id="title"></strong> <button id="prev" aria-label="Previous screenshot">←</button
+        ><button id="next" aria-label="Next screenshot">→</button>
+        <button id="smaller" aria-label="Zoom out">−</button><button id="reset">Fit</button
+        ><button id="larger" aria-label="Zoom in">+</button>
+        <button id="close" aria-label="Close preview">×</button>
       </div>
-      <button class="screenshot-lightbox-close" type="button" data-lightbox-close aria-label="Close screenshot preview">Close</button>
-      <div class="screenshot-lightbox-stage">
-        <img id="screenshot-lightbox-image" src="" alt="">
+      <div id="stage" tabindex="0" aria-label="Screenshot">
+        <img id="zoomed" src="./build-mode.png" alt="" />
       </div>
-      <div class="screenshot-lightbox-caption">
-        <strong id="screenshot-lightbox-title">Screenshot</strong>
-        <p id="screenshot-lightbox-text"></p>
-      </div>
-    </div>
-  </div>
-</body>
+    </dialog>
+  </body>
 </html>

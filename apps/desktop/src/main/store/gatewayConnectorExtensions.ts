@@ -1,3 +1,4 @@
+import {decodeMessagingMetadata,encodeMessagingConfig,hasUnprotectedMetadata} from './messaging-secrets';
 import Store from 'electron-store';
 import {
   GATEWAY_CONNECTOR_EXTENSION_CATALOG,
@@ -118,6 +119,11 @@ function normalizeConfig(
     bridgeUrl: normalizeText(input.bridgeUrl ?? existing.bridgeUrl),
     notes: normalizeText(input.notes ?? existing.notes),
     metadata: normalizeMetadata(input.metadata ?? existing.metadata),
+    accessByAgent: input.accessByAgent ?? existing.accessByAgent,
+    allowedActionsByAgent: input.allowedActionsByAgent ?? existing.allowedActionsByAgent,
+    notifications: input.notifications ?? existing.notifications ?? 'away',
+    contacts: input.contacts ?? existing.contacts ?? [],
+    defaultRecipient: normalizeText(input.defaultRecipient ?? existing.defaultRecipient),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -157,7 +163,7 @@ function getConfigsNormalized(): Record<string, GatewayConnectorExtensionConfig>
       accountId: normalizeText(value.accountId),
       bridgeUrl: normalizeText(value.bridgeUrl),
       notes: normalizeText(value.notes),
-      metadata: normalizeMetadata(value.metadata),
+      metadata: decodeMessagingMetadata(normalizeMetadata(value.metadata)),
       updatedAt: normalizeText(value.updatedAt) ?? new Date().toISOString(),
     };
     normalized[getGatewayConnectorRuntimeKey(merged.id, merged.instanceId)] = merged;
@@ -166,13 +172,19 @@ function getConfigsNormalized(): Record<string, GatewayConnectorExtensionConfig>
 }
 
 function writeConfigs(next: Record<string, GatewayConnectorExtensionConfig>): void {
-  gatewayConnectorExtensionsStore.set('configs', next);
+  gatewayConnectorExtensionsStore.set('configs', Object.fromEntries(
+    Object.entries(next).map(([key,c]) => [key,encodeMessagingConfig(c)]),
+  ));
+}
+
+export function protectLegacyMessagingSecrets() {
+  if (Object.values(getConfigsUnsafe()).some(c=>c && hasUnprotectedMetadata(c))) writeConfigs(getConfigsNormalized());
 }
 
 function getConfigsForConnector(
-  id: GatewayConnectorExtensionId
+  id: GatewayConnectorExtensionId, configs = getConfigsNormalized()
 ): GatewayConnectorExtensionConfig[] {
-  const all = Object.values(getConfigsNormalized())
+  const all = Object.values(configs)
     .filter((config) => config.id === id);
   if (all.length === 0) {
     return [createDefaultConfig(id)];
@@ -217,14 +229,16 @@ export function resolveGatewayConnectorExtensionConfig(input: {
   const byInstanceId = normalizeInstanceId(input.instanceId);
   if (input.instanceId && byInstanceId) {
     const exact = candidateList.find((config) => config.instanceId === byInstanceId);
-    if (exact) return exact;
+    if (!exact || (input.accountId && exact.accountId !== input.accountId)) throw Error('The requested messaging account does not match this instance.');
+    return exact;
   }
   const normalizedAccountId = normalizeText(input.accountId);
   if (normalizedAccountId) {
     const exactAccount = candidateList.find(
       (config) => normalizeText(config.accountId) === normalizedAccountId
     );
-    if (exactAccount) return exactAccount;
+    if (!exactAccount || candidateList.filter(c=>c.accountId === normalizedAccountId).length !== 1) throw Error('Select a unique messaging account.');
+    return exactAccount;
   }
   const defaultConfig = candidateList.find((config) => config.instanceId === DEFAULT_INSTANCE_ID);
   if (defaultConfig) return defaultConfig;
@@ -238,8 +252,9 @@ export function listGatewayConnectorExtensionConfigs(
   if (id) {
     return getConfigsForConnector(id);
   }
+  const snapshot = getConfigsNormalized();
   return GATEWAY_CONNECTOR_EXTENSION_CATALOG.flatMap((definition) =>
-    getConfigsForConnector(definition.id)
+    getConfigsForConnector(definition.id, snapshot)
   );
 }
 

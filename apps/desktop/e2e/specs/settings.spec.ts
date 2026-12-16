@@ -64,6 +64,7 @@ test.describe('Settings Dialog', () => {
     await settingsPage.navigateToSettings();
 
     // Scroll to API key section if needed
+    await settingsPage.openKeyEditor();
     await settingsPage.apiKeyInput.scrollIntoViewIfNeeded();
 
     // Verify API key input is visible
@@ -92,6 +93,7 @@ test.describe('Settings Dialog', () => {
     await settingsPage.navigateToSettings();
 
     // Scroll to API key input
+    await settingsPage.openKeyEditor();
     await settingsPage.apiKeyInput.scrollIntoViewIfNeeded();
 
     // Type in API key input

@@ -1,0 +1,63 @@
+.usage-rates {
+  container-type: inline-size;
+}
+
+.usage-rates .rate-label {
+  display: none;
+}
+
+/* Settings can share the window with the navigation rail even on a wide screen. */
+@container (max-width: 689px) {
+  .usage-rates table {
+    min-width: 0;
+  }
+
+  .usage-rates thead {
+    display: none;
+  }
+
+  .usage-rates tbody,
+  .usage-rates table {
+    display: block;
+  }
+
+  .usage-rates tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+    padding: 4px;
+  }
+
+  .usage-rates tbody th {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .usage-rates tbody th button {
+    width: auto;
+  }
+
+  .usage-rates td:last-child {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .usage-rates input[type='date'] {
+    max-width: 160px;
+  }
+
+  .usage-rates .rate-label {
+    display: block;
+    margin-bottom: 4px;
+  }
+}
+
+@container (max-width: 380px) {
+  .usage-rates tbody tr {
+    grid-template-columns: 1fr;
+  }
+}

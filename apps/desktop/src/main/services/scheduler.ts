@@ -1,5 +1,6 @@
 import Cron from 'croner';
-import type { ScheduledTask, ScheduleConfig } from '@accomplish/shared';
+import { randomUUID } from 'node:crypto';
+import type { ScheduledTask, ScheduleConfig, ScheduleRun } from '@accomplish/shared';
 import { startAgentEngineTask } from '../runtime/agent-engine';
 import { getAgentContext } from './agent-context';
 import {
@@ -31,9 +32,12 @@ function stopJob(scheduleId: string): void {
 
 async function runSchedule(scheduleId: string, reason: 'cron' | 'manual'): Promise<void> {
   const schedule = getSchedule(scheduleId);
-  if (!schedule || !schedule.enabled) return;
+  if (!schedule || (!schedule.enabled && reason === 'cron')) return;
 
-  updateSchedule(scheduleId, { lastRunAt: new Date().toISOString() });
+  const run: ScheduleRun = { id: randomUUID(), trigger: reason, startedAt: new Date().toISOString(), status: 'running' };
+  updateSchedule(scheduleId, { lastRunAt: run.startedAt, runs: [run, ...(schedule.runs ?? [])].slice(0, 50) });
+  let status: ScheduleRun['status'] = 'error';
+  let failure: string | undefined;
 
   try {
     const agentContext = getAgentContext(schedule.agentId);
@@ -49,14 +53,20 @@ async function runSchedule(scheduleId: string, reason: 'cron' | 'manual'): Promi
     );
 
     const result = await completion;
+    status = result.status;
+    if (status === 'error') failure = result.error;
     if (schedule.reuseSession && result.sessionId) {
       updateSchedule(scheduleId, { sessionId: result.sessionId });
     }
   } catch (error) {
+    failure = error instanceof Error ? error.message : String(error);
     console.warn('[Scheduler] Scheduled task failed:', error);
   } finally {
     const job = jobs.get(scheduleId) || null;
-    updateSchedule(scheduleId, { nextRunAt: computeNextRun(job) });
+    const runs = getSchedule(scheduleId)?.runs?.map(item => item.id === run.id
+      ? { ...item, status, finishedAt: new Date().toISOString(), error: failure?.slice(0, 500) }
+      : item);
+    updateSchedule(scheduleId, { runs, nextRunAt: computeNextRun(job) });
   }
 }
 
@@ -73,9 +83,7 @@ function scheduleJob(schedule: ScheduledTask): void {
       timezone: schedule.timezone,
       protect: true,
     },
-    () => {
-      void runSchedule(schedule.id, 'cron');
-    }
+    () => runSchedule(schedule.id, 'cron')
   );
 
   jobs.set(schedule.id, job);
@@ -83,8 +91,16 @@ function scheduleJob(schedule: ScheduledTask): void {
 }
 
 export function initScheduler(): void {
+  registerSchedules(true);
+}
+
+function registerSchedules(startup: boolean): void {
   const schedules = listSchedules();
   for (const schedule of schedules) {
+    if (startup && schedule.runs?.some(run => run.status === 'running')) {
+      updateSchedule(schedule.id, { runs: schedule.runs.map(run =>
+        run.status === 'running' ? { ...run, status: 'interrupted' } : run) });
+    }
     scheduleJob(schedule);
   }
 }
@@ -129,5 +145,5 @@ export function resyncSchedules(): void {
   for (const scheduleId of jobs.keys()) {
     stopJob(scheduleId);
   }
-  initScheduler();
+  registerSchedules(false);
 }

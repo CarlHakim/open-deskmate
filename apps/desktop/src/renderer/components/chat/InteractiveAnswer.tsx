@@ -1,3 +1,4 @@
+import { Compare } from './rich/Compare';
 import { Children, createContext, isValidElement, useContext, type ComponentProps, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { parseInteractiveAnswer } from '@accomplish/shared';
@@ -35,6 +36,7 @@ function Widget({ source, scope }: { source: string; scope: string }) {
     })()}
     {data.type === 'checklist' && <><p className="mb-2 text-xs text-muted-foreground">{(selection.checked || []).length} of {data.items.length} checked</p>{data.items.map((item, index) => <label key={index} className="flex items-start gap-2 py-1"><input type="checkbox" checked={selection.checked?.includes(index) || false} onChange={event => change(key, { checked: event.target.checked ? [...(selection.checked || []), index] : selection.checked?.filter(value => value !== index) })} /><span>{item}</span></label>)}</>}
     {data.type === 'comparison' && <><div className="mb-3 flex gap-2">{(['both', 'before', 'after'] as const).map(view => <button key={view} type="button" className={buttonClass} aria-pressed={(selection.view || 'both') === view} onClick={() => change(key, { view })}>{view === 'both' ? 'Side by side' : view === 'before' ? 'Before' : 'After'}</button>)}</div><div className={`grid gap-3 ${(selection.view || 'both') === 'both' ? 'sm:grid-cols-2' : ''}`}>{(['before', 'after'] as const).filter(side => !selection.view || selection.view === 'both' || selection.view === side).map(side => <div key={side} className="min-w-0 rounded-lg border border-border p-3"><h4 className="mb-2 font-semibold">{side === 'before' ? 'Before' : 'After'}</h4><p className="max-h-80 overflow-auto whitespace-pre-wrap break-words">{data[side] || '(empty)'}</p></div>)}</div></>}
+    {data.type === 'comparison' && <details className="my-2"><summary className="cursor-pointer">Review individual changes</summary><Compare before={data.before} after={data.after} /></details>}
     {data.type !== 'choices' && <p className="mt-3 text-xs text-muted-foreground">Interactive view only. Changes stay in this app session and do not run the agent or modify files.</p>}
     <details className="mt-2 text-xs"><summary className="cursor-pointer">Original data</summary><pre className="max-h-48 overflow-auto whitespace-pre-wrap">{source}</pre></details>
   </section>;

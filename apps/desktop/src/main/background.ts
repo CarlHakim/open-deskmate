@@ -8,9 +8,9 @@ let isQuitting = false;
 
 function getTrayIconPath(): string {
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'icon.png');
+    return path.join(process.resourcesPath, 'icon-mini.png');
   }
-  return path.join(process.env.APP_ROOT || app.getAppPath(), 'resources', 'icon.png');
+  return path.join(process.env.APP_ROOT || app.getAppPath(), 'resources', 'icon-mini.png');
 }
 
 function showMainWindow(): void {

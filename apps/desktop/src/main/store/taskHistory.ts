@@ -34,8 +34,10 @@ export interface StoredTask {
   parentTaskId?: string;
   buildMode?: boolean;
   buildBudgetScopeId?: string;
+  buildRequestId?: string;
   buildBaselineId?: string;
   buildDeliverables?: Task['buildDeliverables'];
+  chatDelivery?: Task['chatDelivery'];
   buildWorkspaceRelativePath?: string;
   miniMaxHistoricalImageSessionResetAt?: string;
 }
@@ -227,9 +229,11 @@ function compactTaskForList(task: StoredTask): StoredTask {
     hiddenFromHistory: task.hiddenFromHistory,
     parentTaskId: task.parentTaskId,
     buildMode: task.buildMode,
+    buildRequestId: task.buildRequestId,
     buildBudgetScopeId: task.buildBudgetScopeId,
     buildBaselineId: task.buildBaselineId,
     buildDeliverables: task.buildDeliverables,
+    chatDelivery: task.chatDelivery,
     buildWorkspaceRelativePath: task.buildWorkspaceRelativePath,
   };
 }
@@ -290,9 +294,11 @@ export function saveTask(task: Task): void {
       hiddenFromHistory: task.hiddenFromHistory,
       parentTaskId: task.parentTaskId,
       buildMode: task.buildMode,
+      buildRequestId: task.buildRequestId,
       buildBudgetScopeId: task.buildBudgetScopeId,
       buildBaselineId: task.buildBaselineId,
       buildDeliverables: task.buildDeliverables,
+    chatDelivery: task.chatDelivery,
       buildWorkspaceRelativePath: task.buildWorkspaceRelativePath,
     };
     const previous = incognitoTasks.get(task.id)?.task;
@@ -315,6 +321,7 @@ export function saveTask(task: Task): void {
       storedTask.startedAt = previous.startedAt ?? storedTask.startedAt;
       storedTask.buildMode = storedTask.buildMode ?? previous.buildMode;
       storedTask.buildBudgetScopeId ??= previous.buildBudgetScopeId;
+      storedTask.buildRequestId ??= previous.buildRequestId;
       storedTask.buildBaselineId ??= previous.buildBaselineId;
       storedTask.buildWorkspaceRelativePath = storedTask.buildWorkspaceRelativePath ?? previous.buildWorkspaceRelativePath;
       storedTask.miniMaxHistoricalImageSessionResetAt =
@@ -350,9 +357,11 @@ export function saveTask(task: Task): void {
     hiddenFromHistory: task.hiddenFromHistory,
     parentTaskId: task.parentTaskId,
     buildMode: task.buildMode,
+    buildRequestId: task.buildRequestId,
     buildBudgetScopeId: task.buildBudgetScopeId,
     buildBaselineId: task.buildBaselineId,
     buildDeliverables: task.buildDeliverables,
+    chatDelivery: task.chatDelivery,
     buildWorkspaceRelativePath: task.buildWorkspaceRelativePath,
     createdAt: task.createdAt,
     startedAt: task.startedAt,
@@ -375,6 +384,7 @@ export function saveTask(task: Task): void {
       activity: mergeTaskActivity(existing.activity, storedTask.activity),
       buildMode: storedTask.buildMode ?? existing.buildMode,
       buildBudgetScopeId: storedTask.buildBudgetScopeId ?? existing.buildBudgetScopeId,
+      buildRequestId: storedTask.buildRequestId ?? existing.buildRequestId,
       buildBaselineId: storedTask.buildBaselineId ?? existing.buildBaselineId,
       buildWorkspaceRelativePath: storedTask.buildWorkspaceRelativePath ?? existing.buildWorkspaceRelativePath,
       miniMaxHistoricalImageSessionResetAt: storedTask.miniMaxHistoricalImageSessionResetAt ?? existing.miniMaxHistoricalImageSessionResetAt,
@@ -554,17 +564,28 @@ export function updateTaskSessionId(taskId: string, sessionId: string): void {
   }
 }
 
-export function updateBuildTaskScope(taskId: string, scope?: string, baseline?: string, attachedFiles?: string[], deliverables?: Task['buildDeliverables']): void {
-  if (!scope && !baseline) return;
+export function updateBuildTaskScope(taskId: string, scope?: string, baseline?: string, attachedFiles?: string[], deliverables?: Task['buildDeliverables'], requestId?: string): void {
+  if (!scope && !baseline && !requestId) return;
   const privateTask = incognitoTasks.get(taskId)?.task;
   const tasks = getCurrentTasks();
   const task = privateTask ?? tasks.find(entry => entry.id === taskId);
   if (!task) return;
   task.buildBudgetScopeId ??= scope;
+  task.buildRequestId = requestId;
   task.buildMode = true;
   task.attachedFiles = attachedFiles;
   task.buildDeliverables = deliverables;
   task.buildBaselineId = baseline;
+  if (!privateTask) schedulePersist([...tasks]);
+}
+
+export function updateChatDelivery(taskId: string, delivery: Task['chatDelivery'], folder: string | undefined): void {
+  const privateTask = incognitoTasks.get(taskId)?.task;
+  const tasks = privateTask ? [] : getCurrentTasks();
+  const task = privateTask ?? tasks.find(entry => entry.id === taskId);
+  if (!task || !delivery && !task.chatDelivery) return;
+  task.chatDelivery = delivery;
+  if (delivery?.files?.length && folder) task.workingDirectory = folder;
   if (!privateTask) schedulePersist([...tasks]);
 }
 

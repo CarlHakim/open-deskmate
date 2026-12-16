@@ -32,6 +32,21 @@ import type {
 
 // Mock electron module
 vi.mock('@main/services/harness-lab/task-version', () => ({ resolveBuildHarnessForTask: vi.fn() }));
+const recovery = vi.hoisted(() => ({
+  bind: vi.fn(),
+  pendingQuality: vi.fn<() => string[]>(), recordQuality: vi.fn(),
+  state: vi.fn<() => { ambiguous: string[]; failedChecks: string[] }>(),
+  runtimeEffects: vi.fn<() => string[]>(),
+  review: vi.fn<() => string | undefined>(), recheck: vi.fn<() => string | undefined>(), ready: vi.fn(), held: vi.fn(), record: vi.fn(),
+}));
+vi.mock('@main/opencode/build-action-recovery', async original => ({
+  ...await original<typeof import('@main/opencode/build-action-recovery')>(),
+  bindBuildRecoverySession: recovery.bind,
+  pendingQualityChecks: recovery.pendingQuality, recordQualityChecks: recovery.recordQuality,
+  loadBuildRecoveryState: recovery.state, pendingBuildActionReview: recovery.review, pendingBuildCheckRecheck: recovery.recheck,
+  runtimeEffects: recovery.runtimeEffects,
+  buildRecoveryGuardReady: recovery.ready, wasBuildActionHeld: recovery.held, recordBuildShellOutcome: recovery.record,
+}));
 const mockApp = {
   isPackaged: false,
   getAppPath: vi.fn(() => '/mock/app/path'),
@@ -196,6 +211,16 @@ describe('OpenCode Adapter Module', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    recovery.bind.mockReset();
+    recovery.pendingQuality.mockReset().mockReturnValue([]);
+    recovery.recordQuality.mockReset();
+    recovery.state.mockReset().mockReturnValue({ ambiguous: [], failedChecks: [] });
+    recovery.runtimeEffects.mockReset().mockReturnValue([]);
+    recovery.review.mockReset();
+    recovery.recheck.mockReset();
+    recovery.ready.mockReset().mockReturnValue(true);
+    recovery.held.mockReset().mockReturnValue(false);
+    recovery.record.mockReset();
     mockFs.readFileSync.mockImplementation((file: string) => {
       const write = mockFs.writeFileSync.mock.calls.findLast(([path]) => path === file);
       return write?.[1] ?? '';
@@ -293,6 +318,20 @@ describe('OpenCode Adapter Module', () => {
     });
 
     describe('startTask()', () => {
+      it.each([
+        { buildMode: false, buildRecoveryFromSessionId: 'prior', sessionId: undefined, expected: undefined },
+        { buildMode: true, buildRecoveryFromSessionId: undefined, sessionId: undefined, expected: undefined },
+        { buildMode: true, buildRecoveryFromSessionId: 'prior', sessionId: 'existing', expected: undefined },
+        { buildMode: true, buildRecoveryFromSessionId: 'prior', sessionId: undefined, expected: 'prior' },
+      ])('uses the trusted recovery source only on a fresh Build runner ($buildMode, $sessionId, $buildRecoveryFromSessionId)', async ({ expected, ...config }) => {
+        vi.stubEnv('OPENDESKMATE_BUILD_RECOVERY_FROM_SESSION', 'inherited-unrelated-session');
+        try {
+          await new OpenCodeAdapter().startTask({ prompt: 'Continue', taskId: 'desktop-task', ...config });
+          const args = mockPtySpawn.mock.lastCall as unknown as [string, string[], { env: NodeJS.ProcessEnv }];
+          expect(args[2].env.OPENDESKMATE_BUILD_RECOVERY_FROM_SESSION).toBe(expected);
+        } finally { vi.unstubAllEnvs(); }
+      });
+
       it('should spawn PTY process with correct arguments', async () => {
         // Arrange
         const adapter = new OpenCodeAdapter('test-task');
@@ -548,6 +587,63 @@ describe('OpenCode Adapter Module', () => {
         } finally { pending.mockRestore(); adapter.dispose(); }
       });
 
+      it('accepts a standalone raster answer and ignores referenced input files or remote URLs', async () => {
+        const adapter = new OpenCodeAdapter(), complete = vi.fn(), message = vi.fn();
+        adapter.on('complete', complete).on('message', message);
+        const file = { type: 'file', mime: 'image/png', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB' };
+        try {
+          await adapter.startTask({ prompt: 'Generate an image', sessionId: 'image-session' });
+          for (const part of [{ ...file, source: { path: 'input.png' } }, { ...file, url: 'https://example.com/image.png' }, file]) {
+            emitCliData(JSON.stringify({ type: 'file', sessionID: 'image-session', part }) + '\n');
+          }
+          emitCliData(JSON.stringify({ type: 'step_finish', sessionID: 'image-session', part: { id: 'finish', reason: 'stop' } }) + '\n');
+          emitCliExit(0);
+          expect(message.mock.calls.filter(([frame]) => frame.type === 'file')).toHaveLength(1);
+          expect(complete).toHaveBeenCalledWith(expect.objectContaining({ status: 'success' }));
+        } finally { adapter.dispose(); }
+      });
+
+      it('recovers the stored Build reply when the live stream ends at a tool and the full session is too large to export', async () => {
+        const { DatabaseSync } = await import('node:sqlite');
+        const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+        const path = await import('node:path');
+        const { tmpdir } = await import('node:os');
+        const { spawnSync } = await import('child_process');
+        const dir = fs.mkdtempSync(path.join(tmpdir(), 'build-final-answer-'));
+        const file = path.join(dir, 'opencode.db');
+        vi.stubEnv('OPENCODE_DB', file);
+        const db = new DatabaseSync(file);
+        try {
+          const adapter = new OpenCodeAdapter(), complete = vi.fn(), message = vi.fn();
+          adapter.on('complete', complete).on('message', message);
+          await adapter.startTask({prompt:'Verify the preview',sessionId:'build',buildMode:true});
+          const now = Date.now();
+          db.exec('CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT); CREATE TABLE part (id TEXT, session_id TEXT, message_id TEXT, data TEXT)');
+          const insert = db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)');
+          insert.run('u','build',now,JSON.stringify({role:'user',time:{created:now}}));
+          insert.run('a','build',now,JSON.stringify({role:'assistant',parentID:'u',time:{created:now}}));
+          const part = db.prepare('INSERT INTO part VALUES (?, ?, ?, ?)');
+          part.run('image','build','older',JSON.stringify({type:'tool',state:{output:'x'.repeat(2 ** 21)}}));
+          part.run('reply','build','a',JSON.stringify({type:'text',text:'Verified the preview.'}));
+          part.run('step','build','a',JSON.stringify({type:'step-finish',reason:'stop'}));
+          emitCliData(JSON.stringify({type:'step_finish',sessionID:'build',part:{id:'tool-end',reason:'tool-calls'}})+'\n');
+          emitCliExit(0);
+          expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'success',replyReceipt:expect.objectContaining({source:'session-database'})}));
+          expect(message).toHaveBeenCalledWith(expect.objectContaining({type:'text',part:expect.objectContaining({text:'Verified the preview.'})}));
+          expect(vi.mocked(spawnSync).mock.calls.some(([,args]) => Array.isArray(args) && args.includes('export'))).toBe(false);
+        } finally { db.close(); vi.unstubAllEnvs(); fs.rmSync(dir,{recursive:true,force:true}); }
+      });
+
+      it.each(['tool-calls', 'stop'])('requests bounded continuation when a completed read has no saved final reply (%s)', async reason => {
+        const adapter = new OpenCodeAdapter(), complete = vi.fn();
+        adapter.on('complete',complete);
+        await adapter.startTask({prompt:'Summarize the result',sessionId:'build',buildMode:true});
+        emitCliData(JSON.stringify({type:'tool_use',sessionID:'build',part:{tool:'read',id:'read',state:{status:'completed',input:{filePath:'result.txt'},output:'done'}}})+'\n');
+        emitCliData(JSON.stringify({type:'step_finish',sessionID:'build',part:{id:'last-step',reason}})+'\n');
+        emitCliExit(0);
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'interrupted',sessionId:'build',buildCheckRepair:true,buildRepairKey:'missing-final-reply'}));
+      });
+
       it('reports each step once, including usage recovered with the final response', async () => {
         const { spawnSync } = await import('child_process');
         const adapter = new OpenCodeAdapter();
@@ -793,6 +889,88 @@ describe('OpenCode Adapter Module', () => {
         expect(completeEvents[0].status).toBe('success');
       });
 
+      it.each([false, true])('requires a valid result for the original Build check after repair (repaired=%s)', async repaired => {
+        const adapter = new OpenCodeAdapter();
+        const completed = vi.fn();
+        adapter.on('complete', completed);
+        await adapter.startTask({ prompt: 'Run the project checks', buildMode: true });
+        function receipt(id: string, kind: string, valid: boolean) {
+          const output = valid ? JSON.stringify({status:'success',checks:[{kind,status:'success'}]}) : '{}';
+          emitCliData(JSON.stringify({type:'tool_use', part:{id,sessionID:'session-1',messageID:'m',type:'tool',callID:id,
+            tool:'build-runtime-tools_run_quality_checks',state:{status:'completed',input:{kinds:[kind]},output}}}) + '\n');
+        }
+        receipt('broken', 'test', false);
+        receipt('different', 'lint', true);
+        if (repaired) receipt('verified', 'test', true);
+        emitCliData(JSON.stringify({type:'text',part:{id:'reply',sessionID:'session-1',messageID:'m',type:'text',text:'All done'}}) + '\n');
+        emitCliExit(0);
+        expect(completed).toHaveBeenCalledWith(expect.objectContaining({status: repaired ? 'success' : 'interrupted'}));
+      });
+
+      it.each(['split','terminal'])('preserves a failed in-memory check when an earlier %s check reports success late', async mode => {
+        const adapter = new OpenCodeAdapter(), complete = vi.fn();
+        adapter.on('complete',complete);
+        const privateSession = await import('@main/runtime/private-session');
+        vi.spyOn(privateSession, 'privateSessionDirectory').mockReturnValue('/mock/private');
+        vi.spyOn(privateSession, 'privateSessionEnvironment').mockReturnValue({});
+        await adapter.startTask({prompt:'Run checks',buildMode:true,privacyMode:'incognito',sessionId:'session-1'});
+        const tool='build-runtime-tools_run_quality_checks', input={kinds:['test']};
+        const emit = (value:unknown) => emitCliData(JSON.stringify(value)+'\n');
+        const output=JSON.stringify({status:'success',checks:[{kind:'test',status:'success'}]});
+        if (mode === 'split') emit({type:'tool_call',part:{id:'slow',tool,input}});
+        emit({type:'tool_use',part:{id:'broken',tool,callID:'broken',time:{start:10,end:15},state:{status:'completed',input,output:'{}'}}});
+        if (mode === 'split') emit({type:'tool_result',part:{toolCallID:'slow',output,isError:false}});
+        else emit({type:'tool_use',part:{id:'slow',tool,callID:'slow',time:{start:5,end:20},state:{status:'completed',input,output}}});
+        emit({type:'text',part:{id:'reply',sessionID:'session-1',messageID:'m',type:'text',text:'Done'}});
+        emitCliExit(0);
+        expect(complete).toHaveBeenCalledWith(expect.objectContaining({status:'interrupted',buildCheckRepair:true,buildPendingChecks:['test'],error:expect.stringContaining('passing result')}));
+        const repair = new OpenCodeAdapter(), verified = vi.fn();
+        repair.on('complete', verified);
+        await repair.startTask({prompt:'Repair and verify',buildMode:true,privacyMode:'incognito',sessionId:'session-1'}, true, complete.mock.calls[0][0].buildPendingChecks);
+        if (mode === 'split') emit({type:'tool_use',part:{id:'fresh',tool,callID:'fresh',state:{status:'completed',input,output}}});
+        emit({type:'text',part:{text:'Finished'}});
+        emitCliExit(0);
+        expect(verified).toHaveBeenCalledWith(expect.objectContaining({status:mode === 'split' ? 'success':'interrupted'}));
+        expect(recovery.recordQuality).not.toHaveBeenCalled();
+      });
+
+      it('does not record a check held before execution as a project failure', async () => {
+        const adapter = new OpenCodeAdapter();
+        const completed = vi.fn();
+        adapter.on('complete', completed);
+        await adapter.startTask({ prompt: 'Check the project', buildMode: true, sessionId: 'checks' });
+        recovery.held.mockImplementation((_dir, _session, id) => id === 'refused');
+        const emit = (event: object) => emitCliData(JSON.stringify(event) + '\n');
+        emit({ type: 'tool_use', part: { tool: 'mcp__build-runtime-tools__run_quality_checks', id: 'check-part', callID: 'refused',
+          state: { status: 'error', input: { detailed: true }, error: 'Build held this tool before execution.' } } });
+        expect(recovery.held).toHaveBeenCalledWith(expect.any(String), 'checks', 'refused');
+        expect(recovery.recordQuality).not.toHaveBeenCalled();
+        emit({ type: 'text', part: { text: 'I verified the repaired project.' } });
+        emitCliExit(0);
+        expect(completed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'success' }));
+      });
+
+      it.each(['action-effects', 'failed-check'] as const)('sends %s back to the model before addressing the outstanding quality check', async kind => {
+        const adapter = new OpenCodeAdapter();
+        const completed = vi.fn();
+        adapter.on('complete', completed);
+        await adapter.startTask({ prompt: 'Fix and verify', buildMode: true, sessionId: 'checks' });
+        const emit = (event: object) => emitCliData(JSON.stringify(event) + '\n');
+        emit({ type: 'tool_use', part: { tool: 'build-runtime-tools_run_quality_checks', id: 'quality-check',
+          state: { status: 'completed', input: { kinds: ['lint'] }, output: '{}' } } });
+        expect(recovery.recordQuality).toHaveBeenCalledWith(expect.any(String), 'checks', 'quality-check', ['lint'], []);
+        recovery.pendingQuality.mockReturnValue(['lint']);
+        recovery.state.mockReturnValue(kind === 'action-effects' ? { ambiguous: ['effect'], failedChecks: [] } : { ambiguous: [], failedChecks: ['failed'] });
+        recovery.review.mockReturnValue('review');
+        recovery.recheck.mockReturnValue('review');
+        emit({ type: 'text', part: { text: 'I inspected the issue.' } });
+        emit({ type: 'step_finish', part: { reason: 'stop' } });
+        emitCliExit(0);
+        expect(completed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'interrupted', buildCheckRepair: true, buildRepairKey: expect.any(String) }));
+        if (kind === 'failed-check') expect(completed.mock.calls[0][0].buildRecoveryReview).toEqual({ kind, id: 'review' });
+        else expect(completed.mock.calls[0][0]).not.toHaveProperty('buildRecoveryReview');
+      });
+
       it('reports an empty fresh run as an error, not success', async () => {
         const adapter = new OpenCodeAdapter();
         const complete = vi.fn();
@@ -803,6 +981,24 @@ describe('OpenCode Adapter Module', () => {
         emitCliExit(0);
         expect(complete).not.toHaveBeenCalled();
         expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('without a reply') }));
+      });
+
+      it('recognizes a different successful edit as recovery progress for the same failing check', async () => {
+        const keys = [];
+        for (const [index, content] of ['first fix', 'first fix', 'different fix'].entries()) {
+          const adapter = new OpenCodeAdapter(), complete = vi.fn();
+          adapter.on('complete', complete);
+          await adapter.startTask({prompt:'Fix lint',buildMode:true,sessionId:'same-check'});
+          recovery.state.mockReturnValue({ambiguous:[],failedChecks:['lint']});
+          const emit = (event:object) => emitCliData(JSON.stringify(event) + '\n');
+          emit({type:'tool_use',part:{id:'edit-' + index,tool:'write',state:{status:'completed',input:{filePath:'answer.ts',content},output:'Written'}}});
+          emit({type:'text',part:{text:'Finished the edit'}});
+          emitCliExit(0);
+          keys.push(complete.mock.calls[0][0].buildRepairKey);
+        }
+        expect(keys[0]).toMatch(/^[a-f0-9]{64}$/);
+        expect(keys[1]).toBe(keys[0]);
+        expect(keys[2]).not.toBe(keys[0]);
       });
 
       it('keeps diagnostic CLI output separate from a real assistant answer', async () => {
@@ -832,6 +1028,201 @@ describe('OpenCode Adapter Module', () => {
         expect(complete).toHaveBeenCalledTimes(1);
       });
 
+      it('keeps the failed receipt and continues model recovery when the agent reports completion prematurely', async () => {
+        const adapter = new OpenCodeAdapter();
+        const complete = vi.fn(), progress = vi.fn(), message = vi.fn();
+        adapter.on('complete', complete).on('progress', progress).on('message', message);
+        await adapter.startTask({ prompt: 'Apply the changes', buildMode: true, sessionId: 'original' });
+        const start = vi.spyOn(adapter,'startTask');
+        const emit = (event: object) => emitCliData(JSON.stringify(event) + '\n');
+        recovery.record.mockImplementation(() => recovery.state.mockReturnValue({ ambiguous: ['effect-a'], failedChecks: [] }));
+        recovery.review.mockReturnValue('review-a');
+        const frame = { type: 'tool_use', part: { tool: 'bash', id: 'shell-part', callID: 'c1',
+          state: { status: 'completed', input: { command: 'apply-changes' }, metadata: { exit: 2 }, output: 'partially applied' } } };
+        emit(frame);
+        emit(frame);
+        expect(message).toHaveBeenCalledWith(expect.objectContaining({part:expect.objectContaining({state:expect.objectContaining({output:'partially applied'})})}));
+        expect(progress.mock.calls.filter(([p]) => p.stage === 'tool-recovery')).toHaveLength(1);
+        expect(complete).not.toHaveBeenCalled();
+        expect(mockPtyInstance.killed).toBe(false);
+        emit({type:'tool_use',part:{tool:'read',id:'read-a',state:{status:'completed',input:{filePath:'result.txt'},output:'Partial output'}}});
+        // A legacy duplicate of the original terminal frame can use the part ID.
+        emit({type:'tool_result',part:{toolCallID:'shell-part',isError:true,output:'partially applied'}});
+        emit({type:'text',part:{text:'I inspected the partial output.'}});
+        emit({type:'step_finish',part:{id:'finish',reason:'stop'}});
+        emitCliExit(0);
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'interrupted',buildCheckRepair:true,error:expect.stringContaining('take a different action')}));
+        expect(complete.mock.calls[0][0]).not.toHaveProperty('buildRecoveryReview');
+        expect(start).not.toHaveBeenCalled();
+      });
+
+      it('uses the shell arguments from a split call and trusts its failure flag without guessing an exit code', async () => {
+        const adapter = new OpenCodeAdapter(), complete=vi.fn();
+        adapter.on('complete',complete);
+        await adapter.startTask({prompt:'Inspect output',buildMode:true,sessionId:'split'});
+        const input = { command:'update-index' };
+        const emit = (event: object) => emitCliData(JSON.stringify(event) + '\n');
+        recovery.record.mockImplementation(() => recovery.state.mockReturnValue({ambiguous:['call-effect'],failedChecks:[]}));
+        emit({type:'tool_call',part:{id:'call',tool:'bash',input}});
+        emit({type:'tool_result',part:{toolCallID:'call',isError:true,output:'failed'}});
+        expect(recovery.record).toHaveBeenCalledWith(expect.any(String),'split','call','bash',input,{status:'error',exitCode:undefined});
+        expect(complete).not.toHaveBeenCalled();
+        emitCliExit(0);
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'interrupted'}));
+      });
+
+      it.each([false,true])('accepts a failed check only when its admitted rerun clears the original receipt (verified=%s)', async verified => {
+        const adapter = new OpenCodeAdapter(), complete=vi.fn();
+        adapter.on('complete',complete);
+        await adapter.startTask({prompt:'Fix the failing check',buildMode:true,sessionId:'checks'});
+        recovery.recheck.mockReturnValue('recheck-test');
+        recovery.record.mockImplementation((_dir,_session,_call,_tool,input,outcome) => {
+          if (input.command === 'npm test') recovery.state.mockReturnValue({ambiguous:[],failedChecks:outcome.exitCode === 0 ? [] : ['test-key']});
+        });
+        const shell = (id:string,command:string,exit:number) => emitCliData(JSON.stringify({type:'tool_use',
+          part:{id,tool:'bash',state:{status:'completed',input:{command},metadata:{exit},output:exit ? 'test failed' : 'OK'}}})+'\n');
+        shell('start','npm test',1);
+        expect(complete).not.toHaveBeenCalled();
+        shell('next',verified ? 'npm test' : 'pwd',0);
+        emitCliData(JSON.stringify({type:'text',part:{text:'Checked the output.'}})+'\n');
+        emitCliData(JSON.stringify({type:'step_finish',part:{reason:'end_turn'}})+'\n');
+        emitCliExit(0);
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:verified ? 'success':'interrupted'}));
+        if (!verified) expect(complete.mock.calls[0][0].buildRecoveryReview).toEqual({id:'recheck-test',kind:'failed-check'});
+      });
+
+      it('requests an automatic inspection if the model finishes with an uncertain preview restart', async () => {
+        const adapter = new OpenCodeAdapter(), complete = vi.fn();
+        adapter.on('complete', complete);
+        await adapter.startTask({ prompt: 'Restart the preview', buildMode: true, sessionId: 'runtime' });
+        recovery.state.mockReturnValue({ ambiguous: ['restart'], failedChecks: [] });
+        recovery.runtimeEffects.mockReturnValue(['restart']);
+        emitCliData(JSON.stringify({ type: 'text', part: { text: 'Attempted restart.' } }) + '\n');
+        emitCliData(JSON.stringify({ type: 'step_finish', part: { reason: 'stop' } }) + '\n');
+        emitCliExit(0);
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'interrupted', buildCheckRepair: true, error: expect.stringContaining('get_runtime_status') }));
+        expect(complete.mock.calls[0][0].buildRecoveryReview).toBeUndefined();
+      });
+
+      it('allows a search with no matches to finish with an answer', async () => {
+        const adapter = new OpenCodeAdapter(), complete=vi.fn();
+        adapter.on('complete',complete);
+        await adapter.startTask({prompt:'Check the report',buildMode:true,sessionId:'diagnostic'});
+        emitCliData(JSON.stringify({type:'tool_use',part:{id:'one',tool:'bash',
+          state:{status:'completed',input:{command:'grep needle file.txt'},metadata:{exit:1},output:''}}})+'\n');
+        emitCliData(JSON.stringify({type:'text',part:{text:'The report contains no matches.'}})+'\n');
+        emitCliData(JSON.stringify({type:'step_finish',part:{reason:'stop'}})+'\n');
+        emitCliExit(0);
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'success'}));
+      });
+
+      it('keeps native error diagnostics visible when a failed shell action has no persisted receipt', async () => {
+        const adapter = new OpenCodeAdapter(), complete=vi.fn(), message=vi.fn();
+        adapter.on('complete',complete).on('message',message);
+        await adapter.startTask({prompt:'Run script',buildMode:true,sessionId:'unsaved'});
+        emitCliData(JSON.stringify({type:'tool_use',part:{id:'partial',tool:'bash',state:{
+          status:'error',input:{command:'change'},error:'Script interrupted during write'}}})+'\n');
+        expect(message).toHaveBeenCalledWith(expect.objectContaining({part:expect.objectContaining({state:expect.objectContaining({output:'Script interrupted during write'})})}));
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'interrupted'}));
+        expect(complete.mock.calls[0][0].buildRecoveryReview).toBeUndefined();
+        emitCliExit(0);
+      });
+
+      it('keeps regular Chat shell failures off the Build recovery path', async () => {
+        const adapter = new OpenCodeAdapter(), complete=vi.fn();
+        adapter.on('complete',complete);
+        await adapter.startTask({prompt:'Inspect these results',sessionId:'regular'});
+        emitCliData(JSON.stringify({type:'tool_use',part:{id:'chat-command',tool:'bash',
+          state:{status:'completed',input:{command:'check'},metadata:{exit:1},output:'failed'}}})+'\n');
+        emitCliData(JSON.stringify({type:'text',part:{text:'The command failed.'}})+'\n');
+        emitCliExit(0);
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'success'}));
+        expect(recovery.record).not.toHaveBeenCalled();
+        expect(recovery.state).not.toHaveBeenCalled();
+      });
+
+      it('does not execute recovery or interrupt on a guard-held edit and keeps the original effect open', async () => {
+        const adapter = new OpenCodeAdapter(), complete=vi.fn();
+        adapter.on('complete',complete);
+        await adapter.startTask({prompt:'Continue inspection',buildMode:true,sessionId:'prior'});
+        recovery.state.mockReturnValue({ambiguous:['previous-effect'],failedChecks:[]});
+        recovery.review.mockReturnValue('previous-review');
+        recovery.held.mockReturnValue(true);
+        emitCliData(JSON.stringify({type:'tool_use',part:{id:'refused',tool:'edit',state:{status:'error',input:{filePath:'unread.txt'}}}})+'\n');
+        expect(complete).not.toHaveBeenCalled();
+        expect(mockPtyInstance.killed).toBe(false);
+        emitCliData(JSON.stringify({type:'text',part:{text:'The previous operation still needs review.'}})+'\n');
+        emitCliExit(0);
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'interrupted',buildCheckRepair:true}));
+        expect(complete.mock.calls[0][0]).not.toHaveProperty('buildRecoveryReview');
+      });
+
+      it.each(['combined','split'])('inspects an invalid Workboard read without pausing, but holds an unconfirmed Workboard edit (%s)',async format=>{
+        const adapter=new OpenCodeAdapter(), complete=vi.fn();
+        adapter.on('complete',complete);
+        await adapter.startTask({prompt:'Check and update a work item',buildMode:true,sessionId:'board'});
+        const emit=(event:object)=>emitCliData(JSON.stringify(event)+'\n');
+        const malformed=(action:string)=>{
+          const tool='node-tools_workboard_'+action, call='call-'+action, part='part-'+action, input={itemId:'card'};
+          if (format==='combined') emit({type:'tool_use',part:{id:part,callID:call,tool,state:{status:'completed',input,output:'{}'}}});
+          else {
+            emit({type:'tool_use',part:{id:part,callID:call,tool,state:{status:'running',input}}});
+            emit({type:'tool_result',part:{id:part,toolCallID:call,output:'{}'}});
+          }
+        };
+        malformed('show');
+        expect(complete).not.toHaveBeenCalled();
+        malformed('update');
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'interrupted',error:expect.stringContaining('workboard_update')}));
+      });
+
+      it.each(['before a native frame', 'after the first native frame'])('keeps the previous Build review when replacing the runner %s', async timing => {
+        const adapter = new OpenCodeAdapter(), complete = vi.fn();
+        adapter.on('complete', complete);
+        await adapter.startTask({ prompt: 'Continue', taskId: 'same-task', buildMode: true, buildRecoveryFromSessionId: 'previous' });
+        const gotNative = timing === 'after the first native frame';
+        if (gotNative) {
+          for (const native of ['replacement', 'replacement', 'unrelated']) {
+            emitCliData(JSON.stringify({ type: 'text', sessionID: native, part: { text: 'Task status' } }) + '\n');
+          }
+          expect(recovery.bind).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'previous', 'replacement');
+        }
+        recovery.state.mockReturnValue({ ambiguous: [], failedChecks: ['failed-unit'] });
+        recovery.recheck.mockReturnValue('original-check-review');
+        emitCliExit(0);
+        expect(recovery.state).toHaveBeenCalledWith(expect.any(String), gotNative ? 'replacement' : 'previous');
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'interrupted',
+          sessionId: gotNative ? 'replacement' : 'previous', buildRecoveryReview: { id: 'original-check-review', kind: 'failed-check' } }));
+      });
+
+      it('retains the previous identity and interrupts when the replacement already belongs to another recovery history', async () => {
+        const adapter = new OpenCodeAdapter(), complete = vi.fn();
+        adapter.on('complete', complete);
+        await adapter.startTask({ prompt: 'Continue', taskId: 'same-task', buildMode: true, buildRecoveryFromSessionId: 'previous' });
+        recovery.bind.mockImplementation(() => { throw new Error('conflicting binding'); });
+        emitCliData(JSON.stringify({ type: 'text', sessionID: 'conflict', part: { text: 'Done' } }) + '\n');
+        emitCliExit(0);
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'interrupted', sessionId: 'previous' }));
+        expect(mockPtyInstance.kill).toHaveBeenCalledOnce();
+      });
+
+      it('preserves a late failed terminal frame after stop, including when a split result uses the native part ID', async () => {
+        const adapter = new OpenCodeAdapter(), complete=vi.fn();
+        adapter.on('complete',complete);
+        await adapter.startTask({prompt:'Continue',buildMode:true,sessionId:'late'});
+        recovery.record.mockImplementation(() => recovery.state.mockReturnValue({ambiguous:['late-effect'],failedChecks:[]}));
+        recovery.review.mockReturnValue('late-review');
+        const emit = (event: object) => emitCliData(JSON.stringify(event)+'\n');
+        emit({type:'tool_use',part:{id:'part',callID:'call',tool:'bash',state:{status:'running',input:{command:'change'}}}});
+        emit({type:'step_finish',part:{reason:'stop'}});
+        emit({type:'tool_result',part:{toolCallID:'part',isError:true,output:'partially applied'}});
+        emit({type:'text',part:{text:'The action was attempted.'}});
+        emitCliExit(0);
+        expect(recovery.record).toHaveBeenCalledWith(expect.any(String),'late','call','bash',{command:'change'},expect.objectContaining({status:'error'}));
+        expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'interrupted',buildCheckRepair:true}));
+        expect(complete.mock.calls[0][0]).not.toHaveProperty('buildRecoveryReview');
+      });
+
       it.each([false, true])('recovers an empty resumed run once with its context (empty recovery: %s)', async (emptyRecovery) => {
         const adapter = new OpenCodeAdapter();
         const complete = vi.fn();
@@ -859,7 +1250,7 @@ describe('OpenCode Adapter Module', () => {
         });
         emitCliExit(0);
         await vi.waitFor(() => expect(mockPtySpawn).toHaveBeenCalledTimes(2));
-        expect(start).toHaveBeenCalledExactlyOnceWith({ ...config, sessionId: undefined }, true);
+        expect(start).toHaveBeenCalledExactlyOnceWith({ ...config, sessionId: undefined, buildRecoveryFromSessionId: config.sessionId }, true);
         expect(generateOpenCodeConfig).toHaveBeenLastCalledWith(expect.objectContaining({
           systemPromptAppend: config.systemPromptAppend,
         }));

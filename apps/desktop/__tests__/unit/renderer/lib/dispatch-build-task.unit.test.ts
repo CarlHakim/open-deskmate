@@ -10,8 +10,9 @@ it('uses the new request outputs on a follow-up and the original outputs on a re
   expect(api.startTask).toHaveBeenLastCalledWith(expect.objectContaining({ buildDeliverables }));
   await dispatchBuildTask(api, { ...run, buildDeliverables: [], resume: { sessionId: 'model', taskId: 'task' } });
   expect(api.resumeSession.mock.lastCall?.at(-1)).not.toHaveProperty('buildDeliverables');
+  expect(api.resumeSession.mock.lastCall?.at(-1)).toMatchObject({ newBuildRequest: true });
   await dispatchBuildTask(api, { ...run, buildDeliverables: [], budgetPausedTask: { id: 'task', sessionId: 'model', prompt: run.prompt, buildDeliverables } });
-  expect(api.resumeSession.mock.lastCall?.at(-1)).toMatchObject({ buildDeliverables, buildBaselineId: 'checkpoint' });
+  expect(api.resumeSession.mock.lastCall?.at(-1)).toMatchObject({ newBuildRequest: false, buildDeliverables, buildBaselineId: 'checkpoint' });
 });
 
 it('keeps new runs, resumed turns and automatic repair on the same history allowance', async () => {

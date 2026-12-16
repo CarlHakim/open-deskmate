@@ -1,3 +1,5 @@
+import { deleteGatewaySession, getGatewaySession, getGatewaySessionByTaskId } from '../store/gatewaySessions';
+import { previousMessagingReport, withMessagingReply, type MessagingReply } from '../services/messaging-reply-context';
 import { privateSessionLog } from './private-session';
 import type {
   Task,
@@ -23,7 +25,8 @@ import {
   evaluateInteractivePermissionPolicy,
 } from '../permissions/policy-engine';
 import { recordPermissionPolicyAuditEntry } from '../permissions/policy-store';
-import { composeAgentSystemPromptAppend, getAgentContext } from '../services/agent-context';
+import { inspectOpenCodeSessionIntegrity } from '../opencode/session-integrity';
+import { composeAgentSystemPromptAppend, getAgentContext, resolveSelectedModelForTask } from '../services/agent-context';
 import { buildMemoryFlushPrompt, initSessionLog } from '../services/memory';
 import { assertOllamaReadyForAgent } from '../services/ollama-runtime';
 import { preparePayloadForSend } from '../services/context/prepare-payload';
@@ -159,6 +162,8 @@ export interface DispatchTaskOptions {
   source?: 'schedule' | 'webhook' | 'manual' | 'gateway' | 'heartbeat' | 'workboard';
   sessionKey?: string;
   route?: GatewayRouteContext;
+  messagingReply?: MessagingReply;
+  continueMessagingTask?: boolean;
   resume?: {
     workingDirectory?: string;
     attachedFiles?: string[];
@@ -169,6 +174,8 @@ export interface DispatchTaskOptions {
     buildBudgetScopeId?: string;
     buildBaselineId?: string;
     buildDeliverables?: TaskConfig['buildDeliverables'];
+    chatDelivery?: TaskConfig['chatDelivery'];
+    resumeChatDelivery?: boolean;
     toolsetOverrideIds?: import('@accomplish/shared').ToolsetId[];
     deferredToolDiscoveryOverride?: boolean;
   };
@@ -215,7 +222,11 @@ export async function dispatchTask(
   const privateChat = patchedConfig.privacyMode === 'incognito';
   if (privateChat) delete patchedConfig.sessionId;
   const sessionFilePath = privateChat ? privateSessionLog(taskId) : initSessionLog(agentContext.agentId, taskId);
-  const previousTask = privateChat ? undefined : getLatestTask(agentContext.agentId);
+  const continuing = options?.source === 'gateway' && !!gatewaySessionKey && options.continueMessagingTask === true;
+  if (continuing && (privateChat || !getTask(taskId, agentContext.agentId))) {
+    throw Error('This messaging conversation is no longer available.');
+  }
+  const previousTask = privateChat || options?.source === 'gateway' ? undefined : getLatestTask(agentContext.agentId);
   maybeReuseWarmSession({
     config,
     taskId,
@@ -244,12 +255,26 @@ export async function dispatchTask(
 
   const retrievedText = await buildRetrievedAttachmentText(patchedConfig.attachedFiles);
 
+  if (continuing && patchedConfig.sessionId) {
+    const model = resolveSelectedModelForTask(taskId, agentContext.agentId);
+    const session = inspectOpenCodeSessionIntegrity(patchedConfig.sessionId, model?.provider, workingDirectory);
+    if (!session.healthy || session.replayHistory) delete patchedConfig.sessionId;
+  }
+  // Include only the conversation's sent message in the model's user turn.
+  // Routing, permission handling and the task history retain the actual reply.
+  const reference = options?.messagingReply ??
+    (continuing && !patchedConfig.sessionId ? previousMessagingReport(taskId) : undefined);
+  const modelPrompt = options?.source === 'gateway' && !privateChat
+    ? withMessagingReply(effectivePrompt, reference)
+    : effectivePrompt;
   const prepared = await preparePayloadForSend({
     agentId: agentContext.agentId,
     taskId,
     sessionFilePath,
     privacyMode: patchedConfig.privacyMode,
+    gatewayConversation: options?.source === 'gateway',
     userMessage: effectivePrompt,
+    ...(modelPrompt !== effectivePrompt && { modelUserMessage: modelPrompt }),
     retrievedText,
     baseSystemPromptAppend,
     toolsetOverrideIds: patchedConfig.toolsetOverrideIds,
@@ -265,16 +290,19 @@ export async function dispatchTask(
 
   const validatedConfig: TaskConfig = {
     ...patchedConfig,
-    prompt: effectivePrompt,
+    prompt: modelPrompt,
     taskId,
     agentId: agentContext.agentId,
     workingDirectory,
     systemPromptAppend: prepared.systemPromptAppend,
+    ...(continuing && { resumeSystemPromptAppend: prepared.resumeSystemPromptAppend }),
     toolsetOverrideIds: patchedConfig.toolsetOverrideIds,
     deferredToolDiscoveryOverride: patchedConfig.deferredToolDiscoveryOverride,
     requiresBrowser: prepared.requiresBrowser,
     speedMode: getRuntimeSpeedMode(patchedConfig),
   };
+
+  if (continuing && prepared.shouldResetSession) delete validatedConfig.sessionId;
 
   const gatewaySession = createGatewaySessionContext({
     sessionKey: validatedConfig.privacyMode === 'incognito' ? undefined : gatewaySessionKey,
@@ -295,6 +323,12 @@ export async function dispatchTask(
     usageProjectId: validatedConfig.usageProjectId,
   });
 
+  if (continuing) {
+    injectResumeUserMessage({
+      existingTaskId: taskId, hiddenPrompt: false, taskId, prompt: validatedPrompt, createMessageId, addTaskMessage,
+      notifyTaskUpdate: (payload) => forwardToAllRenderers('task:update', payload),
+    });
+  }
   // Ensure chronological order in the session snapshot (user prompt before assistant).
   appendSessionLogMessage({ sessionFilePath, role: 'user', content: validatedPrompt });
 
@@ -352,13 +386,14 @@ export async function dispatchTask(
     prompt: validatedPrompt,
     sessionFilePath,
   });
-  task.messages = [createInitialUserTaskMessage({ prompt: validatedPrompt, createMessageId })];
+  if (!continuing) task.messages = [createInitialUserTaskMessage({ prompt: validatedPrompt, createMessageId })];
 
   persistStartedTask({
     task,
     taskId,
     sessionFilePath,
-    createTaskHistoryEntry: true,
+    createTaskHistoryEntry: !continuing,
+    updateRunningStatusWhenReused: continuing,
     notifyTaskCreated: (nextTask) => forwardToAllRenderers('task:created', nextTask),
     notifyTaskSummary: (payload) => forwardToAllRenderers('task:summary', payload),
     promptForSummary: validatedPrompt,
@@ -404,10 +439,17 @@ export async function resumeTaskSession(
   const hiddenPrompt = options?.internal?.hiddenPrompt === true;
   const existingTask = existingTaskId ? getTask(existingTaskId) : undefined;
   const privateMode = options?.resume?.privacyMode ?? existingTask?.privacyMode ?? 'normal';
+  if (options?.resume?.chatDelivery?.files?.length && !options.resume.workingDirectory?.trim()) {
+    throw new Error('Select the Chat working folder for verified files.');
+  }
+  if (options?.resume?.resumeChatDelivery && (!existingTask?.chatDelivery || existingTask.status !== 'interrupted'
+      || (existingTask.privacyMode ?? 'normal') !== privateMode || (existingTask.result?.sessionId || existingTask.sessionId) !== validatedSessionId)) {
+    throw new Error('The previous Chat output request is unavailable for this session.');
+  }
   if (existingTask && privateMode !== (existingTask.privacyMode ?? 'normal')) {
     return dispatchTask({ prompt: validatedPrompt, agentId: agentIdOverride ?? existingTask.agentId,
       workingDirectory: options?.resume?.workingDirectory, attachedFiles: options?.resume?.attachedFiles,
-      privacyMode: privateMode }, options);
+      privacyMode: privateMode, chatDelivery:options?.resume?.chatDelivery }, options);
   }
   if (privateMode === 'incognito' && (!existingTask || existingTask.sessionId !== validatedSessionId)) {
     throw new Error('This private conversation is no longer available. Start a new Incognito chat.');
@@ -434,6 +476,12 @@ export async function resumeTaskSession(
   }
   const effectivePrompt = joinPromptParts(hookResult.promptPrefix, validatedPrompt) || validatedPrompt;
 
+  // A desktop follow-up can add private information to an imported chat. Detach
+  // the remote route before writing that turn, even if its prompt is identical.
+  if (existingTask && options?.source !== 'gateway' && /_[a-f0-9]{64}$/.test(taskId)) {
+    const remote = getGatewaySessionByTaskId(taskId);
+    if (remote?.channel && taskId.startsWith(remote.channel + '_')) deleteGatewaySession(remote.key);
+  }
   injectResumeUserMessage({
     existingTaskId,
     hiddenPrompt,
@@ -457,7 +505,8 @@ export async function resumeTaskSession(
     sessionFilePath,
     hookInputPatch: hookResult.inputPatch,
     existingTask,
-    allowMemoryFlush: Boolean(existingTaskId),
+    allowMemoryFlush: Boolean(existingTaskId) && options?.source !== 'gateway',
+    gatewayConversation: options?.source === 'gateway',
     hookSystemPromptAppend: hookResult.systemPromptAppend,
     resume: options?.resume,
     options,
@@ -473,7 +522,9 @@ export async function resumeTaskSession(
     agentId: agentContext.agentId,
     taskId,
     sessionId: validatedSessionId,
-    lastPrompt: validatedPrompt,
+    lastPrompt: hiddenPrompt && gatewaySessionKey
+      ? getGatewaySession(gatewaySessionKey)?.lastPrompt ?? validatedPrompt
+      : validatedPrompt,
   });
   persistGatewaySessionContext(gatewaySession);
 
@@ -570,6 +621,7 @@ export async function resumeTaskSession(
     promptForSummary: validatedConfig.prompt,
     agentId: validatedConfig.agentId,
     updateRunningStatusWhenReused: Boolean(existingTaskId),
+    previouslyHadChatDelivery: Boolean(existingTask?.chatDelivery),
     generateSummary: generateTaskSummary,
   });
   if (sessionResetReason) {

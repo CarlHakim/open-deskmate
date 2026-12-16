@@ -1,0 +1,34 @@
+.build-preview-pane {
+  container: build-preview / inline-size;
+}
+
+.build-preview-tab {
+  padding-inline: clamp(8px, 2cqi, 18px);
+}
+
+@container build-preview (width < 590px) {
+  .build-preview-comparison > span {
+    display: none;
+  }
+  .build-preview-comparison {
+    width: 2rem;
+  }
+}
+
+@container build-preview (width < 435px) {
+  .build-preview-tab > span {
+    display: none;
+  }
+}
+
+@container build-preview (width < 300px) {
+  .build-preview-pane .build-preview-toolbar {
+    padding-inline: 4px;
+    gap: 0;
+  }
+
+  .build-preview-toolbar button {
+    width: clamp(24px, 10cqi, 30px);
+    padding-inline: 0;
+  }
+}

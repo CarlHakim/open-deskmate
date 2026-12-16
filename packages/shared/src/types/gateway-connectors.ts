@@ -27,7 +27,42 @@ export interface GatewayConnectorExtensionDefinition {
 
 export type GatewayConnectorAccessPolicyMode = 'open' | 'allowlist' | 'disabled';
 
-export interface GatewayConnectorExtensionConfig {
+export type MessagingAccess = 'disabled' | 'read' | 'ask' | 'write' | 'custom';
+export type MessagingTargetKind = 'dm' | 'group' | 'channel';
+export interface MessagingContact {
+  name: string;
+  id: string;
+  kind: MessagingTargetKind;
+}
+export interface MessagingPolicy {
+  accessByAgent?: Record<string, MessagingAccess>;
+  allowedActionsByAgent?: Record<string, string[]>;
+  contacts?: MessagingContact[];
+  defaultRecipient?: string;
+  notifications?: 'off' | 'away' | 'always';
+}
+export interface MessagingActionSpec {
+  connector?: GatewayConnectorExtensionId;
+  action: string;
+  description: string;
+  risk: 'read' | 'write' | 'send' | 'delete';
+  targetRequired: boolean;
+  inputSchema: Record<string, unknown>;
+}
+export interface MessagingSchedule {
+  id: string;
+  connectorId: GatewayConnectorExtensionId;
+  instanceId: string;
+  agentId: string;
+  targetId: string;
+  targetKind: MessagingTargetKind;
+  at: string;
+  status: 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'unknown';
+  detail?: string;
+  deliveryId?: string;
+}
+
+export interface GatewayConnectorExtensionConfig extends MessagingPolicy {
   id: GatewayConnectorExtensionId;
   instanceId: string;
   name?: string;
@@ -47,7 +82,7 @@ export interface GatewayConnectorExtensionConfig {
   updatedAt: string;
 }
 
-export interface GatewayConnectorExtensionConfigInput {
+export interface GatewayConnectorExtensionConfigInput extends MessagingPolicy {
   id: GatewayConnectorExtensionId;
   instanceId?: string;
   name?: string;
@@ -67,6 +102,7 @@ export interface GatewayConnectorExtensionConfigInput {
 }
 
 export interface GatewayConnectorExtensionState {
+  actions?: MessagingActionSpec[];
   definition: GatewayConnectorExtensionDefinition;
   config: GatewayConnectorExtensionConfig;
   secretSet: boolean;
@@ -255,3 +291,7 @@ export const GATEWAY_CONNECTOR_EXTENSION_CATALOG: GatewayConnectorExtensionDefin
     requiresExternalBridge: true,
   },
 ];
+
+export function isMessagingSecretKey(key: string): boolean {
+  return /secret|password|passphrase|authorization|token|(?:api|private)[_-]?key|(?:^|[_.-])key(?:$|[_.-])/i.test(key);
+}

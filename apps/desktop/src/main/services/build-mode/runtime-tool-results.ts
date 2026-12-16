@@ -1,5 +1,22 @@
 import { stripVTControlCharacters } from 'node:util';
-import type { BuildGitSummary, BuildQualityCheckRun } from '@accomplish/shared';
+import type { BuildGitSummary, BuildQualityCheckRun, BuildRuntimeToolStatus, BuildSessionSnapshot } from '@accomplish/shared';
+
+export function runtimeToolSnapshot(snapshot: BuildSessionSnapshot): BuildRuntimeToolStatus['snapshot'] {
+  const { agentId, workspaceRoot, workspaceRelativePath, detection, runtime } = snapshot;
+  return {
+    agentId, workspaceRoot, workspaceRelativePath,
+    detection: { projectType: detection.projectType, runtimeAdapterId: detection.runtimeAdapterId,
+      previewStrategy: detection.previewStrategy, packageManager: detection.packageManager },
+    runtime: {
+      status: runtime.status, mode: runtime.mode, buildStatus: runtime.buildStatus, pid: runtime.pid,
+      port: runtime.port, previewUrl: runtime.previewUrl, activeCommand: runtime.activeCommand?.slice(0, 512),
+      startedAt: runtime.startedAt, stoppedAt: runtime.stoppedAt, restartCount: runtime.restartCount,
+      crashCount: runtime.crashCount, autoRestart: runtime.autoRestart, healthy: runtime.healthy,
+      lastExitCode: runtime.lastExitCode, lastExitSignal: runtime.lastExitSignal, lastHealthCheckAt: runtime.lastHealthCheckAt,
+      healthMessage: runtime.healthMessage?.slice(0, 300), lastError: runtime.lastError?.slice(0, 600),
+    },
+  };
+}
 
 // Project only the response sent to the model. UI snapshots and stored runs stay intact.
 export function gitToolResult(summary: BuildGitSummary, detailed = false) {

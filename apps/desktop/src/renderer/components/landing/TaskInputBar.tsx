@@ -1,3 +1,5 @@
+import ChatOutputRequest, { useChatOutputRequest } from '../chat/ChatOutputRequest';
+import type { ChatDelivery } from '@accomplish/shared';
 import ComposerOptions from '../chat/ComposerOptions';
 import ActionShelf from '../chat/ActionShelf';
 'use client';
@@ -40,6 +42,7 @@ import { useUsageProjectStore } from '@/stores/usageProjectStore';
 export interface TaskInputBarHandle {
   setValue: (text: string) => void;
   getValue: () => string;
+  submitCurrent: () => void | Promise<void>;
   focus: () => void;
 }
 
@@ -53,7 +56,8 @@ interface TaskInputBarProps {
     workingFolder?: string,
     attachedFiles?: string[],
     privacyMode?: 'normal' | 'incognito',
-    usageProjectId?: string | null
+    usageProjectId?: string | null,
+    chatDelivery?: ChatDelivery
   ) => void | boolean | Promise<void | boolean>;
   placeholder?: string;
   isLoading?: boolean;
@@ -114,6 +118,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
       setText(t);
     },
     getValue: () => textRef.current,
+    submitCurrent: () => submitCurrentDraft(),
     focus: () => textareaRef.current?.focus(),
   }));
 
@@ -134,6 +139,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
     { mode: 'chat', label: 'Chat prompt' },
     appendPromptText
   ), [appendPromptText]);
+  const [chatDelivery,setChatDelivery] = useChatOutputRequest(JSON.stringify([agentId,privacyMode]));
   const [workingFolder, setWorkingFolder] = useState<string | null>(initialWorkingFolder || defaultWorkingFolder);
   const previousDefaultRef = useRef<string | null>(defaultWorkingFolder);
   const [showSavedPromptsDialog, setShowSavedPromptsDialog] = useState(false);
@@ -265,13 +271,14 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
     );
   }, [privacyMode]);
 
-  const handleVoiceAutoSubmit = useCallback(() => {
+  const submitCurrentDraft = useCallback(() => {
     const currentText = textRef.current;
     if (!currentText.trim()) return;
     const files = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
-    Promise.resolve(onSubmit(currentText.trim(), workingFolder || undefined, files, privacyMode, draftUsageProjectId))
+    return Promise.resolve(onSubmit(currentText.trim(), workingFolder || undefined, files, privacyMode, draftUsageProjectId, ...(chatDelivery ? [chatDelivery] as const : [])))
       .then((accepted) => {
         if (accepted === false) return;
+        setChatDelivery(undefined);
         addChatPromptToHistory(currentText.trim());
         resetPromptHistoryNavigation();
         setText('');
@@ -281,7 +288,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
       .catch(() => {
         // If submission fails, keep user input so they can retry.
       });
-  }, [onSubmit, workingFolder, attachedFiles, privacyMode, draftUsageProjectId, clearAttachedFiles, addChatPromptToHistory, resetPromptHistoryNavigation]);
+  }, [onSubmit, chatDelivery, workingFolder, attachedFiles, privacyMode, draftUsageProjectId, clearAttachedFiles, addChatPromptToHistory, resetPromptHistoryNavigation]);
   const {
     voiceEnabled,
     voiceAccessKeySet,
@@ -295,7 +302,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
   } = useVoiceWakeTalkMode({
     value: text,
     onChange: handleTextChange,
-    onSubmit: handleVoiceAutoSubmit,
+    onSubmit: submitCurrentDraft,
     focusRef: textareaRef,
     disabled: isActionDisabled,
   });
@@ -496,9 +503,10 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
       e.preventDefault();
       if (!text.trim()) return;
       const files = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
-      Promise.resolve(onSubmit(text.trim(), workingFolder || undefined, files, privacyMode, draftUsageProjectId))
+      Promise.resolve(onSubmit(text.trim(), workingFolder || undefined, files, privacyMode, draftUsageProjectId, ...(chatDelivery ? [chatDelivery] as const : [])))
         .then((accepted) => {
           if (accepted === false) return;
+          setChatDelivery(undefined);
           addChatPromptToHistory(text.trim());
           resetPromptHistoryNavigation();
           setText('');
@@ -599,9 +607,10 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
                 context: { prompt: text, workingFolder },
               });
               const files = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
-              Promise.resolve(onSubmit(text.trim(), workingFolder || undefined, files, privacyMode, draftUsageProjectId))
+              Promise.resolve(onSubmit(text.trim(), workingFolder || undefined, files, privacyMode, draftUsageProjectId, ...(chatDelivery ? [chatDelivery] as const : [])))
                 .then((accepted) => {
                   if (accepted === false) return;
+                  setChatDelivery(undefined);
                   addChatPromptToHistory(text.trim());
                   resetPromptHistoryNavigation();
                   setText('');
@@ -673,7 +682,8 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
 {privacyMode === 'incognito' && <span className="text-xs font-medium text-amber-700">Incognito</span>}
           {(voiceEnabled || talkModeActive) && <span className="text-xs font-medium text-emerald-700" role="status">{talkModeActive ? 'Listening…' : 'Voice wake on'}</span>}
           <div className="inline-flex min-w-[280px] flex-1 items-center gap-1.5">
-          <ComposerOptions activeCount={Number(privacyMode === 'incognito') + Number(voiceEnabled || talkModeActive)}>
+          <ComposerOptions activeCount={Number(privacyMode === 'incognito') + Number(voiceEnabled || talkModeActive) + Number(!!chatDelivery)}>
+            <ChatOutputRequest key={JSON.stringify([agentId, privacyMode, chatDelivery?.id])} folder={workingFolder} value={chatDelivery} onChange={setChatDelivery} />
 <ContextInspector
             stats={contextStats}
             agentId={agentId}

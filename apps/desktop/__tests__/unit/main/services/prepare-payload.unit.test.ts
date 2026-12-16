@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { preparePayloadForSend } from '@main/services/context/prepare-payload';
+import { setTaskModelOverride, clearTaskModelOverride } from '@main/store/taskModelOverrides';
 import { listEnabledTaskTools, resetTaskScopedToolDiscovery } from '@main/services/toolsets';
 
 vi.mock('@main/services/agent-context', () => ({
@@ -26,6 +27,17 @@ vi.mock('@main/services/user-skills', () => ({
     prompt: `Skill for ${userMessage}`, selectedSkillIds: [],
   }),
 }));
+
+it.each(['chatgpt-plan', 'google-ai-plan'])('does not open API key storage for a %s task override', async provider => {
+  const taskId = 'subscription-override';
+  setTaskModelOverride(taskId, { provider, model: provider + '/test' });
+  try {
+    // The secureStorage mock deliberately has no getApiKey implementation.
+    const result = await preparePayloadForSend({ taskId, userMessage: 'test', requireApiKey: true });
+    expect(result.provider).toBe(provider);
+    expect(result.resumeSystemPromptAppend).toContain('All notes');
+  } finally { clearTaskModelOverride(taskId); }
+});
 
 it('previews the same prompt and tool costs as sending, without enabling tools while typing', async () => {
   const taskId = 'preview-tool-costs';
@@ -82,4 +94,15 @@ it('omits saved memories and automatic skills on private previews, sends and fol
     }
     expect(prepared.selectedSkillIds).toEqual([]);
   }
+});
+
+it('keeps desktop-wide memories out of gateway prompts and resumes while preserving agent skills', async () => {
+  const turn = { userMessage: 'reply', baseSystemPromptAppend: 'Custom policy', requireApiKey: false };
+  const result = await preparePayloadForSend({ ...turn, gatewayConversation: true });
+  for (const key of ['systemPromptAppend','resumeSystemPromptAppend'] as const) {
+    expect(result[key]).not.toContain('All notes');
+    expect(result[key]).toContain('Custom policy');
+    expect(result[key]).toContain('Skill for reply');
+  }
+  expect((await preparePayloadForSend(turn)).systemPromptAppend).toContain('All notes');
 });

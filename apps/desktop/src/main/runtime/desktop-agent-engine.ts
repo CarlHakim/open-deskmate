@@ -14,7 +14,7 @@ import type {
   TaskStatus,
 } from '@accomplish/shared';
 import { getTaskManager, type TaskManager, type TaskCallbacks } from '../opencode/task-manager';
-import { buildOpenCodeSessionResetMessage, guardCorruptSessionRecovery, inspectOpenCodeSessionIntegrity } from '../opencode/session-integrity';
+import { buildOpenCodeSessionResetMessage, guardCorruptSessionRecovery, inspectOpenCodeSessionIntegrity, prepareRunnerSession } from '../opencode/session-integrity';
 import { getDebugMode } from '../store/appSettings';
 import {
   getActiveAgentEngineTaskCount,
@@ -30,6 +30,7 @@ import {
   updateTaskSessionFilePath,
   updateTaskSessionId,
   updateBuildTaskScope,
+  updateChatDelivery,
   updateTaskSessionMemorySaved,
   markTaskMiniMaxHistoricalImageSessionReset,
   updateTaskStatus,
@@ -67,7 +68,7 @@ import { TaskActivityRuntime } from './task-activity';
 import { finalizeTaskTurnTracking, type ActiveTurnRecord } from './task-execution-bootstrap';
 import { schedulePostTaskLearning } from './post-task-learning';
 import { toTaskMessage } from './task-runtime-messaging';
-import { resolveSelectedModelForAgent } from '../services/agent-context';
+import { resolveSelectedModelForTask } from '../services/agent-context';
 import {
   getMiniMaxHistoricalImageSessionResetReason,
   isMiniMaxHistoricalImageSessionResetReason,
@@ -827,7 +828,7 @@ export async function startDesktopTaskFlow(params: {
 
   let task: Task;
   try {
-    task = await taskManager.startTask(taskId, validatedConfig, callbacks);
+    task = await taskManager.startTask(taskId, { ...validatedConfig, allowUserQuestions: true }, callbacks);
   } catch (error) {
     activeTurnByTaskId.delete(taskId);
     activeSkillRunByTaskId.delete(taskId);
@@ -842,6 +843,8 @@ export async function startDesktopTaskFlow(params: {
   task.buildBudgetScopeId = validatedConfig.buildBudgetScopeId;
   task.buildBaselineId = validatedConfig.buildBaselineId;
   task.buildDeliverables = validatedConfig.buildDeliverables;
+  task.chatDelivery = validatedConfig.chatDelivery;
+  if (validatedConfig.chatDelivery) task.workingDirectory = validatedConfig.workingDirectory;
   task.usageProjectId = validatedConfig.usageProjectId;
   (task as Task & { sessionFilePath?: string }).sessionFilePath = sessionFilePath;
 
@@ -993,10 +996,11 @@ export async function resumeDesktopSessionFlow(params: {
     buildMode: resumeConfig.buildMode,
     requireApiKey: true,
   });
-  const sessionIntegrity = isIncognito ? { healthy: true, issues: [] } : inspectOpenCodeSessionIntegrity(validatedSessionId);
+  const runnerModel = resolveSelectedModelForTask(taskId, resumeConfig.agentId);
+  const sessionIntegrity = isIncognito ? { healthy: true, issues: [] } : inspectOpenCodeSessionIntegrity(validatedSessionId, runnerModel?.provider, resumeConfig.workingDirectory);
   const sessionResetReason = sessionIntegrity.healthy
     ? (getMiniMaxHistoricalImageSessionResetReason({
-        selectedModel: resolveSelectedModelForAgent(resumeConfig.agentId),
+        selectedModel: runnerModel,
         prompt: resumeConfig.prompt,
         currentAttachedFiles,
         sessionId: validatedSessionId,
@@ -1012,9 +1016,7 @@ export async function resumeDesktopSessionFlow(params: {
     agentId: resumeConfig.agentId,
     skillIds: prepared.selectedSkillIds,
   });
-  if (prepared.shouldResetSession || sessionResetReason) {
-    delete resumeConfig.sessionId;
-  }
+  prepareRunnerSession(resumeConfig, existingTask, Boolean(prepared.shouldResetSession || sessionResetReason || sessionIntegrity.replayHistory));
 
   const turnId = createDesktopTurnId();
   activeTurnByTaskId.set(taskId, {
@@ -1067,7 +1069,7 @@ export async function resumeDesktopSessionFlow(params: {
 
   let task: Task;
   try {
-    task = await taskManager.startTask(taskId, resumeConfig, callbacks);
+    task = await taskManager.startTask(taskId, { ...resumeConfig, allowUserQuestions: true }, callbacks);
   } catch (error) {
     activeTurnByTaskId.delete(taskId);
     activeSkillRunByTaskId.delete(taskId);
@@ -1080,8 +1082,11 @@ export async function resumeDesktopSessionFlow(params: {
   task.buildMode = resumeConfig.buildMode;
   task.buildBudgetScopeId = resumeConfig.buildBudgetScopeId;
   task.buildBaselineId = resumeConfig.buildBaselineId;
+  task.buildRequestId = resumeConfig.buildRequestId;
   task.buildDeliverables = resumeConfig.buildDeliverables;
-  updateBuildTaskScope(taskId, resumeConfig.buildBudgetScopeId, resumeConfig.buildBaselineId, currentAttachedFiles, resumeConfig.buildDeliverables);
+  task.chatDelivery = resumeConfig.chatDelivery;
+  if (resumeConfig.chatDelivery || existingTask?.chatDelivery) updateChatDelivery(taskId,resumeConfig.chatDelivery,resumeConfig.workingDirectory);
+  updateBuildTaskScope(taskId, resumeConfig.buildBudgetScopeId, resumeConfig.buildBaselineId, currentAttachedFiles, resumeConfig.buildDeliverables, resumeConfig.buildRequestId);
   task.usageProjectId = resumeConfig.usageProjectId;
   (task as Task & { sessionFilePath?: string }).sessionFilePath = sessionFilePath;
   updateTaskSessionFilePath(taskId, sessionFilePath);
@@ -1127,7 +1132,10 @@ export async function resumeDesktopSessionRequest(params: {
     buildWorkspaceRelativePath?: string;
     buildBudgetScopeId?: string;
     buildBaselineId?: string;
+    newBuildRequest?: boolean;
     buildDeliverables?: TaskConfig['buildDeliverables'];
+    chatDelivery?: TaskConfig['chatDelivery'];
+    resumeChatDelivery?: boolean;
   };
   applyAgentContext: (config: TaskConfig) => TaskConfig;
 }): Promise<Task> {
@@ -1155,12 +1163,20 @@ export async function resumeDesktopSessionRequest(params: {
   const existingTask = validatedExistingTaskId ? getTask(validatedExistingTaskId) : undefined;
   const effectivePrivacyMode: 'normal' | 'incognito' =
     privacyMode || existingTask?.privacyMode || 'normal';
+  if (resumeOptions?.chatDelivery?.files?.length && !resumeOptions.workingDirectory?.trim()) {
+    throw new Error('Select the Chat working folder for verified files.');
+  }
+  if (resumeOptions?.resumeChatDelivery && (!existingTask?.chatDelivery || existingTask.status !== 'interrupted'
+      || (existingTask.privacyMode ?? 'normal') !== effectivePrivacyMode || (existingTask.result?.sessionId || existingTask.sessionId) !== validatedSessionId)) {
+    throw new Error('The previous Chat output request is unavailable for this session.');
+  }
 
   if (existingTask && effectivePrivacyMode !== (existingTask.privacyMode ?? 'normal')) {
     return startDesktopTaskRequest({
       window, sender, validatedConfig: applyAgentContext({
         prompt: validatedPrompt, agentId: existingTask.agentId, attachedFiles,
         workingDirectory: resumeOptions?.workingDirectory, privacyMode: effectivePrivacyMode, usageProjectId,
+        chatDelivery:resumeOptions?.chatDelivery,
       }),
     });
   }
@@ -1180,15 +1196,18 @@ export async function resumeDesktopSessionRequest(params: {
     sessionId: validatedSessionId,
     taskId,
     agentId: existingTask?.agentId,
-    workingDirectory: resumeOptions?.workingDirectory,
+    workingDirectory: resumeOptions?.resumeChatDelivery ? existingTask?.workingDirectory : resumeOptions?.workingDirectory,
     attachedFiles: runtimeAttachedFiles,
     privacyMode: effectivePrivacyMode,
     usageProjectId: usageProjectId ?? existingTask?.usageProjectId ?? null,
     requiresBrowser: resumeOptions?.requiresBrowser,
     buildMode: existingTask?.buildMode || resumeOptions?.buildMode || undefined,
     buildBudgetScopeId: existingTask?.buildBudgetScopeId ?? resumeOptions?.buildBudgetScopeId,
+    buildRequestId: resumeOptions?.buildMode && resumeOptions.newBuildRequest ? randomUUID() : existingTask?.buildRequestId,
     buildBaselineId: resumeOptions?.buildMode ? resumeOptions.buildBaselineId : (resumeOptions?.buildBaselineId ?? existingTask?.buildBaselineId),
     buildDeliverables: resumeOptions?.buildDeliverables,
+    chatDelivery: resumeOptions?.resumeChatDelivery ? existingTask?.chatDelivery : resumeOptions?.chatDelivery,
+    resumeChatDelivery: resumeOptions?.resumeChatDelivery,
     buildWorkspaceRelativePath: resumeOptions?.buildWorkspaceRelativePath,
   });
   assertUsageBudgetAllowsRun(resumeConfig.agentId, resumeConfig.usageProjectId);

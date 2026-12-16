@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { WorkspaceHarnessBundle } from './workspace-versions';
 import { toolChoiceFixtures } from './tool-choice';
+import { delegationFixtures } from './delegation-trial';
 import { evidenceCases } from './evidence-cases';
 import { withRecentEvidence, type EvidenceEntry } from '../../opencode/evidence-placement';
 
@@ -19,6 +20,7 @@ export interface Fixture {
   answer: string;
   evidence: string;
   workspace?: boolean;
+  delegation?: 'simple'|'separable'|'interrupted';
   chatHistory?: Array<{role: string; content: string}>;
   toolChoices?: Array<{ name: string; standard: string; examples: string }>;
   layoutEvidence?: EvidenceEntry[];
@@ -30,6 +32,7 @@ export const isRequiredFamily = (family: string) => mandatoryFamilies.has(family
 // Each family asks for two independently scored fields. The task describes how
 // to select the evidence but the grader's expected fields never enter its prompt.
 export function fixtures(seed: string, kind?: string): Fixture[] {
+  if (kind === 'delegation') return delegationFixtures(seed);
   const noise = createHash('sha256').update(seed).digest();
   const file = (index: number) => 'report-' + noise[index].toString(16).padStart(2, '0') + '-' + index + '.json';
   const current = noise[9].toString(16) + 'c';

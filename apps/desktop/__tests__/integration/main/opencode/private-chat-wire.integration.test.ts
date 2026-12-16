@@ -80,7 +80,7 @@ it('sends isolated regular and Incognito history and recall tools through the bu
       const dir = path.join(configRoot, 'opencode');
       await fs.mkdir(path.join(dir, 'node_modules'), { recursive: true });
       await fs.writeFile(path.join(dir, 'package-lock.json'), JSON.stringify({
-        lockfileVersion: 3, packages: { '': { dependencies: { '@opencode-ai/plugin': '1.15.11' } } },
+        lockfileVersion: 3, packages: { '': { dependencies: { '@opencode-ai/plugin': '2.5.1' } } },
       }));
     }
 
@@ -118,7 +118,7 @@ it('sends isolated regular and Incognito history and recall tools through the bu
       };
       appendSessionLogMessage({ sessionFilePath, role: 'user', content: prompt });
       const turnStarted = Date.now();
-      const result = exec(cli, ['run', '--print-logs', '--model', 'fixture/chat', '--agent', 'accomplish', '--format', 'json',
+      const result = exec(cli, ['run', '--standalone', '--print-logs', '--model', 'fixture/chat', '--agent', 'odm-guarded', '--format', 'json',
         '--title', 'Fixture', ...(session ? ['--session', session] : []), prompt], { cwd: fixture.workspace, env, windowsHide: true, timeout: 55_000 });
       result.child.stdin?.end();
       const { stdout, stderr } = await result;
@@ -131,7 +131,7 @@ it('sends isolated regular and Incognito history and recall tools through the bu
       if (!sessionId) {
         const database = new DatabaseSync(env.OPENCODE_DB!, { readOnly: true });
         try {
-          sessionId = database.prepare('SELECT id FROM session LIMIT 1').get()?.id;
+          sessionId = database.prepare('SELECT id FROM session_v2 LIMIT 1').get()?.id;
         } finally {
           database.close();
         }

@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import type { BuildGitSummary, BuildQualityCheckRun } from '@accomplish/shared';
-import { gitToolResult, qualityToolResult } from '../../../../src/main/services/build-mode/runtime-tool-results';
+import type { BuildGitSummary, BuildQualityCheckRun, BuildSessionSnapshot } from '@accomplish/shared';
+import { gitToolResult, qualityToolResult, runtimeToolSnapshot } from '../../../../src/main/services/build-mode/runtime-tool-results';
+import { observedToolOutcome } from '../../../../src/main/opencode/tool-outcome';
 
 describe('Build runtime tool responses', () => {
+  it('keeps large preview restart results readable and verifiable by the runner', () => {
+    const verbose = 'diagnostics and preset details\n'.repeat(1200);
+    const snapshot = { workspaceRoot: 'C:\\site', detection: { projectType: 'nextjs', evidence: [verbose] },
+      runtime: { status: 'running', healthy: true, lastError: verbose, suggestedRepairPrompt: verbose } } as BuildSessionSnapshot;
+    const output = JSON.stringify({ ok: true, snapshot: runtimeToolSnapshot(snapshot) });
+    expect(Buffer.byteLength(output)).toBeLessThan(2048);
+    expect(observedToolOutcome({ status: 'completed', output }, 'build-runtime-tools_restart_runtime').status).toBe('completed');
+    expect(snapshot.runtime.suggestedRepairPrompt).toBe(verbose);
+  });
   it('uses Git short status for every file and preserves conflicts and warnings', () => {
     const summary = {
       available: true, isRepository: true, branch: 'main', conflictedCount: 1,

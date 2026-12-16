@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { legacyMessagingTool, callMessaging } from '../../shared/messaging-tools.js';
 /**
  * File Permission MCP Server
  *
@@ -35,15 +36,6 @@ const PERMISSION_REQUEST_TIMEOUT_MS = Number(process.env.PERMISSION_REQUEST_TIME
 interface NodeCameraSnapshotInput {
   nodeId?: string;
   nodeName?: string;
-}
-
-interface ConnectorSendInput {
-  connector?: string;
-  connectorInstanceId?: string;
-  targetId?: string;
-  targetKind?: string;
-  accountId?: string;
-  text?: string;
 }
 
 async function sleep(ms: number): Promise<void> {
@@ -235,41 +227,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         },
       },
     },
-    {
-      name: 'connector_send_message',
-      description:
-        'Send a proactive message through a configured connector (Discord, Telegram, Slack, Matrix, Teams, Mattermost, Google Chat, and bridge connectors). If targetId is omitted, uses the latest observed allowed target for that connector. If the user is active in desktop/webchat this is blocked, and routine heartbeat check-in/status messages are also blocked.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          connector: {
-            type: 'string',
-            description: 'Connector id from settings (e.g. telegram, discord, slack, matrix, msteams, mattermost, googlechat, signal, whatsapp).',
-          },
-          connectorInstanceId: {
-            type: 'string',
-            description: 'Optional connector instance id when multiple instances are configured for the same connector.',
-          },
-          targetId: {
-            type: 'string',
-            description: 'Optional target chat/user/channel id.',
-          },
-          targetKind: {
-            type: 'string',
-            description: 'Optional target kind: dm, group, channel, space, chat, or room.',
-          },
-          accountId: {
-            type: 'string',
-            description: 'Optional account scope for connectors that use account routing.',
-          },
-          text: {
-            type: 'string',
-            description: 'Message text to send.',
-          },
-        },
-        required: ['connector', 'text'],
-      },
-    },
+    legacyMessagingTool,
   ],
 }));
 
@@ -394,58 +352,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
   }
 
   if (request.params.name === 'connector_send_message') {
-    const args = (request.params.arguments || {}) as ConnectorSendInput;
-    const connector = (args.connector || '').trim().toLowerCase();
-    const text = args.text || '';
-    if (!connector) {
-      return {
-        content: [{ type: 'text', text: 'Error: connector is required.' }],
-        isError: true,
-      };
-    }
-    if (typeof text !== 'string' || !text.trim()) {
-      return {
-        content: [{ type: 'text', text: 'Error: text is required.' }],
-        isError: true,
-      };
-    }
-
-    try {
-      const response = await fetchWithRetry(CONNECTOR_SEND_API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          connector,
-          connectorInstanceId: args.connectorInstanceId,
-          targetId: args.targetId,
-          targetKind: args.targetKind,
-          accountId: args.accountId,
-          text,
-        }),
-      });
-      const result = await response.json().catch(() => ({} as { error?: string; detail?: string; targetId?: string }));
-      if (!response.ok) {
-        return {
-          content: [{
-            type: 'text',
-            text: `Error: Connector send failed (${result.error || response.status}).${result.detail ? ` ${result.detail}` : ''}`,
-          }],
-          isError: true,
-        };
-      }
-      return {
-        content: [{
-          type: 'text',
-          text: `Sent message via ${connector}${result.targetId ? ` to ${result.targetId}` : ''}.`,
-        }],
-      };
-    } catch (error) {
-      const errorMessage = extractErrorMessage(error);
-      return {
-        content: [{ type: 'text', text: `Error: Failed to send connector message: ${errorMessage}` }],
-        isError: true,
-      };
-    }
+    return callMessaging(request.params.name, request.params.arguments ?? {}, async (_path, init) => {
+      const token = process.env.OPENDESKMATE_TOOL_SCOPE;
+      if (!token || !process.env.ACCOMPLISH_TASK_ID) throw Error('Missing task context.');
+      return fetch(CONNECTOR_SEND_API_URL, { ...init, headers: { ...init.headers, authorization: 'Bearer ' + token } });
+    });
   }
 
   return {

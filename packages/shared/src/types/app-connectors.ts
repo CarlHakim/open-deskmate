@@ -42,7 +42,22 @@ export interface AppConnectorExtensionDefinition {
   oauthScopesHint?: string;
 }
 
-export interface AppConnectorExtensionConfig {
+export type AppConnectorAccess = 'disabled' | 'read' | 'ask' | 'write' | 'custom';
+
+export interface AppConnectorPolicy {
+  accessByAgent?: Record<string, AppConnectorAccess>;
+  allowedActionsByAgent?: Record<string, string[]>;
+}
+
+export interface AppConnectorActivity {
+  at: string;
+  agentId: string;
+  action: string;
+  outcome: 'success' | 'failed' | 'denied';
+  durationMs: number;
+}
+
+export interface AppConnectorExtensionConfig extends AppConnectorPolicy {
   id: AppConnectorExtensionId;
   instanceId: string;
   name?: string;
@@ -56,7 +71,7 @@ export interface AppConnectorExtensionConfig {
   updatedAt: string;
 }
 
-export interface AppConnectorExtensionConfigInput {
+export interface AppConnectorExtensionConfigInput extends AppConnectorPolicy {
   id: AppConnectorExtensionId;
   instanceId?: string;
   name?: string;
@@ -70,6 +85,8 @@ export interface AppConnectorExtensionConfigInput {
 }
 
 export interface AppConnectorExtensionState {
+  actions?: { action: string; description: string; risk: 'read' | 'write' | 'send' | 'delete' }[];
+  activity?: AppConnectorActivity[];
   definition: AppConnectorExtensionDefinition;
   config: AppConnectorExtensionConfig;
   secretSet: boolean;
@@ -77,6 +94,7 @@ export interface AppConnectorExtensionState {
 }
 
 export interface AppConnectorRuntimeStatus {
+  health?: 'disabled' | 'unconfigured' | 'unverified' | 'verified' | 'expired' | 'failed';
   connectorId: AppConnectorExtensionId;
   instanceId?: string;
   runtimeKey?: string;
@@ -224,7 +242,7 @@ export const APP_CONNECTOR_EXTENSION_CATALOG: AppConnectorExtensionDefinition[] 
     authMethod: 'oauth2',
     docsUrl: 'https://developers.google.com/photos/library/guides/authorization',
     defaultBaseUrl: 'https://photoslibrary.googleapis.com/v1',
-    oauthScopesHint: 'https://www.googleapis.com/auth/photoslibrary.readonly',
+    oauthScopesHint: 'https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata https://www.googleapis.com/auth/photoslibrary.appendonly',
   },
   {
     id: 'google-maps',
@@ -294,3 +312,15 @@ export const APP_CONNECTOR_EXTENSION_CATALOG: AppConnectorExtensionDefinition[] 
     defaultBaseUrl: 'https://graph.microsoft.com/v1.0',
   },
 ];
+
+/** A safe, compact label for history, activity indicators and both chat views. */
+export function appConnectorLabel(tool?: string | null, input?: unknown): string | undefined {
+  const match = /^(?:(?:mcp__)?node[-_]tools_{1,2})?app_connector_(list|discover|execute)$/i.exec(tool ?? '');
+  if (!match) return;
+  if (match[1] === 'list') return 'Connected apps';
+  const fields = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const name = APP_CONNECTOR_EXTENSION_CATALOG.find(c => c.id === fields.connector)?.name ?? 'App connector';
+  const action = typeof fields.action === 'string' && /^[a-z_]{1,64}$/.test(fields.action)
+    ? fields.action.replaceAll('_', ' ') : '';
+  return name + ' · ' + (match[1] === 'discover' ? 'Available actions' : action || 'Run action');
+}

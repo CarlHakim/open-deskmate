@@ -1,9 +1,15 @@
+import { isBuildQualityCheckTool, isBuildUiTest, observedToolOutcome, qualityObligations, uiTestEvidence } from './tool-outcome';
+import { outstandingCheckGuidance, recordUiTest, runtimeEffects, runtimeRecoveryGuidance } from './build-action-recovery';
 // Loaded by the bundled CLI alongside the evidence-placement helper.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { withRecentEvidence, type EvidenceEntry } from './evidence-placement';
 import { activeSourcePaths } from './approved-source-files';
+import { buildRepeatGuard } from './build-repeat-guard';
+import { isGeneralBuildAction, recordFailedBuildAction } from './build-action-recovery';
+import { admitQualityCheck, bindBuildRecoverySession, buildActionRecovery, hasLegacyBuildEffect, isRecoveryDiagnosticCommand, isRecoveryShellTool, loadBuildRecoveryState, pendingQualityChecks,
+  reconcileHeldQualityCheck, recordQualityChecks, recordBuildShellOutcome, recoveryCheckKey, recoveryGuidance } from './build-action-recovery';
 
 type PromptOptions = { agent?: string; model?: { providerID: string; modelID: string }; variant?: string; tools?: Record<string, boolean> };
 type SessionClient = {
@@ -18,19 +24,20 @@ type SessionEvent = {
   type: string;
   properties?: {
     sessionID?: string;
+    part?: ModelMessage['parts'][number] & { sessionID?: string };
     status?: { type: string; message?: string; attempt?: number; next?: number };
   };
 };
 
 type ModelMessage = {
   info: { role: string; id?: string; sessionID?: string };
-  parts: Array<{ type: string; id?: string; callID?: string; text?: string; tool?: string; state?: { status: string; output?: string; input?: { filePath?: string } } }>;
+  parts: Array<{ type: string; id?: string; callID?: string; text?: string; tool?: string; state?: { status: string; output?: string; error?: string; metadata?: { exit?: number; exitCode?: number }; input?: { filePath?: string; command?: string; workdir?: string } } }>;
 };
 
-type EvidenceArgs = { reference?: string; offset?: number; limit?: number };
-const evidenceTool = (name = '') => /^build[-_]runtime[-_]tools_get_prior_result$/.test(name);
+type EvidenceArgs = { reference?: string; offset?: number; limit?: number; command?: string; workdir?: string; filePath?: string; content?: string; oldString?: string; newString?: string; replaceAll?: boolean };
+const evidenceTool = (name = '') => /^(?:mcp__)?build[-_]runtime[-_]tools_{1,2}get_prior_result$/.test(name);
 const storedId = /^[a-zA-Z0-9_-]{1,128}$/;
-const runtimeEvidence = /^build[-_]runtime[-_]tools_(get_runtime_logs|get_terminal_snapshot|run_quality_checks|get_git_summary)$/;
+const runtimeEvidence = /^(?:mcp__)?build[-_]runtime[-_]tools_{1,2}(get_runtime_logs|get_terminal_snapshot|run_quality_checks|get_git_summary)$/;
 
 // Keep every value, including diagnostic text. Only repeated object keys are removed.
 function compactRuntimeResult(message: ModelMessage, part: ModelMessage['parts'][number], raw: string): string {
@@ -87,7 +94,7 @@ async function retrieveOriginal(client: SessionClient, session: string, args: Ev
     offset, totalLength: output.length, nextOffset: end < output.length ? end : null, text: output.slice(offset, end) };
 }
 
-type Scope = { objective: string; criteria?: string; workspace: string; sourceFiles: string[]; outputs: string[] };
+type Scope = { objective: string; criteria?: string; workspace: string; sourceFiles: string[]; outputs: string[]; editPaths?: string[] };
 
 function readScopeRecord(file: string): Scope {
   const stat = fs.lstatSync(file);
@@ -139,10 +146,17 @@ function restoreScope(messages: ModelMessage[], scope: Scope, amendments: string
 function sourceWarning(scope: Scope, actual: string): string | undefined {
   if (!actual || !scope.sourceFiles.length) return;
   const name = path.resolve(scope.workspace, actual);
-  const candidates = scope.sourceFiles.filter(file => path.basename(file).toLowerCase() === path.basename(name).toLowerCase());
-  if (!candidates.length || candidates.some(file => !path.relative(path.resolve(scope.workspace, file), name))) return;
+  if ([...scope.sourceFiles, ...scope.outputs, ...(scope.editPaths ?? [])].some(file => !path.relative(path.resolve(scope.workspace, file), name))) return;
+  const basename = path.basename(name).toLowerCase();
+  const sameName = scope.sourceFiles.some(file => path.basename(file).toLowerCase() === basename);
+  const relative = path.relative(scope.workspace, name).split(path.sep).join('/').toLowerCase();
+  const isDocument = /\.(?:txt|csv|tsv|md|pdf|xlsx?|docx?|pptx?|json|jsonl|ndjson|parquet|xml|ya?ml)$/i.test(name);
+  const projectConfig = /^(?:package(?:-lock)?|composer(?:\.lock)?|tsconfig(?:\.[\w.-]+)?|jsconfig|pnpm-(?:lock|workspace)|[\w.-]+\.config)\.(?:json|ya?ml)$/i.test(basename);
+  const isReference = projectConfig || /(?:^|\/)(?:references?|docs?|schemas?|specs?|tests?|fixtures?)\//.test(relative)
+    || /^(?:readme|license|changelog|contributing|agents)(?:\.|$)/i.test(basename);
+  if (!sameName && (!isDocument || (isReference && !relative.startsWith('../') && !path.isAbsolute(relative)))) return;
   return '[Build source check] This result is from ' + JSON.stringify(actual) + '. The approved task selected '
-    + JSON.stringify(candidates) + '. Read the selected path. The other source is held until the user designates it as a source or a reference.';
+    + JSON.stringify(scope.sourceFiles) + '. Read the selected path. To include this additional document, the user can specify “Allow reference: ' + actual + '”.';
 }
 
 function guardReadSource(scope: Scope, part: ModelMessage['parts'][number]): string | undefined {
@@ -201,7 +215,7 @@ function compactResult(tool: string, output: string, previousTurn: boolean): str
   return tool === 'read' ? compactRead(output) : output;
 }
 
-export default async function requestGuards({ client }: { client: SessionClient }) {
+export default async function requestGuards({ client, directory }: { client: SessionClient; directory?: string }) {
   const build = process.env.OPENDESKMATE_BUILD_REQUEST === '1';
   const corrections = build ? process.env.OPENDESKMATE_BUILD_STEERING_DIR : undefined;
   const scopeFile = build ? process.env.OPENDESKMATE_BUILD_SCOPE_FILE : undefined;
@@ -210,9 +224,58 @@ export default async function requestGuards({ client }: { client: SessionClient 
   if (scopeFile) {
     try { scope = readScopeRecord(scopeFile); } catch { scopeError = true; }
   }
+  const qualityInputs = new Map<string, EvidenceArgs>();
+  const recordQuality = build && corrections && process.env.OPENDESKMATE_QUALITY_RECEIPTS === '1';
+  const repeats = corrections ? buildRepeatGuard(corrections) : undefined;
+  const recovery = build && buildActionRecovery(corrections, directory || scope?.workspace || process.cwd(), () => {
+    if (!scope) return;
+    const allowed = scope.editPaths ?? (scope.outputs.length ? scope.outputs : undefined);
+    if (!allowed) return;
+    const additionsFile = path.join(path.dirname(scopeFile!), 'approved-edit-additions.json');
+    const additions: unknown = fs.existsSync(additionsFile) ? JSON.parse(fs.readFileSync(additionsFile, 'utf8')) : [];
+    if (!Array.isArray(allowed) || !Array.isArray(additions) || ![...allowed, ...additions].every(file => typeof file === 'string')) {
+      throw new Error('The approved Build edit scope could not be verified.');
+    }
+    return [...allowed, ...additions];
+  });
+  function observeGeneralAction(session: string | undefined, part: ModelMessage['parts'][number]) {
+    const call = part.callID || part.id, state = part.state;
+    if (!corrections || !session || !call || !part.tool || part.type !== 'tool' || !state ||
+        (state.status !== 'error' && state.status !== 'completed') || !isGeneralBuildAction(part.tool, state.input)) return;
+    if (observedToolOutcome({ ...state, status: state.status }, part.tool).failure) {
+      if (recovery) recovery.rememberFailure(session,call,part.tool,state.output || state.error || '');
+      recordFailedBuildAction(corrections, directory || scope?.workspace || process.cwd(), session, call, part.tool, state.input,
+        process.env.OPENDESKMATE_BUILD_CHECKPOINT_DIR);
+    }
+  }
+  function observeUiTest(session: string | undefined, part: ModelMessage['parts'][number]) {
+    const call = part.callID || part.id, state = part.state;
+    if (!corrections || !session || !call || !part.tool || !isBuildUiTest(part.tool) || part.type !== 'tool' ||
+        !state || (state.status !== 'error' && state.status !== 'completed')) return;
+    const failed = !!observedToolOutcome({...state,status:state.status},part.tool).failure;
+    if (failed && recovery) recovery.rememberFailure(session,call,part.tool,state.output || state.error || '');
+    recordUiTest(corrections,session,call,state.input,state.output,failed,!!recordQuality);
+  }
+  function observeShell(session: string | undefined, part: ModelMessage['parts'][number]) {
+    const call = part.callID || part.id;
+    if (!build || !session || !call || !part.tool || !isRecoveryShellTool(part.tool) || part.type !== 'tool') return;
+    const state = part.state;
+    if (!state || (state.status !== 'error' && state.status !== 'completed')) return;
+    const exit = state.metadata?.exit ?? state.metadata?.exitCode;
+    if (recovery && (state.status === 'error' || exit !== undefined && exit !== 0)) recovery.rememberFailure(session,call,part.tool,state.output || state.error || '',exit);
+    recordBuildShellOutcome(corrections, session, call, part.tool, state.input,
+      { status: state.status, exitCode: state.metadata?.exit ?? state.metadata?.exitCode });
+  }
   let included: string[] = corrections ? JSON.parse(process.env.OPENDESKMATE_BUILD_STEERING_INCLUDED || '[]') : [];
   let delivering: Promise<void> | undefined;
   let rootSession: string | undefined;
+  const previousSession = build && process.env.OPENDESKMATE_BUILD_RECOVERY_FROM_SESSION;
+  function bindRootSession(session: string) {
+    if (!rootSession && session) {
+      if (previousSession && corrections) bindBuildRecoverySession(corrections, previousSession, session);
+      rootSession = session;
+    }
+  }
   const pendingEvidence = new Map<string, EvidenceArgs>();
   let promptOptions: PromptOptions = {};
   let stopped = false;
@@ -224,9 +287,10 @@ export default async function requestGuards({ client }: { client: SessionClient 
     process.stdout.write(JSON.stringify({ type: 'error', sessionID: id, error, buildNoRequestsDispatched }) + '\n');
     await client.session.abort({ path: { id } });
   }
+  if (recovery && corrections) (globalThis as Record<symbol, unknown>)[Symbol.for('opendeskmate.build-action-recovery-ready')] = true;
   return {
     async 'chat.params'({ sessionID, message }: { sessionID: string; message?: PromptOptions }) {
-      rootSession ??= sessionID;
+      bindRootSession(sessionID);
       if (message && sessionID === rootSession) {
         promptOptions = { model: message.model, agent: message.agent, variant: message.variant, tools: message.tools };
       }
@@ -248,6 +312,13 @@ export default async function requestGuards({ client }: { client: SessionClient 
     },
 
     async event({ event }: { event: SessionEvent }) {
+      if (build && event.type === 'message.part.updated' && event.properties?.part) {
+        const part = event.properties.part;
+        repeats?.observe(part.sessionID, part);
+        observeShell(part.sessionID, part);
+        observeUiTest(part.sessionID, part);
+        observeGeneralAction(part.sessionID, part);
+      }
       if (event.type !== 'session.status') return;
       const { sessionID, status } = event.properties || {};
       if (!sessionID || (rootSession && sessionID !== rootSession)) return;
@@ -268,12 +339,42 @@ export default async function requestGuards({ client }: { client: SessionClient 
     },
 
     async 'tool.execute.before'({ tool, callID, sessionID }: { tool: string; callID?: string; sessionID?: string }, { args }: { args: EvidenceArgs }) {
+      if (previousSession && sessionID) bindRootSession(sessionID);
+      if (repeats && sessionID && callID) repeats.before(sessionID, callID, tool, args);
+      if (recovery) recovery.before(sessionID ?? '', callID ?? '', tool, args);
+      if (callID && sessionID && (recordQuality && isBuildQualityCheckTool(tool) || build && isBuildUiTest(tool))) {
+        if (recordQuality && corrections) admitQualityCheck(corrections,sessionID,callID,tool,args);
+        qualityInputs.set(JSON.stringify([sessionID,callID]), {...args});
+      }
       if (build && tool === 'read' && args.limit == null) args.limit = 100;
       if (build && callID && sessionID && evidenceTool(tool)) pendingEvidence.set(JSON.stringify([sessionID, callID]), { ...args });
     },
 
     async 'tool.execute.after'({ sessionID, callID, tool }: { sessionID: string; callID?: string; tool?: string },
-      result?: { output?: string; content?: { type: string; text?: string }[] }) {
+      result?: { output?: string; metadata?: { exit?: number; exitCode?: number }; content?: { type: string; text?: string }[]; isError?: boolean }) {
+      if (corrections && callID && sessionID && tool && (recordQuality && isBuildQualityCheckTool(tool) || isBuildUiTest(tool))) {
+        const key = JSON.stringify([sessionID,callID]);
+        const input = qualityInputs.get(key);
+        qualityInputs.delete(key);
+        if (input) {
+          const output = result?.output ?? (result?.content && JSON.stringify(result.content));
+          const outcome = observedToolOutcome({status:result?.isError ? 'error' : 'completed',input,output},tool);
+          if (isBuildUiTest(tool)) {
+            if (outcome.failure && recovery && output) recovery.rememberFailure(sessionID,callID,tool,output);
+            if (output) recordUiTest(corrections,sessionID,callID,input,output,!!outcome.failure,!!recordQuality);
+          } else {
+            const {failed,passed} = qualityObligations(input,output,!!outcome.failure);
+            recordQualityChecks(corrections,sessionID,callID,failed,passed);
+          }
+        }
+      }
+      if (recovery && callID && tool) recovery.after(sessionID, callID, tool, result);
+      if (build && tool && isRecoveryShellTool(tool) && result && !result.output?.trim()) {
+        const exit = result.metadata?.exit ?? result.metadata?.exitCode;
+        if (typeof exit === 'number' && Number.isInteger(exit) && exit !== 0) {
+          result.output = 'Command exited with code ' + exit + ' and produced no output.';
+        }
+      }
       if (result && callID && sessionID && evidenceTool(tool)) {
         const key = JSON.stringify([sessionID, callID]);
         const args = pendingEvidence.get(key);
@@ -317,6 +418,50 @@ export default async function requestGuards({ client }: { client: SessionClient 
 
     async 'experimental.chat.messages.transform'(_: unknown, { messages }: { messages: ModelMessage[] }) {
       if (!build) return;
+      // Reconstruct this turn's finalized outcomes from the native persisted tool parts.
+      let currentTurn = messages.length - 1;
+      while (currentTurn >= 0 && messages[currentTurn].info.role !== 'user') currentTurn--;
+      if (previousSession && currentTurn >= 0) bindRootSession(messages[currentTurn].info.sessionID || '');
+      const currentSession = messages[currentTurn]?.info.sessionID || rootSession;
+      repeats?.userTurn(currentSession, messages[currentTurn]?.info.id);
+      const pendingEffects = new Set(corrections && currentTurn > 0 && currentSession ? loadBuildRecoveryState(corrections, currentSession).ambiguous : []);
+      const missingQuality = recordQuality && corrections && currentSession ? pendingQualityChecks(corrections, currentSession) : [];
+      if (corrections && currentSession && (pendingEffects.size || missingQuality.length)) {
+        // A prior user turn may belong to a different Build sharing this CLI session.
+        // Only this task’s held or admitted call receipts can correct a legacy record.
+        const end = missingQuality.length ? messages.length : currentTurn;
+        for (let index = 0; index < end; index++) {
+          const { info, parts } = messages[index];
+          if (info.role !== 'assistant' || !info.sessionID || (info.sessionID !== currentSession && info.sessionID !== previousSession)) continue;
+          for (const part of parts) {
+            const call = part.callID || part.id;
+            const state = part.state;
+            if (part.type !== 'tool' || !part.tool || !call || (state?.status !== 'completed' && state?.status !== 'error')) continue;
+            const exit = state.metadata?.exit ?? state.metadata?.exitCode;
+            if (recovery && pendingEffects.size && index < currentTurn) {
+              // Recover the diagnostic from the conversation only for an action
+              // still owned by this request. Keep its text out of the disk ledger.
+              recovery.rememberFailure(info.sessionID, call, part.tool, state.output || state.error || '', exit, pendingEffects);
+            }
+            if (missingQuality.length && isBuildQualityCheckTool(part.tool)) {
+              reconcileHeldQualityCheck(corrections, info.sessionID, call, missingQuality);
+            } else if (pendingEffects.size && index < currentTurn && isRecoveryShellTool(part.tool)) {
+              if (Number.isInteger(exit) && exit !== 0 && (recoveryCheckKey(state.input) || isRecoveryDiagnosticCommand(state.input)) && hasLegacyBuildEffect(corrections, info.sessionID, call)) {
+                observeShell(info.sessionID, part);
+              }
+            }
+          }
+        }
+      }
+      for (let index = Math.max(0, currentTurn + 1); index < messages.length; index++) {
+        const message = messages[index];
+        if (message.info.role === 'assistant') for (const part of message.parts) {
+          repeats?.observe(message.info.sessionID, part);
+          observeShell(message.info.sessionID, part);
+          observeUiTest(message.info.sessionID, part);
+          observeGeneralAction(message.info.sessionID, part);
+        }
+      }
       const effectiveScope = amendedSources(scope, scopeFile);
       if (effectiveScope && scopeFile) {
         try { restoreScope(messages, effectiveScope, readScopeAmendments(scopeFile)); }
@@ -334,6 +479,23 @@ export default async function requestGuards({ client }: { client: SessionClient 
         if (message.info.role !== 'assistant') continue;
         for (const [i, part] of message.parts.entries()) {
           if (part.type !== 'tool' || !part.tool) continue;
+          if (!previousTurn && isBuildUiTest(part.tool) && part.state?.status === 'completed' &&
+              observedToolOutcome({...part.state,status:'completed'},part.tool).failure) {
+            const effects = uiTestEvidence(part.state.input, part.state.output, true).effects;
+            const guidance = effects === 'dispatched' ? 'Some inputs already ran. Inspect the failed step and a fresh page snapshot. Verify any lasting effect before choosing a corrected test.'
+              : effects === 'none' ? 'Inspect the preview and the failed assertion or locator, then correct the check or repair the project and verify it.'
+              : 'The interaction outcome is uncertain. Inspect the original result and project state before any further action.';
+            // Preserve the receipt as JSON so the next model turn can use the exact step results.
+            if (messages[index] === message) messages[index] = {...message, parts:[...message.parts]};
+            messages[index].parts[i] = {...part, state:{...part.state, output:'[Build verification] ' + guidance + '\n' + (part.state.output ?? '')}};
+            continue;
+          }
+          if (!previousTurn && part.state?.status === 'completed' && isBuildQualityCheckTool(part.tool) &&
+              observedToolOutcome({ ...part.state, status:'completed' }, part.tool).failure) {
+            if (messages[index] === message) messages[index] = { ...message, parts:[...message.parts] };
+            messages[index].parts[i] = { ...part, state:{ ...part.state, output:'[Build verification] This check has no passing receipt. Inspect its result, repair the issue and rerun the requested checks before reporting success.\n' + (part.state.output ?? '').slice(0,6000) } };
+            continue;
+          }
           const runtime = runtimeEvidence.test(part.tool);
           if (!runtime && part.tool !== 'read' && part.tool !== 'webfetch' && !evidenceTool(part.tool)) continue;
           const state = part.state;
@@ -366,6 +528,18 @@ export default async function requestGuards({ client }: { client: SessionClient 
         const parts = [...message.parts];
         parts[recipient.part] = { ...part, state: { ...state, output: withRecentEvidence(state.output!, recent) } };
         messages[recipient.index] = { ...message, parts };
+      }
+    },
+    async 'experimental.chat.system.transform'({ sessionID }: { sessionID?: string }, { system }: { system: string[] }) {
+      if (!build || !sessionID) return;
+      if (previousSession) bindRootSession(sessionID);
+      const state = loadBuildRecoveryState(corrections, sessionID);
+      if (state.ambiguous.length || state.failedChecks.length) {
+        const runtimeOnly = corrections && state.ambiguous.length && runtimeEffects(corrections, sessionID, state.ambiguous).length === state.ambiguous.length;
+        system.push(runtimeOnly ? runtimeRecoveryGuidance : recoveryGuidance(state));
+      } else if (recordQuality && corrections) {
+        const required = pendingQualityChecks(corrections,sessionID);
+        if (required.length) system.push(outstandingCheckGuidance(corrections, sessionID, required));
       }
     },
   };

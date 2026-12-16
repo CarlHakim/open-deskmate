@@ -19,6 +19,7 @@ import {
   evaluateFilePermissionPolicy,
 } from './permissions/policy-engine';
 import { recordPermissionPolicyAuditEntry } from './permissions/policy-store';
+import { handleAgentQuestion, listPendingAgentQuestions } from './agent-question-api';
 
 export const PERMISSION_API_PORT = 9226;
 
@@ -86,7 +87,7 @@ export function resolvePermission(requestId: string, allowed: boolean): boolean 
 
 export function listPendingPermissionRequests(taskId?: string): PermissionRequest[] {
   const normalizedTaskId = typeof taskId === 'string' ? taskId.trim() : '';
-  return Array.from(pendingPermissionRequests.values())
+  return [...pendingPermissionRequests.values(), ...listPendingAgentQuestions(normalizedTaskId)]
     .filter((request) => !normalizedTaskId || request.taskId === normalizedTaskId)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
@@ -236,6 +237,15 @@ function broadcastPermissionRequest(permissionRequest: PermissionRequest): void 
  */
 export function startPermissionApiServer(port = PERMISSION_API_PORT): http.Server {
   const server = http.createServer(async (req, res) => {
+    if (req.url === '/question') {
+      await handleAgentQuestion(req, res).catch(() => {
+        if (!res.destroyed && !res.writableEnded) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Could not open an agent question.' }));
+        }
+      });
+      return;
+    }
     // CORS headers for local requests
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');

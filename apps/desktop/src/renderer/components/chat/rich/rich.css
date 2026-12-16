@@ -1,0 +1,139 @@
+.ra-frame {
+  position: static;
+  color: hsl(var(--foreground));
+  background: hsl(var(--card));
+  border: 1px solid hsl(var(--border));
+  border-radius: 12px;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  margin: 0.65rem 0;
+  padding: 0;
+  overflow: hidden;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  container-type: inline-size;
+}
+.ra-frame[data-expanded='true'] {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: 95vw;
+  height: 92vh;
+  display: flex;
+  flex-direction: column;
+  max-width: 95vw;
+}
+.ra-frame::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+.ra-toolbar {
+  display: flex;
+  align-items: center;
+  padding: 4px 7px;
+  gap: 3px;
+  background: hsl(var(--muted) / 0.42);
+  border-bottom: 1px solid hsl(var(--border));
+}
+.ra-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 7px;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  border-radius: 6px;
+  color: hsl(var(--muted-foreground));
+}
+.ra-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.ra-btn:hover,
+.ra-btn[aria-pressed='true'] {
+  background: hsl(var(--accent));
+  color: hsl(var(--accent-foreground));
+}
+.ra-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ra-frame :is(pre, code) {
+  white-space: inherit;
+  overflow-wrap: normal;
+}
+.ra-frame pre {
+  white-space: pre;
+  margin: 0;
+  max-width: 100%;
+}
+.ra-frame pre.whitespace-pre-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ra-section > summary {
+  cursor: pointer;
+  padding: 5px 0;
+}
+.ra-section > summary > :is(h1, h2, h3, h4) {
+  display: inline;
+  margin: 0;
+}
+.ra-answer:not(:has(> .ra-section)) > .ra-outline {
+  display: none;
+}
+.ra-answer {
+  overflow-wrap: anywhere;
+}
+.ra-answer .katex {
+  font-size: 1.07em;
+  color: hsl(var(--foreground));
+}
+.ra-answer .katex-display {
+  max-width: 100%;
+  overflow: auto;
+  padding: 0.2em 0;
+}
+@container (max-width: 330px) {
+  .ra-frame .ra-chart-actions > :is(select, button) {
+    padding-inline: 5px;
+  }
+  .ra-frame .ra-chart-actions > select {
+    field-sizing: content;
+    min-width: 62px;
+    max-width: 100%;
+  }
+  .ra-frame .ra-btn {
+    padding: 4px;
+  }
+  .ra-toolbar {
+    gap: 1px;
+  }
+}
+
+.ra-answer > .not-prose {
+  color: hsl(var(--foreground));
+}
+.ra-answer > .ra-outline {
+  flex-wrap: wrap;
+}
+.ra-frame .ra-toolbar {
+  flex-wrap: wrap;
+}
+.ra-frame .ra-toolbar > strong {
+  min-width: 36px;
+}
+.ra-frame[data-expanded='true'] iframe[title='Offline HTML preview'] {
+  height: 70vh !important;
+}
+.ra-frame[data-expanded='true'] .ra-toolbar {
+  padding-block: 8px;
+}
+.ra-answer .ra-frame {
+  text-align: left;
+}
+.ra-answer .ra-section > summary {
+  color: hsl(var(--foreground));
+}

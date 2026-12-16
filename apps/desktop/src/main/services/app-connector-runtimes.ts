@@ -1,4 +1,7 @@
+import { vaultNotePath, listVaultNotes, appendVaultNote } from './app-connector-vault';
 import fs from 'fs';
+import { credentialVersion } from './app-connector-activity';
+import { fileChunk, planConnectorAction, type ConnectorRequest } from './app-connector-actions';
 import path from 'path';
 import type {
   AppConnectorAuthMethod,
@@ -24,8 +27,11 @@ const OAUTH_REFRESH_INTERVAL_MS = Math.max(
 
 let oauthRefreshTimer: NodeJS.Timeout | null = null;
 let oauthRefreshInFlight = false;
+const pendingRefresh = new Map<string, { original: string | null; result: Promise<ParsedConnectorSecret> }>();
 
 export interface AppConnectorExecuteInput {
+  expectedConfigUpdatedAt?: string;
+  signal?: AbortSignal;
   connectorId: AppConnectorExtensionId;
   connectorInstanceId?: string;
   action: string;
@@ -43,9 +49,7 @@ export interface AppConnectorExecuteResult {
 
 type RequestResult = {
   status: number;
-  headers: Record<string, string>;
   data: unknown;
-  url: string;
 };
 
 interface ParsedConnectorSecret {
@@ -202,10 +206,9 @@ async function oauthTokenRequest(
   });
   const json = await parseResponse(response);
   if (!response.ok) {
-    const detail = typeof json === 'object' && json
-      ? JSON.stringify(json)
-      : String(json || response.statusText);
-    throw new Error(`OAuth refresh failed (${response.status}): ${detail}`);
+    const code = (json as {error?: unknown} | null)?.error;
+    throw new Error('OAuth refresh failed (' + response.status + ')' +
+      (code === 'invalid_grant' ? ' invalid_grant. Reconnect OAuth.' : '. Check the OAuth configuration.'));
   }
   if (!json || typeof json !== 'object') {
     throw new Error('OAuth refresh response was invalid.');
@@ -331,9 +334,24 @@ async function resolveSecretForRuntime(input: {
     return secret;
   }
 
-  const refreshed = await refreshOAuthSecret(secret);
-  await storeAppConnectorSecret(input.runtimeKey, serializeOAuthSecret(refreshed));
-  return refreshed;
+  // Background checks and agent actions may race. Refresh tokens can be single-use.
+  const key = input.runtimeKey;
+  const pending = pendingRefresh.get(key);
+  if (pending) {
+    if (pending.original !== secret.raw) throw new Error('The account changed during refresh. Check the selected connection.');
+    return pending.result;
+  }
+  const result = (async () => {
+    const refreshed = await refreshOAuthSecret(secret);
+    if ((await getAppConnectorSecret(key))?.trim() !== secret.raw) {
+      throw new Error('Account changed while refreshing. Select the connection again.');
+    }
+    await storeAppConnectorSecret(key, serializeOAuthSecret(refreshed));
+    return refreshed;
+  })();
+  pendingRefresh.set(key, { original: secret.raw, result });
+  try { return await result; }
+  finally { pendingRefresh.delete(key); }
 }
 
 async function refreshOAuthConnectorsPass(): Promise<void> {
@@ -395,38 +413,49 @@ async function fetchWithTimeout(
   init: RequestInit,
   timeoutMs = DEFAULT_TIMEOUT_MS
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let target: URL;
+  try { target = new URL(url); } catch { throw new Error('Invalid connector address. Check the configured URL.'); }
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname);
+  if (target.username || target.password || (target.protocol !== 'https:' && !(loopback && target.protocol === 'http:'))) {
+    throw new Error('Connector addresses require HTTPS, except local loopback services.');
+  }
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    // Also bound the response stream. Never forward credentials through a redirect.
+    return await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new Error(`Request timed out after ${timeoutMs}ms at ${url}`);
+    if (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name)) {
+      throw new Error('Connector timeout. Check the remote state before repeating any changes.');
     }
-    const cause = (error as { cause?: unknown })?.cause;
-    let causeDetail = '';
-    if (typeof cause === 'string') {
-      causeDetail = ` (${cause})`;
-    } else if (cause && typeof cause === 'object') {
-      try {
-        causeDetail = ` (${JSON.stringify(cause)})`;
-      } catch {
-        causeDetail = ` (${String(cause)})`;
-      }
+    throw new Error('Connector request failed. Check connectivity and the configured API address. Verify remote changes before retrying.');
+  }
+}
+
+async function readBytes(response: Response) {
+  const maxBytes = 16 * 1024 * 1024;
+  const reader = response.body?.getReader();
+  if (!reader) return Buffer.from(await response.text());
+  let length = 0;
+  const buffers: Uint8Array[] = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(buffers, length);
+    length += value.length;
+    if (length > maxBytes) {
+      await reader.cancel();
+      throw new Error('Provider response exceeds 16 MiB. Request fewer fields or a smaller page. Verify remote changes before retrying.');
     }
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Network request failed at ${url}: ${message}${causeDetail}`);
-  } finally {
-    clearTimeout(timer);
+    buffers.push(value);
   }
 }
 
 async function parseResponse(response: Response): Promise<unknown> {
   const contentType = response.headers.get('content-type') ?? '';
-  if (contentType.includes('application/json')) {
-    return response.json().catch(() => ({}));
+  const content = (await readBytes(response)).toString('utf8');
+  if (content && /[/+]json\b/i.test(contentType)) {
+    try { return JSON.parse(content); }
+    catch { throw new Error('Invalid provider response. Verify remote changes before retrying.'); }
   }
-  return response.text().catch(() => '');
+  return content;
 }
 
 async function delayMs(durationMs: number): Promise<void> {
@@ -469,6 +498,10 @@ function buildGmailRawMessage(args: Record<string, unknown>): string {
   if (!subject) {
     throw new Error('args.subject is required.');
   }
+  const replyId = normalizeText(args.inReplyTo, 998);
+  if ([subject, replyId, ...to, ...cc, ...bcc].some(value => /[\r\n\0]/.test(value))) {
+    throw new Error('Mail headers cannot contain line breaks.');
+  }
   const html = typeof args.html === 'string' ? args.html : '';
   const text = typeof args.text === 'string' ? args.text : '';
   const content = html || text;
@@ -481,6 +514,7 @@ function buildGmailRawMessage(args: Record<string, unknown>): string {
     ...(cc.length > 0 ? [`Cc: ${cc.join(', ')}`] : []),
     ...(bcc.length > 0 ? [`Bcc: ${bcc.join(', ')}`] : []),
     `Subject: ${subject}`,
+    ...(replyId ? ['In-Reply-To: ' + replyId, 'References: ' + replyId] : []),
     'MIME-Version: 1.0',
     `Content-Type: ${contentType}; charset="UTF-8"`,
     '',
@@ -536,18 +570,18 @@ function normalizeConnectorBaseUrl(
 function buildConnectorRequest(
   config: AppConnectorExtensionConfig,
   secret: string | null,
-  input: {
-    method?: string;
-    path: string;
-    query?: Record<string, unknown>;
-    body?: unknown;
-    headers?: Record<string, unknown>;
-  }
+  input: ConnectorRequest
 ): { url: string; init: RequestInit } {
   const definition = getConnectorDefinition(config.id);
   const authMethod = definition?.authMethod ?? 'token';
   const method = normalizeUpperMethod(input.method || 'GET');
-  const baseUrl = pickBaseUrl(config);
+  let baseUrl = pickBaseUrl(config);
+  if (input.driveUpload && baseUrl.replace(/\/$/, '') === 'https://www.googleapis.com/drive/v3') {
+    baseUrl = 'https://www.googleapis.com/upload/drive/v3';
+  }
+  if (input.dropboxUpload && baseUrl.replace(/\/$/, '') === 'https://api.dropboxapi.com/2') {
+    baseUrl = 'https://content.dropboxapi.com/2';
+  }
   const path = normalizePath(input.path);
   const url = resolveConnectorUrl(baseUrl, path);
   const query = input.query || {};
@@ -559,6 +593,12 @@ function buildConnectorRequest(
   const headers: Record<string, string> = {
     ...sanitizeRecord(input.headers),
   };
+
+  for (const key of Object.keys(headers)) {
+    if (!/^[\w-]+$/.test(key) || /^(host|authorization|cookie|connection|content-length|proxy-.*|transfer-encoding|forwarded|x-forwarded-.*|x-http-method.*|x-figma-token|apikey)$/i.test(key)) {
+      throw new Error('Reserved or invalid request header. Use the connection configured in Settings.');
+    }
+  }
 
   if (config.id === 'notion') {
     headers['Notion-Version'] = getMetadataValue(config, 'notion_version') || '2022-06-28';
@@ -622,20 +662,19 @@ function buildConnectorRequest(
 }
 
 function resolveConnectorUrl(baseUrl: string, pathValue: string): URL {
-  if (pathValue.startsWith('http://') || pathValue.startsWith('https://')) {
-    return new URL(pathValue);
+  // API paths are always relative to the configured endpoint, including its API prefix.
+  if (/^[a-z][a-z0-9+.-]*:|^\/\/|[\\?#\x00-\x1f]/i.test(pathValue)) {
+    throw new Error('Provide a relative API path and use args.query for query parameters.');
   }
-
-  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
-  const base = new URL(normalizedBase);
-  const basePath = base.pathname.replace(/\/+$/g, '');
-  const relativePath = pathValue.replace(/^\/+/g, '');
-  const mergedPath = !relativePath
-    ? (basePath || '/')
-    : basePath && basePath !== '/'
-      ? `${basePath}/${relativePath}`
-      : `/${relativePath}`;
-  base.pathname = mergedPath;
+  for (const segment of pathValue.split('/')) {
+    if (decodeURIComponent(segment).split(/[\\/]/).some(part => part === '.' || part === '..')) {
+      throw new Error('API path traversal is not allowed.');
+    }
+  }
+  const base = new URL(baseUrl);
+  const prefix = base.pathname.replace(/\/+$/, '') + '/';
+  base.pathname = prefix + pathValue.replace(/^\/+/, '');
+  if (!base.pathname.startsWith(prefix)) throw new Error('API path outside configured endpoint.');
   return base;
 }
 
@@ -656,34 +695,37 @@ function normalizePath(pathValue: string): string {
 async function connectorRequest(
   config: AppConnectorExtensionConfig,
   secret: string | null,
-  input: {
-    method?: string;
-    path: string;
-    query?: Record<string, unknown>;
-    body?: unknown;
-    headers?: Record<string, unknown>;
-  }
+  input: ConnectorRequest
 ): Promise<RequestResult> {
   const request = buildConnectorRequest(config, secret, input);
   const response = await fetchWithTimeout(request.url, request.init);
-  const data = await parseResponse(response);
   if (!response.ok) {
-    const detail =
-      typeof data === 'object' && data
-        ? JSON.stringify(data)
-        : String(data || response.statusText);
-    throw new Error(`Request failed (${response.status}) at ${request.url}: ${detail}`);
+    await response.body?.cancel();
+    const advice = response.status === 401 ? 'Reconnect this account.'
+      : response.status === 403 ? 'Check account access and granted scopes.'
+      : response.status === 404 ? 'Check the resource ID and account.'
+      : response.status === 429 ? 'Rate limited. Wait before retrying.'
+      : 'Check arguments and verify remote changes before retrying.';
+    throw new Error('Request failed (' + response.status + '). ' + advice);
   }
-  const headers: Record<string, string> = {};
-  response.headers.forEach((value, key) => {
-    headers[key] = value;
-  });
-  return {
-    status: response.status,
-    headers,
-    data,
-    url: request.url,
-  };
+  const data = input.downloadOffset === undefined
+    ? await parseResponse(response)
+    : fileChunk(await readBytes(response), input.downloadOffset, response.headers.get('content-type') ?? 'application/octet-stream');
+  if (data && typeof data === 'object') {
+    const json = data as Record<string, unknown>;
+    if (config.id === 'slack' && json.ok === false) {
+      const code = typeof json.error === 'string' && /^[a-z_]{1,60}$/.test(json.error) ? json.error : 'unknown_error';
+      throw new Error('Slack declined the action (' + code + '). Check the channel and granted scopes.');
+    }
+    if (config.id === 'google-maps' && json.status && !['OK','ZERO_RESULTS'].includes(String(json.status))) {
+      throw new Error('Google Maps declined the request. Check API activation, key restrictions and usage limits.');
+    }
+    if (config.id === 'figma' && json.err) throw new Error('Figma reported an error. Check access and node IDs.');
+    if (config.id === 'canva' && (json.job as {status?: string} | undefined)?.status === 'failed') {
+      throw new Error('Canva reported a failed job. Check the design and inputs.');
+    }
+  }
+  return { status: response.status, data };
 }
 
 async function testAppConnector(
@@ -696,7 +738,7 @@ async function testAppConnector(
     if (!vaultPath) {
       throw new Error('Set base URL or metadata.vault_path to your Obsidian vault path.');
     }
-    if (!fs.existsSync(vaultPath)) {
+    if (!fs.existsSync(vaultPath) || !fs.statSync(vaultPath).isDirectory()) {
       throw new Error(`Vault path does not exist: ${vaultPath}`);
     }
     return {
@@ -712,7 +754,7 @@ async function testAppConnector(
     }
     return {
       detail: 'Email trigger webhook is configured.',
-      metadata: { webhookUrl },
+      metadata: { configured: 'true' },
     };
   }
 
@@ -720,9 +762,8 @@ async function testAppConnector(
     if (!secret) {
       throw new Error('Set a Canva access token first.');
     }
-    return {
-      detail: 'Canva connector token is set. Use action=request with Canva API endpoints.',
-    };
+    await connectorRequest(config, secret, { path: '/designs', query: { limit: 1 } });
+    return { detail: 'Connected to Canva designs.' };
   }
 
   if (
@@ -736,6 +777,21 @@ async function testAppConnector(
     || connectorId === 'gmail'
     || connectorId === 'google-calendar'
   ) {
+    if (!secret) throw new Error('Connect a Google account first.');
+    const probes: Partial<Record<AppConnectorExtensionId, ConnectorRequest>> = {
+      'google-drive': { path: '/about', query: {fields:'user'} },
+      'google-calendar': { path: '/users/me/calendarList', query: {maxResults:1} },
+      'google-photos': { path: '/mediaItems', query: {pageSize:1} },
+      'google-tasks': { path: '/users/@me/lists', query: {maxResults:1} },
+      gmail: { path: '/users/me/profile' },
+      youtube: { path: '/channels', query: {part:'id',mine:true,maxResults:1} },
+    };
+    const probe = probes[connectorId];
+    if (probe) {
+      await connectorRequest(config, secret, probe);
+      return { detail: 'Connected to Google OAuth APIs. Read access confirmed for ' + connectorId + '.' };
+    }
+    // Document APIs require an explicit document ID. Test account access without reading user content.
     const response = await fetchWithTimeout('https://www.googleapis.com/oauth2/v3/userinfo', {
       method: 'GET',
       headers: {
@@ -748,7 +804,7 @@ async function testAppConnector(
     }
     const json = (data && typeof data === 'object') ? (data as Record<string, unknown>) : {};
     return {
-      detail: 'Connected to Google OAuth APIs.',
+      detail: 'Connected to Google OAuth APIs. Access to individual documents has not been tested.',
       metadata: {
         user: String(json.email ?? json.sub ?? ''),
       },
@@ -773,7 +829,6 @@ async function testAppConnector(
     await connectorRequest(config, secret, {
       method: 'POST',
       path: '/users/get_current_account',
-      body: {},
     });
     return { detail: 'Connected to Dropbox API.' };
   }
@@ -859,8 +914,9 @@ async function testAppConnector(
   return { detail: 'Connector configured.' };
 }
 
-export async function listAppConnectorRuntimeStatuses(): Promise<AppConnectorRuntimeStatus[]> {
-  const configs = listAppConnectorExtensionConfigs();
+export async function listAppConnectorRuntimeStatuses(
+  configs = listAppConnectorExtensionConfigs()
+): Promise<AppConnectorRuntimeStatus[]> {
   const statuses = await Promise.all(
     configs.map(async (config) => {
       const runtimeKey = getAppConnectorRuntimeKey(config.id, config.instanceId);
@@ -895,6 +951,7 @@ export async function listAppConnectorRuntimeStatuses(): Promise<AppConnectorRun
         runtimeKey,
         instanceName: config.name,
         configured,
+        health: !config.enabled ? 'disabled' : oauthExpiredWithoutRefresh ? 'expired' : configured ? 'unverified' : 'unconfigured',
         running: Boolean(config.enabled && configured),
         mode: getRuntimeMode(authMethod),
         detail,
@@ -918,6 +975,9 @@ export async function testAppConnectorRuntime(
     enabledOnly: false,
   });
   const runtimeKey = getAppConnectorRuntimeKey(connectorId, config.instanceId);
+  if (instanceId && config.instanceId !== instanceId) {
+    return { connectorId, instanceId, ok: false, detail: 'Unknown connector instance.' };
+  }
   if (!config.enabled) {
     return {
       connectorId,
@@ -935,7 +995,11 @@ export async function testAppConnectorRuntime(
       runtimeKey,
       authMethod,
     });
+    const version = credentialVersion(runtimeKey);
     const tested = await testAppConnector(connectorId, config, secret.token);
+    if (version !== credentialVersion(runtimeKey)) {
+      return { connectorId, instanceId, ok: false, detail: 'The connection changed during the test. Test the current settings again.' };
+    }
     return {
       connectorId,
       instanceId: config.instanceId,
@@ -966,15 +1030,25 @@ function resolveObsidianVaultPath(config: AppConnectorExtensionConfig): string {
   return vaultPath;
 }
 
-function ensureSafeObsidianRelativePath(pathInput: unknown): string {
-  const relPath = normalizeText(pathInput, 512);
-  if (!relPath) {
-    throw new Error('args.path is required.');
+const MAX_RESULT_CHARS = 24000;
+
+function limitConnectorData(data: unknown, config: AppConnectorExtensionConfig, secret: string | null) {
+  if (data === undefined) return undefined;
+  const sensitive = [secret];
+  if (config.id === 'trello' && secret) {
+    const pair = parseTrelloSecret(secret);
+    sensitive.push(pair.key, pair.token);
   }
-  if (relPath.includes('..') || relPath.startsWith('/') || relPath.startsWith('\\')) {
-    throw new Error('args.path must be a safe vault-relative path.');
-  }
-  return relPath;
+  const clean = JSON.stringify(data, (key, value) => {
+    if (/^(?:access[_-]?token|refresh[_-]?token|authorization|client[_-]?secret|api[_-]?key|password|cookie)$/i.test(key)) return '[redacted]';
+    if (typeof value !== 'string') return value;
+    for (const credential of sensitive) {
+      if (credential) value = value.replaceAll(credential, '[redacted]').replaceAll(encodeURIComponent(credential), '[redacted]');
+    }
+    return value;
+  });
+  if (clean.length <= MAX_RESULT_CHARS) return JSON.parse(clean);
+  return { truncated: true, preview: clean.slice(0, MAX_RESULT_CHARS), hint: 'Use smaller ranges, pages or fewer fields to obtain more data.' };
 }
 
 export async function executeAppConnectorAction(
@@ -991,6 +1065,12 @@ export async function executeAppConnectorAction(
     instanceId: input.connectorInstanceId,
     enabledOnly: false,
   });
+  if (input.connectorInstanceId && input.connectorInstanceId !== config.instanceId) {
+    throw new Error('Unknown connector instance. List available connections and select the intended account.');
+  }
+  if (input.expectedConfigUpdatedAt !== undefined && config.updatedAt !== input.expectedConfigUpdatedAt) {
+    throw new Error('Connector configuration changed. Select the connection again.');
+  }
   if (!config.enabled) {
     throw new Error(`App connector "${connectorId}" is disabled.`);
   }
@@ -1006,13 +1086,54 @@ export async function executeAppConnectorAction(
     ? input.args as Record<string, unknown>
     : {};
 
+  const latest = resolveAppConnectorExtensionConfig({ id: connectorId, instanceId: config.instanceId, enabledOnly: false });
+  if (!latest.enabled || latest.instanceId !== config.instanceId || latest.updatedAt !== config.updatedAt) {
+    throw new Error('Connector changed during authentication. Select the connection again.');
+  }
+  input.signal?.throwIfAborted();
+  const result = await runAction(connectorId, config, runtimeKey, action, args, secretValue, input.signal);
+  return { ...result, data: limitConnectorData(result.data, config, secretValue.token) };
+}
+
+async function runAction(
+  connectorId: AppConnectorExtensionId, config: AppConnectorExtensionConfig, runtimeKey: string,
+  action: string, args: Record<string, unknown>, secretValue: ParsedConnectorSecret, signal?: AbortSignal
+): Promise<AppConnectorExecuteResult> {
+  const plan = planConnectorAction(connectorId, action, args, buildGmailRawMessage);
+  if (plan) {
+    const result = await connectorRequest(config, secretValue.token, plan);
+    let data = result.data;
+    if (connectorId === 'gmail' && action === 'get_attachment') {
+      const encoded = (data as {data?: string})?.data;
+      if (typeof encoded !== 'string') throw new Error('No attachment data returned.');
+      data = fileChunk(Buffer.from(encoded, 'base64url'), args.offset, 'application/octet-stream');
+    }
+    return { connectorId, connectorInstanceId: config.instanceId, runtimeKey, action,
+      detail: connectorId + ' accepted ' + action + ' (' + result.status + ').', data };
+  }
+
+  if (connectorId === 'obsidian' && (action === 'list_notes' || action === 'search_notes')) {
+    const data = await listVaultNotes(resolveObsidianVaultPath(config),args,action === 'search_notes');
+    return { connectorId, connectorInstanceId: config.instanceId, runtimeKey, action,
+      detail: 'Found ' + data.entries.length + ' vault entries.', data };
+  }
+
+  if (connectorId === 'obsidian' && action === 'append_note') {
+    const { relativePath, absolutePath } = await vaultNotePath(resolveObsidianVaultPath(config), args.path);
+    signal?.throwIfAborted();
+    appendVaultNote(absolutePath, args.content);
+    return { connectorId, connectorInstanceId: config.instanceId, runtimeKey, action,
+      detail: 'Appended to ' + relativePath, data: { path: relativePath } };
+  }
+
   if (connectorId === 'obsidian' && action === 'read_note') {
     const vaultPath = resolveObsidianVaultPath(config);
-    const relativePath = ensureSafeObsidianRelativePath(args.path);
-    const absolutePath = path.join(vaultPath, relativePath);
+    const { relativePath, absolutePath } = await vaultNotePath(vaultPath, args.path);
+    signal?.throwIfAborted();
     if (!fs.existsSync(absolutePath)) {
       throw new Error(`File not found: ${relativePath}`);
     }
+    if (fs.statSync(absolutePath).size > 16 * 1024 * 1024) throw new Error('Note exceeds 16 MiB.');
     const content = fs.readFileSync(absolutePath, 'utf-8');
     return {
       connectorId,
@@ -1026,12 +1147,12 @@ export async function executeAppConnectorAction(
 
   if (connectorId === 'obsidian' && action === 'write_note') {
     const vaultPath = resolveObsidianVaultPath(config);
-    const relativePath = ensureSafeObsidianRelativePath(args.path);
+    const { relativePath, absolutePath } = await vaultNotePath(vaultPath, args.path);
     const content = typeof args.content === 'string' ? args.content : '';
     if (!content.trim()) {
       throw new Error('args.content is required.');
     }
-    const absolutePath = path.join(vaultPath, relativePath);
+    signal?.throwIfAborted();
     fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
     fs.writeFileSync(absolutePath, content, 'utf-8');
     return {
@@ -1079,7 +1200,7 @@ export async function executeAppConnectorAction(
     }
     const result = await connectorRequest(config, secretValue.token, {
       method: 'POST',
-      path: `/repos/${owner}/${repo}/issues`,
+      path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`,
       body: {
         title,
         body: body || undefined,
@@ -1298,9 +1419,7 @@ export async function executeAppConnectorAction(
     const result = await connectorRequest(config, secretValue.token, {
       method: 'POST',
       path: `/rest/v1/${encodeURIComponent(table)}`,
-      query: {
-        returning: normalizeText(args.returning, 32) || 'representation',
-      },
+      headers: { Prefer: args.returning === 'minimal' ? 'return=minimal' : 'return=representation' },
       body: rows,
     });
     return {
@@ -1331,8 +1450,14 @@ export async function executeAppConnectorAction(
     if (args.query && typeof args.query === 'object' && !Array.isArray(args.query)) {
       Object.assign(query, args.query as Record<string, unknown>);
     }
+    if (!Object.entries(query).some(([column, filter]) =>
+      !/^(select|order|limit|offset|or|and)$/i.test(column) &&
+      /^[a-z_]\w*$/i.test(column) && typeof filter === 'string' &&
+      /^(?:not\.)?(?:eq|neq|gt|gte|lt|lte|in|is|like|ilike)\..+/.test(filter)
+    )) throw new Error('Provide a row filter such as args.filters.id = "eq.42".');
     const result = await connectorRequest(config, secretValue.token, {
       method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
       path: `/rest/v1/${encodeURIComponent(table)}`,
       query,
       body: changes,
@@ -1933,19 +2058,18 @@ export async function executeAppConnectorAction(
       action,
       detail: webhookUrl ? 'Email trigger webhook is configured.' : 'Email trigger webhook is not configured.',
       data: {
-        webhookUrl: webhookUrl || null,
-        metadata: config.metadata || {},
+        configured: Boolean(webhookUrl),
       },
     };
   }
 
   if (connectorId === 'email-triggers' && action === 'send_test_event') {
     const webhookUrl = normalizeText(
-      args.webhookUrl || getMetadataValue(config, 'webhook_url'),
+      getMetadataValue(config, 'webhook_url'),
       2048
     );
     if (!webhookUrl) {
-      throw new Error('Set metadata.webhook_url or provide args.webhookUrl.');
+      throw new Error('Set the webhook URL in Settings.');
     }
     const payload = (args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload))
       ? args.payload
@@ -1958,24 +2082,18 @@ export async function executeAppConnectorAction(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...sanitizeRecord(args.headers),
       },
       body: JSON.stringify(payload),
     });
-    const responseData = await parseResponse(response);
-    if (!response.ok) {
-      const detail = typeof responseData === 'object' && responseData
-        ? JSON.stringify(responseData)
-        : String(responseData || response.statusText);
-      throw new Error(`Webhook request failed (${response.status}): ${detail}`);
-    }
+    await response.body?.cancel();
+    if (!response.ok) throw new Error('Webhook request failed (' + response.status + ').');
     return {
       connectorId,
       connectorInstanceId: config.instanceId,
       runtimeKey,
       action,
-      detail: `Sent test event to ${webhookUrl}.`,
-      data: responseData,
+      detail: 'Sent test event to configured webhook.',
+      data: { status: response.status },
     };
   }
 
@@ -2459,6 +2577,7 @@ export async function executeAppConnectorAction(
     const result = await connectorRequest(config, secretValue.token, {
       method: 'POST',
       path: '/files/upload',
+      dropboxUpload: true,
       headers: {
         'Content-Type': 'application/octet-stream',
         'Dropbox-API-Arg': JSON.stringify({
@@ -2722,11 +2841,11 @@ export async function executeAppConnectorAction(
     const intervalMsRaw = Number(args.intervalMs);
     const timeoutMsRaw = Number(args.timeoutMs);
     const intervalMs = Number.isFinite(intervalMsRaw) && intervalMsRaw > 0
-      ? Math.max(500, Math.floor(intervalMsRaw))
+      ? Math.min(5000, Math.max(500, Math.floor(intervalMsRaw)))
       : 1500;
     const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0
-      ? Math.max(intervalMs, Math.floor(timeoutMsRaw))
-      : 60_000;
+      ? Math.min(20_000, Math.max(intervalMs, Math.floor(timeoutMsRaw)))
+      : 20_000;
     const deadline = Date.now() + timeoutMs;
     let latest: unknown = null;
     while (Date.now() <= deadline) {
@@ -2738,8 +2857,9 @@ export async function executeAppConnectorAction(
       const body = (latest && typeof latest === 'object')
         ? (latest as Record<string, unknown>)
         : {};
-      const status = normalizeLower(body.status, 64);
-      if (status === 'success' || status === 'failed') {
+      const status = normalizeLower((body.job as { status?: string } | undefined)?.status ?? body.status, 64);
+      if (status === 'failed') throw new Error('Canva export failed. Check the design and export format.');
+      if (status === 'success') {
         return {
           connectorId,
           connectorInstanceId: config.instanceId,
@@ -2751,48 +2871,19 @@ export async function executeAppConnectorAction(
       }
       await delayMs(intervalMs);
     }
-    return {
-      connectorId,
-      connectorInstanceId: config.instanceId,
-      runtimeKey,
-      action,
-      detail: `Timed out waiting for Canva export job ${exportId}.`,
-      data: latest,
-    };
+    throw new Error('Canva export job still pending. Inspect the same export ID with get_export_job before starting a new job.');
   }
 
   if (action !== 'request') {
-    throw new Error(
-      `Unsupported action "${action}". Supported actions: request` +
-      `${connectorId === 'obsidian' ? ', read_note, write_note' : ''}` +
-      `${connectorId === 'slack' ? ', send_message' : ''}` +
-      `${connectorId === 'github' ? ', create_issue' : ''}` +
-      `${connectorId === 'notion' ? ', search' : ''}` +
-      `${connectorId === 'trello' ? ', list_boards, list_cards, create_card' : ''}` +
-      `${connectorId === 'onedrive' ? ', list_root_children, list_children, create_folder' : ''}` +
-      `${connectorId === 'supabase' ? ', select_rows, insert_rows, update_rows' : ''}` +
-      `${connectorId === 'google-slides' ? ', get_presentation, create_presentation, batch_update' : ''}` +
-      `${connectorId === 'google-tasks' ? ', list_tasklists, list_tasks, create_task' : ''}` +
-      `${connectorId === 'google-sheets' ? ', get_values, update_values, append_values' : ''}` +
-      `${connectorId === 'google-docs' ? ', get_document, create_document, batch_update' : ''}` +
-      `${connectorId === 'google-photos' ? ', list_media_items, search_media_items, create_album' : ''}` +
-      `${connectorId === 'google-maps' ? ', geocode, reverse_geocode, place_text_search' : ''}` +
-      `${connectorId === 'youtube' ? ', search_videos, list_videos, list_channels' : ''}` +
-      `${connectorId === 'figma' ? ', get_file, get_file_nodes, list_team_projects' : ''}` +
-      `${connectorId === 'email-triggers' ? ', get_config, send_test_event' : ''}` +
-      `${connectorId === 'google-calendar' ? ', list_events, create_event, delete_event' : ''}` +
-      `${connectorId === 'google-drive' ? ', list_files, get_file, create_folder, delete_file' : ''}` +
-      `${connectorId === 'gmail' ? ', list_messages, get_message, send_message' : ''}` +
-      `${connectorId === 'microsoft-outlook' ? ', list_messages, send_message, list_events, create_event' : ''}` +
-      `${connectorId === 'dropbox' ? ', list_folder, create_folder, delete_path, upload_text' : ''}` +
-      `${connectorId === 'miro' ? ', list_boards, create_board' : ''}` +
-      `${connectorId === 'canva'
-        ? ', list_designs, get_design, get_design_pages, get_export_formats, create_design, create_export_job, get_export_job, poll_export_job'
-        : ''}`
-    );
+    throw new Error('Unsupported action. Use app_connector_discover to check the permitted actions for this account.');
   }
 
+  if (connectorId === 'obsidian' || connectorId === 'email-triggers') {
+    throw new Error('Generic requests are not available for local or webhook connections.');
+  }
   const method = normalizeUpperMethod(String(args.method ?? 'GET'));
+  if (!['GET','POST','PUT','PATCH','DELETE'].includes(method)) throw new Error('Unsupported request method.');
+  if (typeof args.path !== 'string' || args.path.length > 1024) throw new Error('Provide a relative API path up to 1024 characters.');
   const requestPath = normalizeText(args.path, 1024);
   if (!requestPath) {
     throw new Error('args.path is required for action=request.');
@@ -2816,8 +2907,6 @@ export async function executeAppConnectorAction(
     detail: `${method} ${requestPath} completed (${result.status}).`,
     data: {
       status: result.status,
-      headers: result.headers,
-      url: result.url,
       body: result.data,
     },
   };

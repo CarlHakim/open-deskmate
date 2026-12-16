@@ -1,0 +1,18 @@
+.agent-workspace {
+  container-type: inline-size;
+}
+.agent-workspace-list {
+  max-height: 12rem;
+}
+@container (min-width: 46rem) {
+  .agent-workspace-panes {
+    grid-template-columns: clamp(14rem, 28%, 20rem) minmax(0, 1fr);
+  }
+  .agent-workspace-list {
+    max-height: 52vh;
+  }
+}
+.agent-workspace-panes :is(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+}

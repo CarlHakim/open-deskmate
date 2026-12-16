@@ -84,6 +84,9 @@ exports.default = async function afterPack(context) {
 
   // For single-arch builds, just copy the target architecture
   await copyNodeBinary(context, nodePlatform, archName);
+  if (nodePlatform === 'win32') {
+    await require('./bundle-mcp.cjs').bundleMcp(path.join(appOutDir, 'resources', 'skills'));
+  }
 
   // Re-sign macOS apps after modifying the bundle
   if (platformName === 'mac') {

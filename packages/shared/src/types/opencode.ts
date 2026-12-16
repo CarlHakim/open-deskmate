@@ -21,6 +21,13 @@ export interface OpenCodeStepStartMessage extends OpenCodeMessageBase {
   };
 }
 
+/** Optional native file output. The runtime validates raster payloads before use. */
+export interface OpenCodeFileMessage extends OpenCodeMessageBase {
+  type: 'file';
+  role?: string;
+  part?: unknown;
+}
+
 /** Text content event */
 export interface OpenCodeTextMessage extends OpenCodeMessageBase {
   type: 'text';
@@ -30,6 +37,7 @@ export interface OpenCodeTextMessage extends OpenCodeMessageBase {
     messageID: string;
     type: 'text';
     text: string;
+    attachments?: unknown;
     time?: {
       start: number;
       end: number;
@@ -68,6 +76,7 @@ export interface OpenCodeToolUseMessage extends OpenCodeMessageBase {
       status: 'pending' | 'running' | 'completed' | 'error';
       input?: unknown;
       output?: string;
+      attachments?: unknown;
       metadata?: { exit?: number; exitCode?: number };
     };
     time?: {
@@ -87,6 +96,7 @@ export interface OpenCodeToolResultMessage extends OpenCodeMessageBase {
     type: 'tool-result';
     toolCallID: string;
     output?: string;
+    attachments?: unknown;
     isError?: boolean;
     time?: {
       start: number;
@@ -129,6 +139,7 @@ export interface OpenCodeErrorMessage extends OpenCodeMessageBase {
 /** All OpenCode message types */
 export type OpenCodeMessage =
   | OpenCodeStepStartMessage
+  | OpenCodeFileMessage
   | OpenCodeTextMessage
   | OpenCodeToolCallMessage
   | OpenCodeToolUseMessage

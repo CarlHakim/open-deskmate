@@ -130,6 +130,34 @@ export class RecordedBuilds {
     markRecovery(row,run,'recovered',getBuildTokenBudget(row.budget));
     this.write(row);
   }
+  messagingAttempt(task: string, outcome: 'success'|'failed'|'denied'|'duplicate', duration: number, approvalMs: number, bytes: number, delivery: boolean) {
+    const row = this.member(task);
+    if (!row || row.closedWhenDisabled || row.observation.complete || !this.hasConsent(row.scope)) return;
+    const obs = row.observation;
+    obs.messagingActions = (obs.messagingActions ?? 0) + 1;
+    obs.messagingFailures = (obs.messagingFailures ?? 0) + Number(outcome === 'failed');
+    obs.messagingDenials = (obs.messagingDenials ?? 0) + Number(outcome === 'denied');
+    obs.messagingDuplicatesPrevented = (obs.messagingDuplicatesPrevented ?? 0) + Number(outcome === 'duplicate');
+    obs.messagingElapsedMs = (obs.messagingElapsedMs ?? 0) + duration;
+    obs.messagingApprovalMs = (obs.messagingApprovalMs ?? 0) + approvalMs;
+    obs.messagingResultBytes = (obs.messagingResultBytes ?? 0) + bytes;
+    obs.messagingSends = (obs.messagingSends ?? 0) + Number(delivery);
+    obs.messagingAccepted = (obs.messagingAccepted ?? 0) + Number(delivery && outcome === 'success');
+    this.write(row);
+  }
+  connectorAttempt(task: string, outcome: 'success'|'failed'|'denied'|'browser', duration = 0, bytes = 0, retried = false) {
+    const row = this.member(task);
+    if (!row || row.closedWhenDisabled || row.observation.complete || !this.hasConsent(row.scope)) return;
+    const obs = row.observation;
+    obs.connectorActions = (obs.connectorActions ?? 0) + Number(outcome !== 'browser');
+    obs.connectorFailures = (obs.connectorFailures ?? 0) + Number(outcome === 'failed');
+    obs.connectorDenials = (obs.connectorDenials ?? 0) + Number(outcome === 'denied');
+    obs.connectorRetries = (obs.connectorRetries ?? 0) + Number(retried);
+    obs.connectorElapsedMs = (obs.connectorElapsedMs ?? 0) + duration;
+    obs.connectorResultBytes = (obs.connectorResultBytes ?? 0) + bytes;
+    obs.connectorBrowserOverlap = (obs.connectorBrowserOverlap ?? 0) + Number(outcome === 'browser');
+    this.write(row);
+  }
   avoidedChild(task:string) {
     const row = this.member(task);
     if (!row || !this.hasConsent(row.scope)) return;

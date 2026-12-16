@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BuildDeliverable, TaskConfig } from '@accomplish/shared';
 import { buildDeliverableRepair, prepareBuildDeliverables, validateBuildDeliverables, verifyBuildDeliverables } from '@main/services/build-mode/deliverable-contract';
-import { saveWorkspaceCheckpoint } from '@main/services/build-mode/workspace-checkpoint';
+import { getWorkspaceCheckpointDirectory, saveWorkspaceCheckpoint } from '@main/services/build-mode/workspace-checkpoint';
 
 const paths = vi.hoisted(() => ({ userData: '' }));
 const runChecks = vi.hoisted(() => vi.fn());
@@ -26,6 +26,82 @@ describe('approved Build deliverables', () => {
   });
   const prepare = async (rules: BuildDeliverable[]) => (await prepareBuildDeliverables(config(rules)))!;
   const check = (scope: NonNullable<Awaited<ReturnType<typeof prepare>>>) => verifyBuildDeliverables(scope, { status: 'success' });
+
+  it('identifies only the wrong directory, rejects copying a second report, and verifies the corrected location', async () => {
+    await fs.writeFile(path.join(project,'package.json'),'{"version":"1.2.3"}');
+    const scope = await prepare([{path:'docs/release.md',operation:'create',unique:true,format:'text',documentTitle:'Release report',
+      sections:['Changes'], facts:[{label:'Version',source:{path:'package.json',pointer:'/version'}}]}]);
+    const report = '# Release report\nVersion: 1.2.3\n## Changes\nAdded verification.\n';
+    await fs.writeFile(path.join(project,'release.md'),report);
+    const result = await check(scope), file = result.buildDeliverableChecks![0];
+    expect(file.observedPath).toBe('release.md');
+    expect(file.requirements!.filter(entry => entry.verdict !== 'passed').map(entry => entry.name)).toEqual(['Directory']);
+    expect(buildDeliverableRepair(scope,result)).toContain('"misplaced":"release.md"');
+    await fs.mkdir(path.join(project,'docs'));
+    await fs.copyFile(path.join(project,'release.md'),path.join(project,'docs','release.md'));
+    expect((await check(scope)).buildDeliverableChecks![0].requirements!.filter(entry => entry.verdict !== 'passed').map(entry => entry.name)).toEqual(['Single delivered artifact']);
+    await fs.unlink(path.join(project,'release.md'));
+    expect((await check(scope)).status).toBe('success');
+    await fs.writeFile(path.join(project,'docs','release.md'),report.replace('1.2.3','1.2.4'));
+    const wrong = await check(scope);
+    expect(wrong.buildDeliverableChecks![0].requirements!.filter(entry => entry.verdict !== 'passed').map(entry => entry.name)).toEqual(['Fact · Version']);
+    await fs.writeFile(path.join(project,'package.json'),'{"version":"1.2.4"}');
+    expect((await check(scope)).error).toContain('source changed');
+  });
+
+  it('never identifies an old or ambiguous alternative as the task’s output', async () => {
+    await fs.writeFile(path.join(project,'report.txt'),'unrelated');
+    const scope = await prepare([{path:'docs/report.txt',operation:'create'}]);
+    expect((await check(scope)).buildDeliverableChecks![0].observedPath).toBeUndefined();
+    for (const folder of ['a','b']) {
+      await fs.mkdir(path.join(project,folder));
+      await fs.writeFile(path.join(project,folder,'report.txt'),'new');
+    }
+    expect((await check(scope)).buildDeliverableChecks![0].observedPath).toBeUndefined();
+  });
+
+  it('diagnoses a filename typo separately from the directory and permits a move only with matching task-write evidence', async () => {
+    const id = randomUUID();
+    await saveWorkspaceCheckpoint({id,scopeId:'scope',agentId:'test',workspaceRoot:project,workspaceRelativePath:'.',
+      createdAt:new Date().toISOString(),files:new Map(),totalBytes:0});
+    const scope = (await prepareBuildDeliverables({...config([{path:'docs/release.md',operation:'create',facts:[{label:'Version',expected:'1'}]}]),
+      buildBaselineId:id,buildBudgetScopeId:'scope'}))!;
+    await fs.mkdir(path.join(project,'docs'));
+    const value = 'Version: 1';
+    await fs.writeFile(path.join(project,'docs','relase.md'),value);
+    expect((await check(scope)).buildDeliverableChecks![0].observedPath).toBeUndefined();
+    await fs.writeFile(path.join(getWorkspaceCheckpointDirectory(id),'writes','1.json'),JSON.stringify({
+      relativePath:'docs/relase.md',before:null,after:value,verified:true,observed:true}));
+    const result = await check(scope);
+    expect(result.buildDeliverableChecks![0].requirements!.filter(row => row.verdict !== 'passed').map(row => row.name)).toEqual(['Filename']);
+    expect(buildDeliverableRepair(scope,result)).toContain('The task created these bytes');
+    await fs.writeFile(path.join(project,'docs','relase.md'),'owner edit');
+    expect((await check(scope)).buildDeliverableChecks![0].observedPath).toBeUndefined();
+  });
+
+  it('ignores illustrative fenced facts and enforces typed zero, false and null JSON fields independently',async () => {
+    const scope = await prepare([{path:'report.md',operation:'create',facts:[{label:'Version',expected:'1'}]},
+      {path:'proof.json',operation:'create',jsonFields:{count:0,ready:false,summary:null}}]);
+    await fs.writeFile(path.join(project,'report.md'),['Example:','~~~','Version: 1','~~~'].join('\n'));
+    await fs.writeFile(path.join(project,'proof.json'),'{"count":"0","ready":false,"summary":null}');
+    const checks = (await check(scope)).buildDeliverableChecks!;
+    expect(checks.map(file => file.requirements!.filter(row => row.verdict !== 'passed').map(row => row.name)))
+      .toEqual([['Fact · Version'],['JSON field count']]);
+  });
+
+  it.each(['normal','incognito'] as const)('verifies explicit Chat files against the original baseline after resume in %s mode', async privacyMode => {
+    const chat: TaskConfig = {taskId:'task01',agentId:'test',workingDirectory:project,prompt:'Prepare the release',privacyMode,
+      chatDelivery:{id:randomUUID(),files:[{path:'release.md',operation:'create',facts:[{label:'Version',expected:'1'}]}]}};
+    const initial = (await prepareBuildDeliverables(chat))!;
+    expect((await check(initial)).status).toBe('interrupted');
+    await fs.writeFile(path.join(project,'release.md'),'Version: 1');
+    await expect(prepareBuildDeliverables(chat)).rejects.toThrow('used previously');
+    const resumed = (await prepareBuildDeliverables({...chat,resumeChatDelivery:true}))!;
+    expect((await check(resumed)).status).toBe('success');
+    const dirs = await fs.readdir(paths.userData);
+    expect(dirs.includes('chat-output-receipts')).toBe(privacyMode === 'normal');
+    await expect(prepareBuildDeliverables({...chat,taskId:'other',resumeChatDelivery:true})).rejects.toThrow('original Chat');
+  });
 
   it('requires per-output check receipts, rejects a skipped check and invalidates receipts when bytes change', async () => {
     const scope = (await prepareBuildDeliverables({ ...config([{ path: 'report.txt', operation: 'verify',

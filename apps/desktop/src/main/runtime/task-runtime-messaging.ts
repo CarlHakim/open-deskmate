@@ -1,5 +1,6 @@
 import { BrowserWindow } from 'electron';
 import { observedToolOutcome } from '../opencode/tool-outcome';
+import { nativeAnswerImages } from '../opencode/answer-images';
 import type { OpenCodeMessage, TaskActivityEvent, TaskMessage } from '@accomplish/shared';
 import { addTaskActivity, addTaskMessage } from '../store/taskHistory';
 import { buildAssistantContentWithReasoning } from './task-message-reasoning';
@@ -100,13 +101,16 @@ function extractAssistantFromToolOutput(toolName: string, toolOutput: string): s
 }
 
 export function toTaskMessage(message: OpenCodeMessage): TaskMessage | null {
-  if (message.type === 'text') {
-    const content = buildAssistantContentWithReasoning(message, message.part.text);
-    if (content) {
+  if (message.type === 'text' || message.type === 'file') {
+    if (message.type === 'file' && message.role && message.role !== 'assistant') return null;
+    const content = message.type === 'text' ? buildAssistantContentWithReasoning(message, message.part.text) : '';
+    const attachments = nativeAnswerImages(message.type === 'file' ? [message.part] : message.part.attachments);
+    if (content || attachments.length) {
       return {
         id: createMessageId(),
         type: 'assistant',
-        content,
+        content: content || 'Image attached.',
+        ...(attachments.length ? { attachments } : {}),
         timestamp: new Date().toISOString(),
       };
     }
@@ -129,7 +133,8 @@ export function toTaskMessage(message: OpenCodeMessage): TaskMessage | null {
     const toolResultMsg = message as import('@accomplish/shared').OpenCodeToolResultMessage;
     const toolOutput = toolResultMsg.part.output || '';
     const isError = Boolean(toolResultMsg.part.isError);
-    const { cleanedText, attachments } = extractScreenshots(toolOutput);
+    const { cleanedText, attachments: screenshots } = extractScreenshots(toolOutput);
+    const attachments = isError ? screenshots : [...screenshots, ...nativeAnswerImages(toolResultMsg.part.attachments, screenshots)];
     const sanitizedText = sanitizeToolOutput(cleanedText, isError);
 
     return {
@@ -157,7 +162,9 @@ export function toTaskMessage(message: OpenCodeMessage): TaskMessage | null {
     };
     if (status === 'completed' || status === 'error') {
       const outcome = observedToolOutcome(toolUseMsg.part.state, toolName);
-      const { cleanedText, attachments } = extractScreenshots(toolOutput);
+      const { cleanedText, attachments: screenshots } = extractScreenshots(toolOutput);
+      const attachments = outcome.status === 'completed'
+        ? [...screenshots, ...nativeAnswerImages(toolUseMsg.part.state.attachments, screenshots)] : screenshots;
 
       if (outcome.status === 'completed') {
         const assistantContent = extractAssistantFromToolOutput(toolName, cleanedText);

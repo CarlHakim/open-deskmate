@@ -19,6 +19,8 @@ import { getLaunchAtLogin, getRunInBackground } from './store/appSettings';
 import { initBackground, setQuitting } from './background';
 import { initScheduler } from './services/scheduler';
 import { startWebhookServer } from './services/webhook-server';
+import { protectLegacyMessagingSecrets } from './store/gatewayConnectorExtensions';
+import { startMessagingSchedules, stopMessagingSchedules } from './services/messaging-schedules';
 import { startGatewayConnectorRuntimes, stopGatewayConnectorRuntimes } from './services/gateway-connector-runtimes';
 import { startConnectorBridgeRuntime, stopConnectorBridgeRuntime } from './services/connector-bridge-runtime';
 import { startCanvasHost, stopCanvasHost } from './services/canvas-host';
@@ -184,6 +186,7 @@ function closeNodeServer(server: { close: (cb?: (err?: Error) => void) => void }
 }
 
 async function runShutdownCleanup(): Promise<void> {
+  stopMessagingSchedules();
   setQuitting(true);
   stopDevParentWatchdog();
   if (unsubscribeBuildTerminalEntry) {
@@ -492,7 +495,12 @@ function resolveTaskWindowRoute(target: TaskWindowTarget): { route: string; titl
   };
 }
 
-function getAppIcon(): ReturnType<typeof nativeImage.createFromPath> | undefined {
+function getAppIcon(): string | ReturnType<typeof nativeImage.createFromPath> | undefined {
+  if (process.platform === 'win32') {
+    return app.isPackaged
+      ? path.join(process.resourcesPath, 'icon.ico')
+      : path.join(process.env.APP_ROOT!, 'resources', 'icon.ico');
+  }
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, 'icon.png')
     : path.join(process.env.APP_ROOT!, 'resources', 'icon.png');
@@ -777,11 +785,6 @@ function createWindow() {
   console.log('[Main] Creating main application window');
 
   // Get app icon
-  const iconPath = app.isPackaged
-    ? path.join(process.resourcesPath, 'icon.png')
-    : path.join(process.env.APP_ROOT!, 'resources', 'icon.png');
-  const icon = nativeImage.createFromPath(iconPath);
-
   const preloadPath = getPreloadPath();
   console.log('[Main] Using preload script:', preloadPath);
 
@@ -791,7 +794,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'Open Deskmate',
-    icon: icon.isEmpty() ? undefined : icon,
+    icon: getAppIcon(),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 16, y: 16 },
     webPreferences: {
@@ -1018,7 +1021,9 @@ if (!gotTheLock) {
     buildRuntimeToolsApiServer = startBuildRuntimeToolsApiServer();
     toolDiscoveryApiServer = startToolDiscoveryApiServer();
     webhookServer = startWebhookServer();
+    try { protectLegacyMessagingSecrets(); } catch { console.warn('Check messaging credential storage before using connectors.'); }
     startConnectorBridgeRuntime();
+    try { startMessagingSchedules(); } catch { console.warn('Scheduled messages could not be loaded.'); }
     try {
       await startCanvasHost();
     } catch (err) {

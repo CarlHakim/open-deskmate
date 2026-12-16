@@ -12,6 +12,7 @@ export type BuildTerminalPaneProps = {
   session: BuildTerminalSessionSummary;
   layoutHeightToken: number;
   isActive: boolean;
+  visible: boolean;
   onActivate: () => void;
   onNewTerminal: () => void;
   onSplitTerminal: () => void;
@@ -25,6 +26,7 @@ export const BuildTerminalPane = memo(function BuildTerminalPane({
   session,
   layoutHeightToken,
   isActive,
+  visible,
   onActivate,
   onNewTerminal,
   onSplitTerminal,
@@ -35,6 +37,8 @@ export const BuildTerminalPane = memo(function BuildTerminalPane({
   const xtermRef = useRef<XTermTerminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const resizeToContainerRef = useRef<(() => void) | null>(null);
+  const activeRef = useRef(isActive && visible);
+  activeRef.current = isActive && visible;
   const renderedSeqRef = useRef(0);
   const outputCursorRef = useRef(0);
   const followOutputRef = useRef(true);
@@ -82,12 +86,18 @@ export const BuildTerminalPane = memo(function BuildTerminalPane({
     });
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
-    terminal.open(container);
+    // xterm schedules viewport work on open. Wait for the mount to settle so a
+    // discarded render never queues callbacks against a disposed renderer.
+    const openFrame = window.requestAnimationFrame(() => {
+      terminal.open(container);
+      if (activeRef.current) terminal.focus();
+    });
     xtermRef.current = terminal;
     fitAddonRef.current = fitAddon;
     renderedSeqRef.current = 0;
 
     const resizeToContainer = () => {
+      if (xtermRef.current !== terminal || !container.clientWidth || !container.clientHeight) return;
       fitAddon.fit();
       if (!agentId) return;
       void accomplish.resizeBuildTerminalSession({
@@ -143,17 +153,16 @@ export const BuildTerminalPane = memo(function BuildTerminalPane({
       scheduleTerminalRefit(resizeToContainer, terminal, followOutputRef.current);
     });
     resizeObserver.observe(container);
-    window.setTimeout(() => {
-      scheduleTerminalRefit(resizeToContainer, terminal, followOutputRef.current);
-    }, 0);
+
     if (typeof document !== 'undefined' && 'fonts' in document) {
       void (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts?.ready?.then(() => {
-        if (!xtermRef.current) return;
+        if (xtermRef.current !== terminal) return;
         scheduleTerminalRefit(resizeToContainer, terminal, followOutputRef.current);
       });
     }
 
     return () => {
+      window.cancelAnimationFrame(openFrame);
       resizeObserver.disconnect();
       dataDisposable.dispose();
       scrollDisposable.dispose();
@@ -167,7 +176,7 @@ export const BuildTerminalPane = memo(function BuildTerminalPane({
 
   useEffect(() => {
     const terminal = xtermRef.current;
-    if (!terminal || !agentId) return;
+    if (!terminal || !agentId || !visible) return;
 
     let cancelled = false;
 
@@ -230,7 +239,7 @@ export const BuildTerminalPane = memo(function BuildTerminalPane({
       window.clearInterval(interval);
       unsubscribe();
     };
-  }, [accomplish, agentId, session.id]);
+  }, [accomplish, agentId, session.id, visible]);
 
   useEffect(() => {
     const resizeToContainer = resizeToContainerRef.current;
@@ -243,13 +252,13 @@ export const BuildTerminalPane = memo(function BuildTerminalPane({
   }, [layoutHeightToken]);
 
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || !visible) return;
     const terminal = xtermRef.current;
     const resizeToContainer = resizeToContainerRef.current;
-    if (!terminal || !resizeToContainer) return;
+    if (!terminal?.element || !resizeToContainer) return;
     scheduleTerminalRefit(resizeToContainer, terminal, followOutputRef.current);
     terminal.focus();
-  }, [isActive]);
+  }, [isActive, visible]);
 
   return (
     <div
@@ -280,6 +289,7 @@ export const BuildTerminalPane = memo(function BuildTerminalPane({
   prev.accomplish === next.accomplish
   && prev.agentId === next.agentId
   && prev.layoutHeightToken === next.layoutHeightToken
+  && prev.visible === next.visible
   && prev.isActive === next.isActive
   && prev.session.id === next.session.id
   && prev.session.title === next.session.title
@@ -297,6 +307,7 @@ export function isTerminalNearBottom(terminal: XTermTerminal): boolean {
 
 export function scheduleTerminalScrollToBottom(terminal: XTermTerminal): void {
   const syncViewport = () => {
+    if (!terminal.element?.isConnected) return;
     terminal.scrollToBottom();
     const viewport = terminal.element?.querySelector('.xterm-viewport') as HTMLElement | null | undefined;
     if (viewport) {
@@ -318,6 +329,7 @@ export function scheduleTerminalRefit(
   shouldFollowOutput: boolean,
 ): void {
   const run = () => {
+    if (!terminal.element?.isConnected || !terminal.element.clientWidth) return;
     resizeToContainer();
     if (shouldFollowOutput) {
       scheduleTerminalScrollToBottom(terminal);

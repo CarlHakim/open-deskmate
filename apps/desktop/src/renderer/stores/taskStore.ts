@@ -1,3 +1,4 @@
+type ChatOutputOptions = { chatDelivery?: import('@accomplish/shared').ChatDelivery; resumeChatDelivery?: boolean; workingDirectory?: string };
 import { create } from 'zustand';
 import type {
   Task,
@@ -51,7 +52,7 @@ interface TaskState {
   // Actions
   startTask: (config: TaskConfig) => Promise<Task | null>;
   setSetupProgress: (taskId: string | null, message: string | null) => void;
-  sendFollowUp: (message: string, attachedFiles?: string[], usageProjectId?: string | null) => Promise<void>;
+  sendFollowUp: (message: string, attachedFiles?: string[], usageProjectId?: string | null, outputs?: ChatOutputOptions) => Promise<void>;
   setTaskUsageProject: (taskId: string, usageProjectId: string | null) => Promise<void>;
   cancelTask: () => Promise<void>;
   interruptTask: () => Promise<void>;
@@ -205,6 +206,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         }],
         createdAt: now,
         workingDirectory: finalConfig.workingDirectory,
+        chatDelivery: finalConfig.chatDelivery,
         attachedFiles: finalConfig.attachedFiles,
         privacyMode: finalConfig.privacyMode ?? 'normal',
         usageProjectId: finalConfig.usageProjectId ?? null,
@@ -276,7 +278,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
   },
 
-  sendFollowUp: async (message: string, attachedFiles?: string[], usageProjectId?: string | null) => {
+  sendFollowUp: async (message: string, attachedFiles?: string[], usageProjectId?: string | null, outputs?: ChatOutputOptions) => {
     const accomplish = getAccomplish();
     const { currentTask, startTask } = get();
     if (!currentTask) {
@@ -288,6 +290,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       return;
     }
 
+    const retryDelivery = outputs?.resumeChatDelivery || (!outputs?.chatDelivery && currentTask.status === 'interrupted' && currentTask.chatDelivery && /^(continue|retry)[.!]?$/i.test(message.trim()));
+    const deliveryOptions = retryDelivery ? {resumeChatDelivery:true} : outputs;
     const rawSessionId = currentTask.result?.sessionId || currentTask.sessionId;
     const sessionId = typeof rawSessionId === 'string' && rawSessionId.startsWith('ses')
       ? rawSessionId
@@ -296,6 +300,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const nextUsageProjectId = usageProjectId !== undefined ? usageProjectId : currentTask.usageProjectId ?? null;
 
     // If no session but task was interrupted, start a fresh task with the new message
+    if (!sessionId && retryDelivery) { set({ error:'The original Chat session is unavailable. Review the current files and start a new output request.' }); return; }
     if (!sessionId && currentTask.status === 'interrupted') {
       void accomplish.logEvent({
         level: 'info',
@@ -304,6 +309,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       });
       await startTask({
         prompt: message,
+        ...(outputs?.chatDelivery && {chatDelivery:outputs.chatDelivery, workingDirectory:outputs.workingDirectory}),
         attachedFiles,
         privacyMode: currentTask.privacyMode ?? 'normal',
         usageProjectId: nextUsageProjectId,
@@ -343,7 +349,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           }
         : null,
       tasks: state.tasks.map((t) =>
-        t.id === taskId ? { ...t, status: 'running' as TaskStatus, usageProjectId: nextUsageProjectId } : t
+        t.id === taskId ? { ...t, status: 'running' as TaskStatus, updatedAt: userMessage.timestamp, usageProjectId: nextUsageProjectId } : t
       ),
     }));
 
@@ -351,7 +357,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       void accomplish.logEvent({
         level: 'info',
         message: 'UI follow-up sent',
-        context: { taskId: currentTask.id, message },
+        context: { taskId: currentTask.id, ...(currentTask.privacyMode !== 'incognito' && {message}) },
       });
       const task = await accomplish.resumeSession(
         sessionId,
@@ -359,13 +365,13 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         currentTask.id,
         attachedFiles,
         currentTask.privacyMode ?? 'normal',
-        nextUsageProjectId
+        nextUsageProjectId, ...(deliveryOptions ? [deliveryOptions] as const : [])
       );
 
       // Update status based on response (could be 'running' or 'queued')
       set((state) => ({
         currentTask: state.currentTask
-          ? { ...state.currentTask, status: task.status, usageProjectId: task.usageProjectId ?? nextUsageProjectId }
+          ? { ...state.currentTask, chatDelivery: task.chatDelivery, status: task.status, usageProjectId: task.usageProjectId ?? nextUsageProjectId }
           : null,
         isLoading: task.status === 'queued',
         tasks: state.tasks.map((t) =>
@@ -376,11 +382,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       set((state) => ({
         error: err instanceof Error ? err.message : 'Failed to send message',
         isLoading: false,
-        currentTask: state.currentTask
-          ? { ...state.currentTask, status: 'failed' }
-          : null,
+        currentTask: state.currentTask?.id === taskId
+          ? retryDelivery ? currentTask : { ...state.currentTask, status: 'failed' } : state.currentTask,
         tasks: state.tasks.map((t) =>
-          t.id === taskId ? { ...t, status: 'failed' as TaskStatus } : t
+          t.id === taskId ? { ...t, status: retryDelivery ? currentTask.status : 'failed' as TaskStatus } : t
         ),
       }));
       void accomplish.logEvent({
@@ -451,7 +456,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   interruptTask: async () => {
     const accomplish = getAccomplish();
     const { currentTask } = get();
-    if (currentTask && (currentTask.status === 'running' || currentTask.status === 'queued')) {
+    if (currentTask && ['running', 'queued', 'waiting_permission'].includes(currentTask.status)) {
       void accomplish.logEvent({
         level: 'info',
         message: 'UI interrupt task',
@@ -516,6 +521,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       let updatedCurrentTask = state.currentTask;
       let updatedTasks = state.tasks;
       let newStatus: TaskStatus | null = null;
+
+      // Move resumed chats up once per prompt without copying streamed messages into history.
+      if (event.type === 'message' && event.message?.type === 'user') {
+        const updatedAt = event.message.timestamp;
+        updatedTasks = state.tasks.map(task => task.id === event.taskId ? { ...task, updatedAt } : task);
+      }
 
       // Handle message events - only if viewing this task
       if (event.type === 'message' && event.message && isCurrentTask && state.currentTask) {
@@ -582,7 +593,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       if (newStatus) {
         const finalStatus = newStatus;
         updatedTasks = state.tasks.map((t) =>
-          t.id === event.taskId ? { ...t, status: finalStatus } : t
+          t.id === event.taskId ? { ...t, status: finalStatus, updatedAt: new Date().toISOString() } : t
         );
       }
 
@@ -764,6 +775,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       accomplish.listTasks(agentId),
       loadFolderAssignmentsFromIPC(),
     ]);
+    if (useAgentStore.getState().activeAgentId !== agentId) return;
     // Apply folder assignments from main process
     const tasksWithFolders = tasks.filter(task => task.privacyMode !== 'incognito').map((task) => ({
       ...task,

@@ -112,10 +112,14 @@ export function WorkItemAcceptanceCriteria({ criteria, projectId, reviewItems, o
                   <option value="">Choose a review item</option>
                   {reviewItems.map(item => <option key={item.id} value={item.id}>{item.title}{item.archived ? ' (archived)' : ''}</option>)}
                 </select>}
-                {(evidence?.kind === 'test' || evidence?.kind === 'review') && <input type="url" aria-label={`Evidence URL for criterion ${index + 1}`} maxLength={2048} className={`${fieldClass} flex-1`} placeholder="https://…" value={evidence.url} onChange={event => update(row.id, { evidence: { ...evidence, url: event.target.value } })} />}
+                {(evidence?.kind === 'test' || evidence?.kind === 'review') && <input type="url" aria-label={`Evidence URL for criterion ${index + 1}`} maxLength={2048} className={`${fieldClass} flex-1`} placeholder={kind === "test" ? "GitHub Actions run URL" : "GitHub pull request URL"} value={evidence.url} onChange={event => update(row.id, { evidence: { kind: evidence.kind, url: event.target.value } })} />}
               </div>
             </> : <p className="text-sm">{row.text}</p>}
             {evidenceLink(evidence)}
+            {(evidence?.kind === 'test' || evidence?.kind === 'review') && evidence.url && <span className="text-xs text-muted-foreground">
+              {evidence.verifiedVersion ? 'Last verified on commit ' + evidence.verifiedVersion.slice(0, 10)
+                : 'Save to verify the GitHub result against the current Build workspace commit.'}
+            </span>}
             {onChange && <label className="flex items-center gap-2 text-xs">
               <input type="checkbox" checked={row.requiredReviewers === 2}
                 onChange={event => update(row.id, { requiredReviewers: event.target.checked ? 2 : 1 })} />
