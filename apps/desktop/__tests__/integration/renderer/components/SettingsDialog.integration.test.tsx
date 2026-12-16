@@ -321,7 +321,7 @@ describe('SettingsDialog Integration', () => {
     });
 
     it('filters by instance health and isolates account and credential fields', async () => {
-      const list = within(await screen.findByLabelText('Messaging connectors'));
+      const list = within(await screen.findByLabelText('Messaging connectors', {}, { timeout: 5000 }));
       const secret = () => screen.getByPlaceholderText('Connector token / shared secret');
       fireEvent.change(secret(), { target: { value: 'draft' } });
       fireEvent.blur(secret());

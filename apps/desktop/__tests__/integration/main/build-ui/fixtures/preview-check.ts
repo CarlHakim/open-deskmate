@@ -14,6 +14,9 @@ async function run() {
   await writeFile(process.env.BUILD_UI_TEST_RESULT!, JSON.stringify(result));
 }
 
+// Closing the preview must not quit Electron while the result file is still being written.
+app.on('window-all-closed', () => {});
+
 void run().catch(error => {
   console.error(error);
   process.exitCode = 1;
