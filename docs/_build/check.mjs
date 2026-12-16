@@ -54,9 +54,27 @@ for (const [kind, count] of [
 ]) {
   const cards = pages.get('/integrations/' + kind + '/').querySelectorAll('[data-key] a.tile');
   assert(cards.length >= count);
-  for (const card of cards) assert(pages.get(card.href).querySelector('tbody tr'), card.href);
+  for (const card of cards) {
+    const guide = pages.get(card.href);
+    assert(guide.querySelector('table.stackable tbody tr'), card.href);
+    assert(!guide.body.textContent.includes('webhook below'), card.href);
+    assert(!guide.body.textContent.includes('All apps connectors'), card.href);
+  }
 }
 assert.equal(pages.get('/download/').querySelectorAll('a[href$=".exe"]').length, 2);
+const models = pages.get('/integrations/models/');
+const headings = Array.from(models.querySelectorAll('.stackable th'), (th) => th.textContent);
+assert.equal(headings.length, 3);
+for (const row of models.querySelectorAll('.stackable tbody tr')) {
+  assert.deepEqual(
+    Array.from(row.querySelectorAll('.mobile-label'), (label) => label.textContent),
+    headings.slice(1)
+  );
+}
+assert.equal(
+  pages.get('/features/interactive-answers/').querySelectorAll('table.answer-features tbody tr').length,
+  20
+);
 const index = JSON.parse(read('search.json'));
 assert.equal(index.length, pages.size - 2);
 for (const entry of index) assert(pages.has(entry.route));

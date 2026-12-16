@@ -62,7 +62,7 @@ function card([path, title, summary], group) {
   return `<a class="tile" href="/${path}/">${shot ? '<img loading="lazy" src="/' + shot + '.png" width="1680" height="960" alt="">' : ''}<div><small>${e(group)}</small><h2>${e(title)} <span aria-hidden="true">→</span></h2><p>${e(summary)}</p></div></a>`;
 }
 function filter(label, list) {
-  return `<div class="filter"><label>${e(label)}<input type="search" placeholder="Search by name or action…" autocomplete="off"></label><output role="status"></output><div class="tiles">${list.map((a) => '<div data-key="' + escapeAttr(a.text.toLowerCase()) + '">' + a.html + '</div>').join('')}</div></div>`;
+  return `<div class="filter"><label>${e(label)}<input type="search" placeholder="Find a name or action…" autocomplete="off"></label><output role="status"></output><div class="tiles">${list.map((a) => '<div data-key="' + escapeAttr(a.text.toLowerCase()) + '">' + a.html + '</div>').join('')}</div></div>`;
 }
 const groups = Object.keys(collections);
 const links = (section, current) => {
@@ -102,8 +102,11 @@ function page(path, title, description, content, group, wide = false) {
  <button aria-expanded="false" aria-controls="sections">Browse sections +</button>
  <nav id="sections" aria-label="Documentation">${[section, ...groups.filter((s) => s !== section)].map((s) => links(s, path)).join('')}</nav></aside>`;
   const searchBox = guide
-    ? `<section class="search" id="search"><label>Search guides, integrations and features<input type="search" id="query" placeholder="Try Telegram, token allowance or Git…" autocomplete="off"></label><output role="status"></output><div id="results"></div></section>`
+    ? `<section class="search" id="search"><label>Search guides, integrations and features<input type="search" id="query" placeholder="Try Telegram or Git…" autocomplete="off"></label><output role="status"></output><div id="results"></div></section>`
     : '';
+  if (path.startsWith('integrations/')) {
+    content = content.replace(/<table>[\s\S]*?<\/table>/g, responsiveTable);
+  }
   const main = `<main id="main" class="inner"><div class="wrap ${wide ? 'wide' : 'columns'}">${sidebar}
  <div class="content">
  <div class="kicker">${e(group)}</div><h1>${wide ? title.replace(/(\S+(?: \S+)?$)/, '<em>$1</em>') : e(title)}</h1>
@@ -112,7 +115,8 @@ function page(path, title, description, content, group, wide = false) {
  </div></div></main>`;
   if (!guide) {
     const body = parseHTML('<html><body>' + content + '</body></html>').document.body;
-    body.querySelectorAll('script,style').forEach((t) => t.remove());
+    body.querySelectorAll('script,style,.mobile-label,button,.figure-tools').forEach((t) => t.remove());
+    body.querySelectorAll('p,li,h2,h3,td,th,small,summary,div,a,code,br').forEach((el) => el.after(' '));
     search.push({ title, route, group, description, text: body.textContent.replace(/\s+/g, ' ').trim() });
   }
   write(path + '/index.html', head + main + end);
@@ -143,16 +147,123 @@ const redirect = {
   automations: 'features/automations',
   'saving-answers-and-exports': 'guides/scrapbook',
 };
+// Preserve the table semantics when narrow screens display each row as a block.
+function responsiveTable(html) {
+  const { document } = parseHTML(html);
+  const table = document.querySelector('table');
+  table.className = 'stackable';
+  const roles = {
+    table: 'table',
+    thead: 'rowgroup',
+    tbody: 'rowgroup',
+    tr: 'row',
+    th: 'columnheader',
+    td: 'cell',
+  };
+  for (const [tag, role] of Object.entries(roles)) {
+    document.querySelectorAll(tag).forEach((el) => el.setAttribute('role', role));
+  }
+  const headings = Array.from(table.querySelectorAll('thead th'), (th) => th.textContent);
+  if (headings.length > 2) {
+    table.querySelectorAll('tbody tr').forEach((row) => {
+      Array.from(row.children).forEach((cell, index) => {
+        if (!index) return;
+        const label = document.createElement('span');
+        label.className = 'mobile-label';
+        label.setAttribute('aria-hidden', 'true');
+        label.textContent = headings[index];
+        cell.prepend(label);
+      });
+    });
+  }
+  return table.outerHTML;
+}
+// Adapt desktop help for readers without the app open. Keep the original in-app help unchanged.
+function websiteHelp(raw) {
+  const headings = {
+    'When To Use It': 'When to use this feature',
+    'Quick Steps': 'Get started',
+    'Step-By-Step: Create A Budget Window': 'Set a spending or token limit for a period',
+    'What Gets Tracked': 'Which tokens and costs count towards a project?',
+    'Tracking Only': 'Track usage without setting a limit',
+    'Budget Windows': 'How budget periods overlap',
+    'Warn And Block': 'Choose whether to warn or block new tasks',
+    'Why Estimates May Differ From Provider Billing': 'Why your estimate can differ from your bill',
+    'Pricing Setup': 'Enter the prices for your model',
+    'Three Different Meanings Of Budget': 'Which budget does this setting change?',
+    'Capability Levels': 'Choose the tools your model can use',
+    'Context Limits': 'How much text can your model process at once?',
+    'New Tasks After Model Changes': 'Start a new task after changing models',
+    'Tools And Local Models': 'Match the task to your model',
+    'What It Shows': 'What the Changes & Git panel shows',
+    'Step-By-Step: Commit And Push Updates': 'Save changes and push them to a remote repository',
+    'Step-By-Step: Add A Remote': 'Connect a remote repository',
+    'Git Next Step': 'Choose the next Git action',
+    'Popup Review': 'Open a larger comparison',
+    'Files Tab': 'Compare files side by side',
+    'Diff Tab': 'Read the changes line by line',
+    'Resolve Mismatch': 'When local and remote changes differ',
+    'Remote Setup': 'Sign in to a Git provider',
+    'Save An Answer': 'Save a copy of an agent’s answer',
+    'Add Other Material': 'Add files, links and notes',
+    'Open And Edit A Card': 'View the original or edit the saved card',
+    'Scrapbook Or Prompt Library?': 'Should I save an answer or a reusable prompt?',
+    'Related Pages': 'Related guides',
+    'Related Sections': 'Related guides',
+    'Address a message by name': 'Save a recipient as a contact',
+    'What your agent can do': 'Which messaging actions does each service support?',
+    'Bridges and advanced settings': 'Connect a messaging service through a bridge',
+  };
+  return raw
+    .replace(/^## (.+)$/gm, (heading, label) => (headings[label] ? '## ' + headings[label] : heading))
+    .replaceAll('Settings > ', 'Settings → ')
+    .replaceAll('Activity Timeline And Recovery', 'Troubleshoot a paused task')
+    .replaceAll('Interactive Answers And Choices', 'Interactive answers')
+    .replaceAll('Local Models And Ollama', 'Local models with Ollama')
+    .replace('Settings → Usage estimate', 'Settings → API usage estimate')
+    .replace(
+      'Open Deskmate can run local models through Ollama.',
+      'Ollama runs the model on your computer. An agent can still send data to other services through web tools and connected accounts.'
+    )
+    .replace(
+      'Local model capability controls how much of the desktop/tool stack is exposed to the model.',
+      'Start with Chat only for a small model. Each higher level makes more tools available and adds instructions to the prompt.'
+    )
+    .replace(
+      'It replaces the older **Proposed Changes / Diff** workflow.',
+      'A **commit** saves a version of your work locally. A **push** sends commits to a shared repository, called a remote. The upstream branch is the branch your local copy follows there.'
+    )
+    .replace(
+      'Child spending/runtime limit | Operational supervision of a helper using recorded costs and runtime.',
+      'Subagent limit | Limits the time or recorded cost of a helper’s work.'
+    )
+    .replace(
+      'Recorded AI usage and project money/token windows, with configured warn/block behaviour.',
+      'Tracks project usage and can warn you or block new runs when spending or token limits are exceeded.'
+    )
+    .replace(
+      'Some services use a built-in bridge',
+      'A bridge passes messages between OpenDeskMate and a messaging service. Some services use a built-in bridge'
+    );
+}
 function articleMarkdown(key) {
   const file = key.startsWith('help:')
     ? '../apps/desktop/resources/help-defaults/' + key.slice(5)
     : '_articles/' + key;
-  const source = read(file + '.md')
+  const raw = read(file + '.md');
+  const source = (key.startsWith('help:') ? websiteHelp(raw) : raw)
     .replace(/^# [^\n]+\n/, '')
+    .replace(
+      '| Service | Additional built-in actions where the account permits them |',
+      '| Service | Additional actions |'
+    )
     .replace(
       '<!-- account-notes -->',
       '## Subscription accounts\n\n' +
-        read('opencode-runtime.md').split('## Connecting an account')[1].split('## Runtime verification')[0]
+        read('opencode-runtime.md')
+          .split('## Connecting an account')[1]
+          .split('## Runtime verification')[0]
+          .replace('The selected credential moves between the two CLI processes through a private pipe. ', '')
     )
     .replace(/\]\(([^)]+)\.md\)/g, (m, target) =>
       redirect[basename(target)] ? '](/' + redirect[basename(target)] + '/)' : m
@@ -166,9 +277,10 @@ for (const [path, title, desc, source, shot] of articles) {
   let html = shot ? picture(shot) : '';
   if (path === 'features/interactive-answers') html += read('_build/demo.html');
   const article = articleMarkdown(source);
-  html += path === 'features/interactive-answers'
-    ? article.replace('<table>', '<table class="answer-features">')
-    : article;
+  html +=
+    path === 'features/interactive-answers'
+      ? article.replace('<table>', '<table class="answer-features">')
+      : article;
   if (path === 'features/agents') html += picture('settings');
   if (path === 'features/project-management') html += picture('project-management-page');
   page(path, title, desc, html, collections[section][0]);

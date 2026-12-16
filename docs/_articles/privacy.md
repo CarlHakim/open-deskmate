@@ -1,6 +1,6 @@
-## Where information goes
+## What leaves your computer?
 
-OpenDeskMate runs on your PC. A hosted model receives prompts and the context sent for processing. A local model through Ollama can keep inference on the machine. Web tools, connectors and remote endpoints may still exchange data with other services.
+OpenDeskMate runs on your PC. When you use a cloud model, its provider receives your prompt and any context the agent includes, such as file excerpts or previous messages. With Ollama on your PC, the model can process requests locally. Web tools and connected accounts can still exchange data with other services.
 
 ## Start a fresh conversation
 
@@ -12,7 +12,7 @@ Use **Settings → Permission Policy** to review file and tool rules, agent over
 
 ## Control connected accounts
 
-For messaging, **Access** determines who can reach the agent and **Agent access** determines what it can do. A reply can include earlier delivery context. [Review conversation matching and retention](/guides/connect-messaging/).
+For messaging, **Access** determines who can reach the agent and **Agent access** determines what it can do. When you reply, the agent can use a previous message it sent to understand your question. [Learn how OpenDeskMate matches replies and stores delivery history](/guides/connect-messaging/).
 
 For apps, start with read-only access. Review **Activity** after a test and remove permissions you no longer need. [See the account rules](/guides/connect-apps/).
 

@@ -8,12 +8,12 @@
 
 ## Take an idea from Chat to Build
 
-1. Ask Chat for a simple offline HTML welcome card with a heading and a subtitle. Request a fenced HTML block.
+1. Ask Chat for a simple offline HTML welcome card with a heading and a subtitle. Ask the agent to put the HTML in a code block so you can preview it.
 2. Switch between **Code** and **Preview**. Edit the heading and save a version.
 3. Open **… → Build this project**. Review the proposed task, choose a dedicated folder and ask for an index.html file.
 4. Run the task. Inspect the result on desktop and mobile, then review the changed file.
 
-## Test a Telegram briefing
+## Send a Telegram briefing and test a reply
 
 1. [Connect Telegram](/integrations/messaging/telegram/) to your agent. Allow your own user ID and save the intended destination as a contact.
 2. Ask the agent to send the test text “Friday briefing, three stories ready for review” to that contact. Verify the recipient before approving.

@@ -4,11 +4,11 @@
 
 ## 2. Connect a model
 
-Open **Settings → Model & API settings**. [Choose a provider or a local model](/integrations/models/). Save the connection and choose **Use model** when offered. Check the selected agent for a model override.
+Open **Settings → Model & API settings**. [Choose a provider or a local model](/integrations/models/). Save the connection and choose **Use model** when offered. Open **Settings → Agents** and check whether your chosen agent uses the default model or has its own selection.
 
 ## 3. Ask a first question
 
-Open **Chat Mode** and start a task. Try this sample without giving access to any personal files:
+Open **Chat Mode** and start a task. You can try this example without attaching any files:
 
 > Make an interactive bar chart for Monday, Tuesday and Wednesday, with 12, 19 and 15 completed tasks. Which day was busiest?
 

@@ -214,8 +214,24 @@ header {
 .prose th {
   background: var(--tint);
 }
-.prose td:first-child {
-  width: 34%;
+.prose :where(table:not(.answer-features)) :is(td, th):first-child {
+  width: 1%;
+  min-width: 9em;
+  overflow-wrap: normal;
+  font-weight: 600;
+  color: var(--ink);
+}
+.prose table:not(.answer-features) td:first-child code {
+  font-weight: 400;
+}
+.prose table:not(.answer-features, .stackable) :is(td, th):first-child {
+  min-width: clamp(8em, 17vw, 13em);
+}
+.prose :where(.stackable:has(.mobile-label)) :is(th, td):first-child {
+  width: 26%;
+}
+.mobile-label {
+  display: none;
 }
 .answer-features {
   table-layout: fixed;
@@ -257,7 +273,18 @@ header {
   overflow: hidden;
 }
 .tile {
+  display: flex;
+  flex-direction: column;
   height: 100%;
+}
+.tile img {
+  order: 1;
+  margin-top: auto;
+}
+.tile h2 {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
 }
 .tile:hover {
   border-color: var(--teal);
@@ -546,6 +573,41 @@ header {
     padding: 6px;
     font-size: 14px;
   }
+  .prose .stackable,
+  .stackable tbody,
+  .stackable tr,
+  .stackable td {
+    display: block;
+  }
+  .stackable thead tr {
+    display: table-row;
+  }
+  .stackable thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .prose table:not(.answer-features, .stackable) :is(td, th):first-child {
+    min-width: 7.5em;
+  }
+  .stackable tbody tr {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .prose .stackable tbody tr td,
+  .prose .stackable tbody tr td:first-child {
+    width: auto;
+    padding: 0;
+    border: 0;
+  }
+  .mobile-label {
+    display: block;
+    margin-top: 6px;
+    color: var(--teal);
+    font-weight: 600;
+  }
   .prose .answer-features :is(th, td):first-child {
     width: 2.3em;
   }
@@ -574,6 +636,16 @@ header {
   }
 }
 @media (max-width: 410px) {
+  .guide-index {
+    padding-inline: 0;
+    justify-content: space-between;
+  }
+  .guide-index a.find,
+  .guide-index button {
+    padding-inline: 6px;
+    text-align: center;
+    flex: auto;
+  }
   .bar .brand {
     font-size: 17px;
     gap: 3px;

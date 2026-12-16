@@ -1,4 +1,4 @@
-## Set defaults first
+## Choose the default model and working folder
 
 Open **Settings → Model & API settings** and test a [model connection](/integrations/models/). In **Workspace Defaults**, choose a dedicated folder. Keep unrelated files outside it.
 
@@ -11,8 +11,8 @@ Open **Settings → Model & API settings** and test a [model connection](/integr
 
 ## Set display preferences
 
-In Chat, open **Appearance**. In the AI Build Operator, open **Activity bubbles** beside New task. Choose the activity visibility and rich answer settings for each mode independently.
+In Chat, open **Appearance**. In the AI Build Operator, open **Activity bubbles** beside New task. For each mode, choose when to display tool activity and whether answers should include interactive previews.
 
-## Plan your limits
+## Set spending and token limits
 
 Set a task allowance in Build Mode, then choose a [project budget](/guides/budgets/) for longer work. Check which provider is selected before enabling [scheduled runs](/features/automations/).

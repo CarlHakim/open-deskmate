@@ -6,15 +6,17 @@ Allow time for extraction on the first launch. Check free space on the Windows d
 
 Test the connection under **Model & API settings**. Verify the selected account and the agent's model override. For Ollama, check that the local service is running and the model has been downloaded. For subscriptions, check provider limits and start a fresh chat after reconnecting.
 
-## Build paused or the preview is blank
+## Build pauses before sending a request
 
 Check the selected folder and the allowance indicator. Compare the estimate with the remaining tokens. If you choose to increase the allowance, resume from the pause controls. A provider quota may still prevent a request.
 
-For a blank preview, check the start command, port and first error in Runtime Logs. Open the recorded check and inspect the affected file before repeating a command that might already have changed something.
+## The project preview is blank
+
+Check the start command, port and first error in Runtime Logs. Open the recorded check and inspect the affected file before repeating a command that might already have changed something.
 
 ## A connector cannot reply
 
-Review the saved account and routing, allowed sender, monitored conversation, mention requirements and agent permissions. Check **Activity** for the last attempt and delivery receipt before sending again. [Find your connector](/integrations/).
+Check which agent receives messages for the saved account. Review the allowed sender, monitored conversation, mention requirements and agent permissions. Check **Activity** for the last attempt and delivery receipt before sending again. [Find your connector](/integrations/).
 
 ## Run diagnostics
 

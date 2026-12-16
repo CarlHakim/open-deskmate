@@ -1,7 +1,7 @@
 export const collections = {
   features: [
     'Features',
-    'Explore the workspace',
+    'Explore OpenDeskMate features',
     'See how Chat, Build and project tools fit together. Open a guide for examples and screenshots.',
   ],
   integrations: [
@@ -12,7 +12,7 @@ export const collections = {
   guides: [
     'Documentation',
     'Help centre',
-    'Install OpenDeskMate, choose your model and follow a worked example. Search by a feature, a connector or a question.',
+    'Install OpenDeskMate, choose your model and follow a worked example. Search by feature, connector or task.',
   ],
 };
 // path, heading, summary, Markdown source, relevant tour image
@@ -27,7 +27,7 @@ export const articles = [
   [
     'features/build-mode',
     'Build Mode',
-    'Choose a folder, agree on the scope and verify changes in a live preview.',
+    'Choose a project folder, review the agent’s plan and test the changes in a live preview.',
     'build',
     'build-mode',
   ],
@@ -40,7 +40,7 @@ export const articles = [
   [
     'features/agents',
     'Agents and subagents',
-    'Give each assistant its own role. Delegate part of a task and inspect the result.',
+    'Set up a lead agent and give specific jobs to other agents called subagents. Review each helper’s work.',
     'agents',
     'subagents',
   ],
@@ -53,13 +53,13 @@ export const articles = [
   [
     'features/harness-lab',
     'Harness Lab',
-    'Compare changes to the way an agent works using repeatable trials, limits and rollback.',
+    'Test whether new instructions help an agent finish tasks faster or use fewer tokens. Apply a tested change or restore the previous setup.',
     '../harness-lab',
   ],
   [
     'features/project-management',
     'Project management',
-    'Organise work by client or project and follow delivery on the Workboard.',
+    'Assign tasks, track deadlines on the Workboard and see how much each project costs.',
     'projects',
     'project-work',
   ],
@@ -77,21 +77,21 @@ export const articles = [
   ],
   [
     'guides/configuration',
-    'Configuration',
+    'Agent settings',
     'Set the workspace, model and permissions for each agent.',
     'config',
     'settings',
   ],
   [
     'guides/tutorials',
-    'Tutorials',
+    'Step-by-step tutorials',
     'Try three workflows using sample data, a local project and a connected account.',
     'tutorials',
   ],
   [
     'guides/privacy',
     'Privacy and security',
-    'Understand where your data goes, how Incognito works and which actions require approval.',
+    'See what stays on your PC, what a model provider receives and where to review permissions.',
     'privacy',
   ],
   [
@@ -108,13 +108,13 @@ export const articles = [
   ],
   [
     'guides/connect-messaging',
-    'Connect a messenger',
+    'Connect a messaging account',
     'Manage senders, conversations, contacts, replies and scheduled messages.',
     'help:settings/messaging-connectors',
   ],
   [
     'guides/budgets',
-    'Budgets and usage',
+    'Project budgets and token usage',
     'Track project usage and estimated costs across chats and builds.',
     'help:project-budgets-and-usage',
     'project-management-page',
@@ -127,14 +127,14 @@ export const articles = [
   ],
   [
     'guides/git',
-    'Changes and Git',
-    'Inspect proposed edits, review differences and prepare a commit.',
+    'Review file changes with Git',
+    'Compare files in Build Mode, save a set of changes as a commit and send it to a shared repository.',
     'help:changes-and-git',
   ],
   [
     'guides/ollama',
     'Local models',
-    'Choose Ollama and check the connection to your local model.',
+    'Run a model on your PC with Ollama and choose the tools it can use.',
     'help:local-models-and-ollama',
   ],
 ];

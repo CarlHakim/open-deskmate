@@ -76,15 +76,15 @@ export function releasePages({ page, escape: e, md }, { versions, current: r }) 
         );
       })
       .join('')}</div>
- <h2>Before opening the app</h2><p>Close any running copy before updating. ${/unsigned/i.test(r.body || '') ? 'These Windows builds are unsigned. Windows may show a SmartScreen prompt.' : ''} To check a download, compare the SHA-256 value above with the result of <code>Get-FileHash</code> in PowerShell.</p>
- <p><a href="/guides/getting-started/">Set up your first agent →</a> · <a href="/changelog/">View release history</a> · <a href="${origin}/releases/tag/${tag}">Verify on GitHub ↗</a></p>`,
+ <h2>How to check your Windows download</h2><p>Close any running copy before updating. ${/unsigned/i.test(r.body || '') ? 'These Windows builds are unsigned. Windows may show a SmartScreen prompt.' : ''} To verify the file, open PowerShell in your download folder. Run <code>Get-FileHash ".\\${e(asset(r, 'installer').name)}"</code> for the installer or substitute the portable filename. Compare the result with the SHA-256 checksum for that file. If the values differ, discard the download and get a fresh copy from the release page.</p>
+ <p><a href="/guides/getting-started/">Set up your first agent →</a> · <a href="/changelog/">View release history</a> · <a href="${origin}/releases/tag/${tag}">View release files on GitHub ↗</a></p>`,
     'Windows',
     true
   );
   page(
     'changelog',
     'Changelog',
-    'Browse releases by date, including Windows prereleases. Expand a version for the full release notes.',
+    'Select a version to read its original release notes. Older versions may describe settings or limits that have since changed.',
     versions
       .map((v, i) => {
         const title = (v.name || v.tag_name).replace(/^OpenDeskmate\s+v[\w.-]+\s*[—–-]?\s*/i, '');

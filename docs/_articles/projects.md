@@ -15,6 +15,6 @@ Select a passage and choose **Create task**. Review the target project before co
 | Timeline | Check how planned date ranges overlap. |
 | Calendar | See which deliverables fall on the same day. |
 
-## Keep the evidence
+## Save project notes and review costs
 
-Save useful answers, notes and annotated screenshots in the [Scrapbook](/guides/scrapbook/). Check [usage and budget windows](/guides/budgets/) before handing work to a client.
+Save useful answers, notes and annotated screenshots in the [Scrapbook](/guides/scrapbook/). Review [usage and costs for the budget period](/guides/budgets/) before handing work to a client.

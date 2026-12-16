@@ -1,6 +1,6 @@
 # Rich answers in OpenDeskMate
 
-Ask for a table, a chart or a small interactive example in your own words. When the agent returns a supported format, the controls appear inside its answer. Some controls become available only after the agent finishes. If you see code instead of a preview, check your display setting and ask the agent to correct the format.
+Ask for a table, a chart or a small interactive example in your own words. For example, ask “Show my weekly sales as a bar chart.” If the agent returns an interactive chart, you can select a bar or switch to a table without sending another message. Some controls become available only after the agent finishes. If you see code instead of a preview, check your display setting and ask the agent to correct the format.
 
 ## Choose how answers appear
 
@@ -9,7 +9,7 @@ Ask for a table, a chart or a small interactive example in your own words. When 
 
 Each agent has a separate preference for each mode. **Automatic** is the Chat default. **Rich** encourages the agent to add visual explanations. **Compact** is the Build default and limits the space previews take. **Text only** uses ordinary Markdown without interactive blocks. The separate activity setting controls tool bubbles.
 
-Use the expand icon for a larger view of a block. Press **Esc** to return. Open the **…** menu for extra actions. Follow-up prompts go into the draft so you can edit them before sending. Sorting a table, moving a slider or switching chart types works locally.
+Use the expand icon to see a larger chart, table or preview. Press **Esc** to return. Open the **…** menu for extra actions. Follow-up prompts go into the draft so you can edit them before sending. Sorting a table, moving a slider or switching chart types works locally.
 
 ## 20 interactive features in AI answers
 
@@ -27,7 +27,7 @@ When an agent includes a chart, file, code sample or other content in a reply, y
 | 8 | Images | Browse the gallery, select **Mark area**, drag over a region and add a note. Save a PNG or use **Request edit** to draft a follow-up. **Use in Build** sends a reference to the Build draft. |
 | 9 | Comparisons | Choose **Compare** for two images, then drag the divider, view them side by side or select **Changes** to highlight visual differences. For text and code revisions, review individual changes before accepting them. |
 | 10 | Metrics | Ask for a compact set of figures. Cards can include changes, small trend lines and progress rings when the agent supplies those values. |
-| 11 | Long answers | Use **Jump to…**, **Collapse all**, **Expand all** or **Copy section**. Folding works on long answers with multiple headings at the same level. |
+| 11 | Long answers | Use **Jump to…**, **Collapse all**, **Expand all** or **Copy section**. You can collapse sections when a long answer has several headings at the same level. |
 | 12 | Equations and calculators | Read typeset formulas. In a calculator, change inputs, select **Plot against** to change the horizontal axis or choose **Ask about result**. |
 | 13 | Timelines | Switch between a timeline and a Gantt chart. Expand a milestone and choose **Create work item** to review the project, dates and description before confirming. |
 | 14 | Sources | Open **Source details** to see which links appeared in tool activity, available excerpts and possible discrepancies. A recorded visit alone cannot establish that a claim is true. Export references or draft a request to **Check claims and conflicts**. |
@@ -50,7 +50,7 @@ Copy one prompt into either mode. The first two use illustrative data.
 
 For the last example, follow up with “Make the heading blue and add a subtitle. Return the complete revised block with the same metadata.” The new answer can then show both agent versions.
 
-## Privacy and files
+## What happens to files and edits in a chat?
 
 An image hosted online can contact its host when loaded. The file viewer identifies the host before loading a remote image. For remote documents, choose a local copy. Inspect downloaded source before running it outside the preview.
 
