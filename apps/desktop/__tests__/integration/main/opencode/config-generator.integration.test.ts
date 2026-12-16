@@ -88,7 +88,8 @@ describe('OpenCode Config Generator Integration', () => {
 
   describe('getSkillsPath()', () => {
     describe('Development Mode', () => {
-      it('should return skills path relative to app path in dev mode', async () => {
+      // The first import transforms the full config generator dependency tree on Windows CI.
+      it('should return skills path relative to app path in dev mode', { timeout: 30_000 }, async () => {
         // Arrange
         mockApp.isPackaged = false;
 
