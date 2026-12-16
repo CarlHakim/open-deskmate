@@ -19,24 +19,27 @@
     <meta property="og:url" content="https://opendeskmate.com/" />
     <meta property="og:image" content="https://opendeskmate.com/build-mode.png" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>try {document.documentElement.dataset.theme = localStorage.getItem('odm-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')} catch {}</script>
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./pages.css">
     <script defer src="./site.js"></script>
+    <script defer src="./pages.js"></script>
   </head>
   <body id="top">
     <a class="skip" href="#main">Skip to content</a>
     <header>
       <div class="wrap bar">
-        <a class="brand" href="#top"><img width="40" height="40" src="./logo.png" alt="" />OpenDeskMate</a>
+        <a class="brand" href="/"><img width="40" height="40" src="./logo.png" alt="" />OpenDeskMate</a>
         <button id="menu" aria-label="Toggle navigation" aria-controls="nav" aria-expanded="false" hidden>
           <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
             <path d="M3 7h18M3 17h18" />
           </svg>
         </button>
         <nav id="nav" aria-label="Main">
-          <a href="#screenshots">Product tour</a><a href="#features">Features</a
-          ><a href="#integrations">Integrations</a><a href="#faq">FAQ</a>
+          <a href="/features/">Features</a><a href="/integrations/">Integrations</a>
+          <a href="/guides/">Documentation</a><a href="/changelog/">Changelog</a>
         </nav>
-        <div class="links">
+        <div class="links"><button type="button" class="theme" aria-label="Switch theme" title="Switch theme" hidden></button>
           <a class="github" href="https://github.com/CarlHakim/open-deskmate"
             ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
               <path
@@ -46,7 +49,7 @@
               />
             </svg>
             GitHub</a
-          ><a class="button small" href="#get-started"
+          ><a class="button small" href="/download/"
             ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
               <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
             </svg>
@@ -59,7 +62,7 @@
       <div class="intro">
         <div class="glow" aria-hidden="true"></div>
         <section class="headline wrap">
-          <a class="release" href="https://github.com/CarlHakim/open-deskmate#readme"
+          <a class="release" href="/changelog/"
             ><span>v0.7.0</span> What’s new in OpenDeskMate
             <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
               <path d="M5 12h14m-6-6 6 6-6 6" /></svg
@@ -70,7 +73,7 @@
             Choose a cloud model or run one locally with Ollama.
           </p>
           <div class="actions">
-            <a class="button accent" href="https://github.com/CarlHakim/open-deskmate/releases/tag/v0.7.0"
+            <a class="button accent" href="/download/"
               ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path
                   fill="currentColor"
@@ -170,6 +173,7 @@
           </figure>
         </section>
       </div>
+      <div class="wrap shortcuts"><a href="/features/chat-mode/">Explore Chat Mode →</a><a href="/features/interactive-answers/#demo">Try interactive answers →</a><a href="/features/automations/">Schedule a task →</a></div>
       <section id="features" class="wrap section">
         <div id="what-it-does" class="kicker">Inside OpenDeskMate</div>
         <h2>From the first question to <em>the final check.</em></h2>
@@ -184,7 +188,7 @@
               Sort a table, change a chart, mark up an image or try a calculator inside the conversation. Send
               a selected version to Build as a draft.
             </p>
-            <a class="more" href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/rich-answers.md"
+            <a class="more" href="/features/interactive-answers/"
               >Explore 20 answer features
               <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M5 12h14m-6-6 6 6-6 6" /></svg
@@ -202,7 +206,7 @@
             </p>
             <a
               class="more"
-              href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/build-scope-verification.md"
+              href="/features/build-mode/"
               >Review the Build workflow
               <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M5 12h14m-6-6 6 6-6 6" /></svg
@@ -221,7 +225,7 @@
             </p>
             <a
               class="more"
-              href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/interactive-work-features.md"
+              href="/features/project-management/"
               >See how projects work
               <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M5 12h14m-6-6 6 6-6 6" /></svg
@@ -242,7 +246,7 @@
             </p>
             <a
               class="more"
-              href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/subagent-improvements.md"
+              href="/features/agents/"
               >Learn about subagents
               <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M5 12h14m-6-6 6 6-6 6" /></svg
@@ -261,7 +265,7 @@
             </p>
             <a
               class="more"
-              href="https://github.com/CarlHakim/open-deskmate/blob/main/apps/desktop/resources/help-defaults/settings/permission-policy.md"
+              href="/guides/privacy/"
               >Review permission settings
               <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M5 12h14m-6-6 6 6-6 6" /></svg
@@ -277,7 +281,7 @@
               Opt in to compare agent instructions and settings on repeatable tasks. Set a trial budget,
               inspect the evidence and roll back supported changes.
             </p>
-            <a class="more" href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/harness-lab.md"
+            <a class="more" href="/features/harness-lab/"
               >Read the Lab guide
               <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M5 12h14m-6-6 6 6-6 6" /></svg
@@ -294,14 +298,14 @@
               Ask an agent to summarise open GitHub issues and send a morning briefing to Telegram. Reply to
               that message to follow up where the connector supports conversation history.
             </p>
-            <a class="more" href="https://github.com/CarlHakim/open-deskmate#connect-apps-and-conversations"
+            <a class="more" href="/integrations/"
               >Browse the connector catalog
               <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M5 12h14m-6-6 6 6-6 6" /></svg
             ></a>
           </div>
           <div class="routes">
-            <a href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/opencode-runtime.md"
+            <a href="/integrations/models/"
               ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
               </svg>
@@ -313,7 +317,7 @@
                 <path d="M5 12h14m-6-6 6 6-6 6" /></svg
             ></a>
             <a
-              href="https://github.com/CarlHakim/open-deskmate/blob/main/apps/desktop/resources/help-defaults/settings/app-connectors.md"
+              href="/integrations/apps/"
               ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M3 19V5q0-1 1-1h6l2 3h8q1 0 1 1v11q0 1-1 1H4q-1 0-1-1Zm0-9h18" />
               </svg>
@@ -325,7 +329,7 @@
                 <path d="M5 12h14m-6-6 6 6-6 6" /></svg
             ></a>
             <a
-              href="https://github.com/CarlHakim/open-deskmate/blob/main/apps/desktop/resources/help-defaults/settings/messaging-connectors.md"
+              href="/integrations/messaging/"
               ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M5 4h14q2 0 2 2v10q0 2-2 2H9l-6 4V6q0-2 2-2ZM8 9h8m-8 4h5" />
               </svg>
@@ -345,7 +349,7 @@
             each agent and test a connection before scheduling work.
           </p>
           <h3>Apps</h3>
-          <ul>
+          <ul data-connectors="apps">
             <li>Canva</li>
             <li>Dropbox</li>
             <li>Email Triggers</li>
@@ -371,7 +375,7 @@
             <li>YouTube</li>
           </ul>
           <h3>Messaging services</h3>
-          <ul>
+          <ul data-connectors="messaging">
             <li>BlueBubbles</li>
             <li>Discord</li>
             <li>Google Chat</li>
@@ -404,7 +408,7 @@
               No. You can run a suitable local model using Ollama. Hosted alternatives include API keys,
               ChatGPT Plus or Pro and a Google AI Ultra pilot. Account availability and provider usage limits
               apply. See
-              <a href="https://github.com/CarlHakim/open-deskmate/blob/main/docs/opencode-runtime.md"
+              <a href="/integrations/models/"
                 >connection instructions</a
               >.
             </p>
@@ -452,7 +456,7 @@
             Both downloads are for v0.7.0, a Windows prerelease. The tour uses sample data.
           </p>
           <div class="actions">
-            <a class="button accent" href="https://github.com/CarlHakim/open-deskmate/releases/tag/v0.7.0"
+            <a class="button accent" href="/download/"
               ><svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path
                   fill="currentColor"
@@ -462,7 +466,7 @@
               </svg>
               Get the Windows release</a
             >
-            <a class="more" href="https://github.com/CarlHakim/open-deskmate#quick-start"
+            <a class="more" href="/guides/getting-started/"
               >Quick start guide
               <svg width="20" height="20" aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M5 12h14m-6-6 6 6-6 6" /></svg
@@ -474,10 +478,11 @@
     </main>
     <footer id="contact">
       <div class="wrap">
-        <a class="brand" href="#top"><img width="40" height="40" src="./logo.png" alt="" />OpenDeskMate</a>
+        <a class="brand" href="/"><img width="40" height="40" src="./logo.png" alt="" />OpenDeskMate</a>
         <nav aria-label="Footer" id="open-source">
+          <a href="/#screenshots">Tour</a><a href="/#faq">FAQ</a><a href="/guides/privacy/">Privacy</a>
           <a href="https://github.com/CarlHakim/open-deskmate">GitHub</a
-          ><a href="https://github.com/CarlHakim/open-deskmate/releases">All releases</a
+          ><a href="/changelog/">Changelog</a
           ><a href="https://github.com/CarlHakim/open-deskmate/blob/main/CONTRIBUTING.md">Contribute</a
           ><a href="https://github.com/CarlHakim/open-deskmate/issues">Issues</a
           ><a href="mailto:opendeskmate@renewai.nl">Contact</a>

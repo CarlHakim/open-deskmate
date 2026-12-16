@@ -1,0 +1,63 @@
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { resolve, dirname, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseHTML } from 'linkedom';
+import assert from 'node:assert/strict';
+const root = fileURLToPath(new URL('../_site/', import.meta.url));
+const read = (file) => readFileSync(resolve(root, file), 'utf8');
+const domain = 'https://opendeskmate.com';
+const pages = new Map(),
+  titles = new Set(),
+  descriptions = new Set();
+const sitemap = read('sitemap.xml');
+for (const file of readdirSync(root, { recursive: true }).filter((f) => f.endsWith('index.html'))) {
+  const route = '/' + file.split(sep).join('/').slice(0, -10);
+  const { document: d } = parseHTML(read(file));
+  const ids = Array.from(d.querySelectorAll('[id]'), (el) => el.id);
+  assert.equal(ids.length, new Set(ids).size, 'Duplicate id on ' + route);
+  assert.equal(d.querySelector('link[rel=canonical]').href, domain + route);
+  assert.equal(d.querySelector('meta[property="og:url"]').content, domain + route);
+  assert(sitemap.includes('<loc>' + domain + route + '</loc>'));
+  const desc = d.querySelector('meta[name=description]').content;
+  assert(d.title && !titles.has(d.title), d.title);
+  assert(desc && !descriptions.has(desc), route + ' ' + desc);
+  titles.add(d.title);
+  descriptions.add(desc);
+  pages.set(route, d);
+}
+const errors = new Set();
+for (const [route, d] of pages) {
+  for (const el of d.querySelectorAll('[href],[src]')) {
+    const href = el.getAttribute('href') ?? el.getAttribute('src');
+    const url = new URL(href, domain + route);
+    if (!['https:', 'mailto:'].includes(url.protocol)) errors.add(route + ' unsafe ' + href);
+    if (url.origin !== domain) {
+      if (
+        url.hostname === 'github.com' &&
+        url.pathname.endsWith('.md') &&
+        !url.pathname.endsWith('/CONTRIBUTING.md')
+      )
+        errors.add(route + ' links to Markdown ' + href);
+      continue;
+    }
+    const target = pages.get(url.pathname);
+    if (!target && (url.pathname.endsWith('/') || !existsSync(resolve(root, '.' + url.pathname))))
+      errors.add(route + ' missing ' + href);
+    if (url.hash && !target?.getElementById(decodeURIComponent(url.hash.slice(1))))
+      errors.add(route + ' missing anchor ' + href);
+  }
+}
+assert.equal(errors.size, 0, [...errors].join('\n'));
+for (const [kind, count] of [
+  ['messaging', 17],
+  ['apps', 23],
+]) {
+  const cards = pages.get('/integrations/' + kind + '/').querySelectorAll('[data-key] a.tile');
+  assert(cards.length >= count);
+  for (const card of cards) assert(pages.get(card.href).querySelector('tbody tr'), card.href);
+}
+assert.equal(pages.get('/download/').querySelectorAll('a[href$=".exe"]').length, 2);
+const index = JSON.parse(read('search.json'));
+assert.equal(index.length, pages.size - 2);
+for (const entry of index) assert(pages.has(entry.route));
+console.log('Verified metadata, links, downloads, connectors and search across', pages.size, 'pages');

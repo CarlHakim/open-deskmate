@@ -1,0 +1,56 @@
+<section class="demo" id="demo" aria-label="Interactive answer examples">
+  <div class="switcher" aria-label="Choose an example">
+    <button aria-pressed="true" data-sample="chart">Chart</button>
+    <button aria-pressed="false" data-sample="calculator">Calculator</button>
+    <button aria-pressed="false" data-sample="diagram">Diagram</button>
+    <button aria-pressed="false" data-sample="answer">Answer bubble</button>
+  </div>
+  <div class="sample" id="chart">
+    <strong>How many tickets did we close this week?</strong>
+    <div id="bars"></div>
+    <div class="demo-actions">
+      <button id="chart-swap">Show table</button><button id="chart-reset">Reset</button>
+    </div>
+    <p role="status" id="insight">Select a bar to inspect a day.</p>
+  </div>
+  <div class="sample" id="calculator" hidden>
+    <strong>What will the new chairs cost?</strong>
+    <label
+      >Chairs <output id="quantity">5</output><input type="range" min="1" max="30" value="5" id="units"
+    /></label>
+    <label
+      >Unit price <output id="price">€40</output
+      ><input type="range" min="10" max="100" step="5" value="40" id="cost"
+    /></label>
+    <output id="total" aria-live="polite"></output>
+  </div>
+  <div class="sample" id="diagram" hidden>
+    <strong>How does a proposed fix reach the project?</strong>
+    <div class="steps">
+      <button aria-pressed="true">Inspect</button> → <button>Plan</button> → <button>Edit</button> →
+      <button>Verify</button>
+    </div>
+    <p role="status" id="explain">The agent reads relevant files and identifies the cause of the issue.</p>
+  </div>
+  <div class="sample" id="answer" hidden>
+    <strong>Summarise the project review and suggest next steps.</strong>
+    <p>The team approved the layout. Two tasks remain before launch.</p>
+    <label><input type="checkbox" /> Check mobile navigation</label>
+    <label><input type="checkbox" /> Review image descriptions</label>
+    <output id="complete"></output>
+    <div class="demo-actions">
+      <button id="draft">Explain more</button><button id="alternative">Try another direction</button>
+    </div>
+    <label
+      >Follow-up draft<textarea
+        id="followup"
+        rows="3"
+        placeholder="Choose an action or type a question"
+      ></textarea>
+    </label>
+  </div>
+  <small
+    >Interactive examples with sample data. Everything stays in this page. No model requests or token
+    charges.</small
+  >
+</section>
