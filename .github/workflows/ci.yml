@@ -93,6 +93,7 @@ jobs:
         run: |
           npm ci --prefix apps/desktop/skills/ask-user-question --omit=dev
           npm ci --prefix apps/desktop/skills/memory-tools --omit=dev
+          npm ci --prefix apps/desktop/skills/node-tools --omit=dev
           npm ci --prefix apps/desktop/skills/tool-discovery --omit=dev
           npm ci --prefix apps/desktop/skills/build-runtime-tools --omit=dev
 
