@@ -4,7 +4,6 @@
   const theme = document.querySelector('.theme');
   function updateTheme() {
     const dark = document.documentElement.dataset.theme === 'dark';
-    theme.textContent = dark ? '☀' : '☾';
     theme.title = 'Switch to ' + (dark ? 'light' : 'dark') + ' theme';
     theme.setAttribute('aria-label', theme.title);
     theme.hidden = false;

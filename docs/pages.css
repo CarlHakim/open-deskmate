@@ -43,12 +43,18 @@ header {
   gap: 16px;
 }
 .theme {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  flex: none;
   border: 1px solid var(--line);
   border-radius: 50%;
   width: 36px;
   height: 36px;
-  line-height: 1;
-  font-size: 23px;
+}
+:root:not([data-theme='dark']) .theme .sun,
+[data-theme='dark'] .theme .moon {
+  display: none;
 }
 .theme:hover {
   background: var(--tint);
@@ -586,7 +592,6 @@ header {
   .theme {
     width: 30px;
     height: 30px;
-    padding: 0;
   }
   .bar #menu:not([hidden]) {
     width: 30px;
