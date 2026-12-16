@@ -11,9 +11,11 @@ Each agent has a separate preference for each mode. **Automatic** is the Chat de
 
 Use the expand icon for a larger view of a block. Press **Esc** to return. Open the **…** menu for extra actions. Follow-up prompts go into the draft so you can edit them before sending. Sorting a table, moving a slider or switching chart types works locally.
 
-## What you can do in an answer
+## 20 interactive features in AI answers
 
-| # | Feature | Try it |
+When an agent includes a chart, file, code sample or other content in a reply, you can often work with it directly in the chat. Find the feature below to see which controls to use in Chat Mode or Build Mode.
+
+| # | Feature | How to use it |
 |---|---|---|
 | 1 | Charts | Change the chart type, switch to **Table**, or select a value and choose **Ask about point**. Export PNG, SVG or CSV. Available chart types depend on the data. |
 | 2 | HTML previews | Switch between **Code** and **Preview**. The offline preview disables scripts and links. In Build, choose **Open in Build Preview** to check desktop, tablet and mobile widths. |

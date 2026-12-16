@@ -165,7 +165,10 @@ for (const [path, title, desc, source, shot] of articles) {
   const section = path.split('/')[0];
   let html = shot ? picture(shot) : '';
   if (path === 'features/interactive-answers') html += read('_build/demo.html');
-  html += articleMarkdown(source);
+  const article = articleMarkdown(source);
+  html += path === 'features/interactive-answers'
+    ? article.replace('<table>', '<table class="answer-features">')
+    : article;
   if (path === 'features/agents') html += picture('settings');
   if (path === 'features/project-management') html += picture('project-management-page');
   page(path, title, desc, html, collections[section][0]);

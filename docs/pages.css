@@ -211,6 +211,24 @@ header {
 .prose td:first-child {
   width: 34%;
 }
+.answer-features {
+  table-layout: fixed;
+}
+.prose .answer-features :is(th, td):first-child {
+  width: 3.2em;
+  padding-inline: 4px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.answer-features :is(th, td):nth-child(2) {
+  width: 25%;
+  overflow-wrap: normal;
+  font-weight: 600;
+  color: var(--ink);
+}
+.answer-features th {
+  white-space: nowrap;
+}
 .tiles,
 .downloads {
   display: grid;
@@ -521,6 +539,12 @@ header {
   .prose :is(th, td) {
     padding: 6px;
     font-size: 14px;
+  }
+  .prose .answer-features :is(th, td):first-child {
+    width: 2.3em;
+  }
+  .answer-features :is(th, td):nth-child(2) {
+    width: 8em;
   }
   .annotated [data-note] {
     width: 24px;
