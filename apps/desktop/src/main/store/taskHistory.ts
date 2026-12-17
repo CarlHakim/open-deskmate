@@ -123,38 +123,50 @@ function getCurrentTasks(): StoredTask[] {
     return task;
   });
   if (mutated) {
-    taskHistoryStore.set('tasks', hydrated);
+    schedulePersist(hydrated);
+    flushPendingTasks();
   }
   return hydrated;
 }
 
-function schedulePersist(tasks: StoredTask[]): void {
+let writeFailures = 0;
+
+function schedulePersist(tasks: StoredTask[], delay = PERSIST_DEBOUNCE_MS): void {
   pendingTasks = tasks;
-  if (persistTimeout) {
-    return;
-  }
+  if (persistTimeout) return;
   persistTimeout = setTimeout(() => {
-    if (pendingTasks) {
-      taskHistoryStore.set('tasks', pendingTasks);
-      pendingTasks = null;
-    }
+    // Release the timer even when Windows refuses the atomic rename.
     persistTimeout = null;
-  }, PERSIST_DEBOUNCE_MS);
+    flushPendingTasks();
+  }, delay);
+  persistTimeout.unref?.();
 }
 
-/**
- * Immediately flush any pending task history writes to disk.
- * Call this on app shutdown (e.g., 'before-quit' event) to prevent data loss.
- */
-export function flushPendingTasks(): void {
-  if (persistTimeout) {
-    clearTimeout(persistTimeout);
-    persistTimeout = null;
-  }
-  if (pendingTasks) {
+/** Keep the latest in-memory snapshot readable until its atomic write succeeds. */
+export function flushPendingTasks(): boolean {
+  if (persistTimeout) clearTimeout(persistTimeout);
+  persistTimeout = null;
+  if (!pendingTasks) return true;
+  try {
     taskHistoryStore.set('tasks', pendingTasks);
     pendingTasks = null;
+    writeFailures = 0;
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (writeFailures++ === 0) console.warn('[TaskHistory] Save failed, retrying pending changes.', code);
+    const transient = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+    if (pendingTasks) schedulePersist(pendingTasks, transient ? Math.min(30000, 250 * 2 ** Math.min(writeFailures, 7)) : 30000);
+    return false;
   }
+}
+
+export async function flushTaskHistoryOnExit(): Promise<void> {
+  for (const delay of [0, 100, 300, 600]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (flushPendingTasks()) return;
+  }
+  console.error('[TaskHistory] Could not save pending changes before exit.');
 }
 
 /**
@@ -171,7 +183,8 @@ export function reconcileStaleTasksOnStartup(): { interrupted: number; cancelled
   let changed = false;
 
   const next = tasks.map((task) => {
-    if (task.status === 'running') {
+    if (task.status === 'running' || (task.buildMode &&
+        (task.status === 'waiting_permission' || task.status === 'pending'))) {
       changed = true;
       interrupted += 1;
       return { ...task, status: 'interrupted' as TaskStatus, completedAt: undefined };
@@ -191,8 +204,8 @@ export function reconcileStaleTasksOnStartup(): { interrupted: number; cancelled
       clearTimeout(persistTimeout);
       persistTimeout = null;
     }
-    pendingTasks = null;
-    taskHistoryStore.set('tasks', next);
+    pendingTasks = next;
+    flushPendingTasks();
   }
 
   return { interrupted, cancelled };
@@ -780,6 +793,7 @@ export function clearTaskHistoryStore(): void {
   }
   pendingTasks = null;
 
+  writeFailures = 0;
   // Clear the store (resets to defaults)
   taskHistoryStore.clear();
   for (const entry of incognitoTasks.values()) {

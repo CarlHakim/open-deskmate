@@ -191,6 +191,8 @@ export interface TaskResult {
   buildRecoveryReview?: { id: string; kind: 'action-effects' | 'failed-check' };
   /** The model ended its turn with a verified, recoverable Build check still outstanding. */
   buildCheckRepair?: true;
+  /** A finished reply can still have unverified exploratory preview steps. */
+  buildPreviewWarning?: string;
   /** Runner-only fingerprint of outstanding work for automatic recovery. */
   buildRepairKey?: string;
   /** Check identifiers carried in memory between automatic turns of one Build request. */

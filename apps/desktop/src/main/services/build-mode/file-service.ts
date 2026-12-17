@@ -311,7 +311,10 @@ export async function createWorkspaceDirectory(agentId: string, relativePath: st
     throw new Error(`Path already exists: ${relativePath}`);
   }
 
-  await fs.promises.mkdir(absolute, { recursive: true });
+  // Parents may already exist, but the requested folder must be new even if
+  // another process creates it between the existence check and mkdir.
+  await fs.promises.mkdir(path.dirname(absolute), { recursive: true });
+  await fs.promises.mkdir(absolute);
   const stat = await fs.promises.stat(absolute);
   return {
     relativePath: normalizePath(relativePath),

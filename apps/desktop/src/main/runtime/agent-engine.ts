@@ -157,7 +157,10 @@ export async function stopAgentEngineTask(taskId: string, options?: {
   }
 
   if (options?.interruptFirst !== false) {
+    const run = getAgentEngineTaskConfig(taskId);
     await interruptAgentEngineTask(taskId).catch(() => {});
+    // A resumed conversation reuses the task ID with a new run configuration.
+    if (getAgentEngineTaskConfig(taskId) !== run) return 'active';
   }
   await cancelAgentEngineTask(taskId).catch(() => {});
   return 'active';

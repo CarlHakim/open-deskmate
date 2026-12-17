@@ -5,7 +5,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import type { MenuItemConstructorOptions } from 'electron';
 import { registerIPCHandlers } from './ipc/handlers';
-import { flushPendingTasks, getTask } from './store/taskHistory';
+import { flushTaskHistoryOnExit, getTask } from './store/taskHistory';
 import { reconcileStaleTasksOnStartup } from './store/taskHistory';
 import { cleanAbandonedPrivateSessions } from './runtime/private-session';
 import { getBuildTaskSession } from './store/buildTaskHistory';
@@ -213,8 +213,8 @@ async function runShutdownCleanup(): Promise<void> {
     unsubscribeHelpDocs = null;
   }
   disposeUserSkillsWatcher();
-  flushPendingTasks();
   disposeTaskManager();
+  await flushTaskHistoryOnExit();
 
   const cleanupTasks: Array<Promise<unknown>> = [
     withTimeout(closeNodeServer(webhook, 'Webhook server'), SHUTDOWN_STEP_TIMEOUT_MS, 'Webhook server close'),

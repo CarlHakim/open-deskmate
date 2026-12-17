@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { strFromU8, unzipSync } from 'fflate';
-import { asDelimited, makeWorkbook } from '@/components/chat/rich/data/export';
+import { asDelimited, exportChart, makeWorkbook } from '@/components/chat/rich/data/export';
 import { asChart, asTable, kinds, readVisual } from '@/components/chat/rich/data/model';
 import { availableKinds, chartOptions, directions, mapOptions, routeSegments } from '@/components/chat/rich/data/options';
 import { init, registerWorld } from '@/components/chat/rich/data/plotEngine';
@@ -38,6 +38,42 @@ describe('answer data validation', () => {
 });
 
 describe('local chart engine', () => {
+  it('decodes an inline SVG under the desktop image policy and downloads a double-size PNG', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text fill="#333">Café &amp; 東京 50%</text></svg>';
+    class ChartImage {
+      src = '';
+      naturalWidth = 400;
+      naturalHeight = 260;
+      async decode() {
+        expect(this.src).toMatch(/^data:image\/svg\+xml[^,]*,/);
+        expect(this.src).not.toContain('#');
+        expect(decodeURIComponent(this.src.split(',')[1])).toBe(svg);
+      }
+    }
+    const drawImage = vi.fn();
+    const canvas = {
+      width: 0, height: 0,
+      getContext: () => ({ drawImage }),
+      toBlob: (done: (blob: Blob) => void, type: string) => done(new Blob(['png'], { type })),
+    };
+    const link = { href: '', download: '', click: vi.fn() };
+    vi.stubGlobal('Image', ChartImage);
+    vi.stubGlobal('document', { createElement: (tag: string) => tag === 'canvas' ? canvas : link });
+    vi.stubGlobal('window', { setTimeout: (callback: () => void) => callback() });
+    const createUrl = vi.spyOn(URL, 'createObjectURL');
+    try {
+      await exportChart('Revenue', svg, 'png');
+      expect(canvas).toMatchObject({ width: 800, height: 520 });
+      expect(drawImage).toHaveBeenCalledWith(expect.any(ChartImage), 0, 0, 800, 520);
+      expect(createUrl).toHaveBeenCalledWith(expect.objectContaining({ type: 'image/png' }));
+      expect(link.download).toBe('Revenue.png');
+      expect(link.click).toHaveBeenCalledOnce();
+    } finally {
+      createUrl.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(kinds)('renders %s with bundled SVG renderer', kind => {
     const plot = init(null, undefined, { renderer: 'svg', ssr: true, width: 400, height: 260 });
     try {

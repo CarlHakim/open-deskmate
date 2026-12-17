@@ -6,6 +6,7 @@ import ActionShelf from '../chat/ActionShelf';
 
 import { useRef, useEffect, useState, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
 import { getAccomplish } from '../../lib/accomplish';
+import { CHAT_LIMIT, LongChatDraft } from '../chat/LongChatDraft';
 import { analytics } from '../../lib/analytics';
 import { CornerDownLeft, Loader2, Folder, FolderOpen, X, FileText, Settings, Mic, Plus, Image, Sparkles, Shield } from 'lucide-react';
 import SavedPromptsDialog from '../layout/SavedPromptsDialog';
@@ -271,24 +272,25 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
     );
   }, [privacyMode]);
 
-  const submitCurrentDraft = useCallback(() => {
+  const sending = useRef(false);
+  const submitCurrentDraft = useCallback(async () => {
     const currentText = textRef.current;
-    if (!currentText.trim()) return;
-    const files = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
-    return Promise.resolve(onSubmit(currentText.trim(), workingFolder || undefined, files, privacyMode, draftUsageProjectId, ...(chatDelivery ? [chatDelivery] as const : [])))
-      .then((accepted) => {
-        if (accepted === false) return;
-        setChatDelivery(undefined);
-        addChatPromptToHistory(currentText.trim());
-        resetPromptHistoryNavigation();
-        setText('');
-        setDraftUsageProjectId(null);
-        clearAttachedFiles();
-      })
-      .catch(() => {
-        // If submission fails, keep user input so they can retry.
-      });
-  }, [onSubmit, chatDelivery, workingFolder, attachedFiles, privacyMode, draftUsageProjectId, clearAttachedFiles, addChatPromptToHistory, resetPromptHistoryNavigation]);
+    if (sending.current || isActionDisabled || !currentText.trim() || currentText.trim().length > CHAT_LIMIT) return;
+    sending.current = true;
+    try {
+      const files = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
+      const accepted = await onSubmit(currentText.trim(), workingFolder || undefined, files, privacyMode, draftUsageProjectId, ...(chatDelivery ? [chatDelivery] as const : []));
+      if (accepted === false || currentText !== textRef.current) return;
+      setChatDelivery(undefined);
+      addChatPromptToHistory(currentText.trim());
+      resetPromptHistoryNavigation();
+      setText('');
+      setDraftUsageProjectId(null);
+      clearAttachedFiles();
+    } catch {
+      // Preserve the draft when the task was rejected.
+    } finally { sending.current = false; }
+  }, [isActionDisabled, onSubmit, chatDelivery, workingFolder, attachedFiles, privacyMode, draftUsageProjectId, clearAttachedFiles, addChatPromptToHistory, resetPromptHistoryNavigation]);
   const {
     voiceEnabled,
     voiceAccessKeySet,
@@ -328,6 +330,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
   useEffect(() => {
     let cancelled = false;
     const timeout = setTimeout(() => {
+      if (text.trim().length > CHAT_LIMIT) { setContextStats(null); return; }
       accomplish
         .estimateContextWindow({
           prompt: text,
@@ -501,21 +504,7 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!text.trim()) return;
-      const files = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
-      Promise.resolve(onSubmit(text.trim(), workingFolder || undefined, files, privacyMode, draftUsageProjectId, ...(chatDelivery ? [chatDelivery] as const : [])))
-        .then((accepted) => {
-          if (accepted === false) return;
-          setChatDelivery(undefined);
-          addChatPromptToHistory(text.trim());
-          resetPromptHistoryNavigation();
-          setText('');
-          setDraftUsageProjectId(null);
-          clearAttachedFiles();
-        })
-        .catch(() => {
-          // If submission fails, keep user input so they can retry.
-        });
+      void submitCurrentDraft();
     }
   };
 
@@ -528,6 +517,10 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
             Chat content is not saved. Usage totals still include this session.
           </p>
         )}
+        <LongChatDraft text={text} incognito={privacyMode === 'incognito'} attach={file => {
+          addAttachedFiles([file]);
+          setText('Please follow the request in the attached message.');
+        }} />
         {/* Text input row */}
         <div className="flex items-center gap-2">
           {/* Add files button */}
@@ -601,27 +594,9 @@ const TaskInputBar = forwardRef<TaskInputBarHandle, TaskInputBarProps>(function 
             onClick={() => {
               if (!text.trim()) return;
               analytics.trackSubmitTask();
-              accomplish.logEvent({
-                level: 'info',
-                message: 'Task input submit clicked',
-                context: { prompt: text, workingFolder },
-              });
-              const files = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
-              Promise.resolve(onSubmit(text.trim(), workingFolder || undefined, files, privacyMode, draftUsageProjectId, ...(chatDelivery ? [chatDelivery] as const : [])))
-                .then((accepted) => {
-                  if (accepted === false) return;
-                  setChatDelivery(undefined);
-                  addChatPromptToHistory(text.trim());
-                  resetPromptHistoryNavigation();
-                  setText('');
-                  setDraftUsageProjectId(null);
-                  clearAttachedFiles();
-                })
-                .catch(() => {
-                  // If submission fails, keep user input so they can retry.
-                });
+              void submitCurrentDraft();
             }}
-            disabled={!text.trim() || isActionDisabled}
+            disabled={!text.trim() || text.trim().length > CHAT_LIMIT || isActionDisabled}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-soft transition-[background-color,opacity] duration-200 ease-out hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40"
             title="Submit (Enter)"
           >

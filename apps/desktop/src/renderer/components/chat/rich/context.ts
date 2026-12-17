@@ -41,7 +41,7 @@ export function useRichPreference(mode: RichMode, agent?: string | null) {
 }
 
 export interface RichTools {
-  build?: (prompt: string) => void;
+  build?: (answer: string | { language: string; source: string; title: string }) => Promise<void>;
   editor?: { path: string; content: string; stage: (value: string) => void };
   previewAnswer?: (language: string, source: string, title: string) => void;
   projectFile?: { workspace: string; create: (name: string, source: string) => Promise<void> };
@@ -77,8 +77,10 @@ export const RichContext = createContext<RichContextValue>({
 export const useRichAnswer = () => useContext(RichContext);
 
 // Only pass an opaque reference through navigation. Never store drafts in URLs or browser history.
-let pending: { id: string; prompt: string; until: number } | undefined;
-export function queueAnswer(prompt: string) {
+export type AnswerProject = { prompt: string; source: string; language: string; title: string; agentId?: string };
+export type AnswerTransfer = string | AnswerProject;
+let pending: { id: string; prompt: AnswerTransfer; until: number } | undefined;
+export function queueAnswer(prompt: AnswerTransfer) {
   const id = crypto.randomUUID();
   pending = { id, prompt, until: Date.now() + 120000 };
   window.setTimeout(() => {

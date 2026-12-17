@@ -156,7 +156,7 @@ export function Photo({ url, item, comparison }: { url: string; item: MediaSourc
 
   return (
     <div className="space-y-2">
-      <div className="max-h-[55vh] overflow-auto">
+      <div className="ra-media-view max-h-[55vh] overflow-auto">
         <div
           className="relative select-none"
           style={{

@@ -121,7 +121,16 @@ async function startPreviewBridge(task: string, respond: (tool: string, body: st
   };
 }
 
-it.each(['corrected', 'unverified', 'unrelated'])('delivers a UI check failure to the agent and requires verification (%s)', async followUp => {
+function dropStreamedFinalReply() {
+  const original = StreamParser.prototype.emit;
+  return vi.spyOn(StreamParser.prototype, 'emit').mockImplementation(function(this: StreamParser, event: string | symbol, ...args: unknown[]) {
+    const message = args[0] as OpenCodeMessage;
+    if (event === 'message' && (message.type === 'text' || message.type === 'step_finish' && ['stop','end_turn'].includes(message.part.reason))) return true;
+    return Reflect.apply(original, this, [event, ...args]);
+  });
+}
+
+it.each(['corrected', 'unverified', 'unrelated', 'exploratory'])('preserves UI check evidence and respects the Build goal (%s)', async followUp => {
   const task = 'build-ui-check-' + followUp;
   const uiTest = 'build-runtime-tools_run_ui_interaction_test';
   const inspect = 'build-runtime-tools_get_page_snapshot';
@@ -152,7 +161,7 @@ it.each(['corrected', 'unverified', 'unrelated'])('delivers a UI check failure t
     const lastResult = messages.filter(message => message.role === 'tool').at(-1)?.content;
     turn++;
     if (turn === 1) return click('#old-show-total', button.text);
-    if (followUp !== 'unverified' && turn === 2 && lastResult?.includes('Target selector not found.')) return { tool: inspect, args: {} };
+    if (followUp !== 'unverified' && followUp !== 'exploratory' && turn === 2 && lastResult?.includes('Target selector not found.')) return { tool: inspect, args: {} };
     if (turn === 3 && lastResult?.includes(button.selector)) {
       const target = followUp === 'corrected' ? button : cancel;
       return click(target.selector, target.text);
@@ -160,6 +169,17 @@ it.each(['corrected', 'unverified', 'unrelated'])('delivers a UI check failure t
   }, false, bridge);
   try {
     setBuildTokenBudget(task, 150_000);
+    if (followUp === 'exploratory') {
+      const stream = dropStreamedFinalReply();
+      try {
+        const { outcome } = await provider.runDesktop(task, 'Build Mode goal:\nMake the chart interactive.\n\nWorkspace: fixture\nTest the result.', undefined, 'task-manager');
+        expect(outcome).toMatchObject({ status: 'success', replyReceipt: { source: 'session-database' },
+          buildPreviewWarning: expect.stringContaining('unverified') });
+        expect(provider.requests).toHaveLength(2);
+        expect(checks).toEqual(['#old-show-total']);
+      } finally { stream.mockRestore(); }
+      return;
+    }
     const result = await provider.runDesktop(task, 'Verify that the Show total button can be clicked in the project preview.');
     expect(provider.requests[1]?.payload ?? '', result.outcome.error).toContain('Target selector not found.');
     if (followUp === 'corrected') {
@@ -171,6 +191,8 @@ it.each(['corrected', 'unverified', 'unrelated'])('delivers a UI check failure t
       expect(clicks).toBe(1);
     } else {
       expect(result.outcome.status).toBe('interrupted');
+      expect(result.outcome.buildCheckRepair).not.toBe(true);
+      expect(result.outcome.buildPreviewWarning).toContain('unverified');
       expect(checks).toEqual(followUp === 'unverified' ? ['#old-show-total'] : ['#old-show-total', cancel.selector]);
       expect(clicks).toBe(followUp === 'unverified' ? 0 : 1);
     }
@@ -379,12 +401,7 @@ it('delivers the saved Build answer when the Windows runner exits after streamin
   const provider = await startRecordingProvider(15_000, { prompt: 65, cached: 10, output: 4 }, async () => {
     if (++requests === 1) return 'read';
   });
-  const original = StreamParser.prototype.emit;
-  const stream = vi.spyOn(StreamParser.prototype, 'emit').mockImplementation(function(this: StreamParser, event: string | symbol, ...args: unknown[]) {
-    const message = args[0] as OpenCodeMessage;
-    if (event === 'message' && (message.type === 'text' || message.type === 'step_finish' && ['stop','end_turn'].includes(message.part.reason))) return true;
-    return Reflect.apply(original, this, [event, ...args]);
-  });
+  const stream = dropStreamedFinalReply();
   try {
     setBuildTokenBudget(task, 150_000);
     const { outcome } = await provider.runDesktop(task, 'Read this directory and summarize the result.', undefined, 'task-manager');

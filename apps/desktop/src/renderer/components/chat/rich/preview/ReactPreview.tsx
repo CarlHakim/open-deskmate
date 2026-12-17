@@ -322,8 +322,8 @@ export default function ReactPreview({ source }: { source: string }) {
     content = <p>{reason instanceof Error ? reason.message : 'Preview unavailable.'}</p>;
   }
   return (
-    <div className="not-prose text-sm">
-      <div className="isolate max-h-[60vh] overflow-auto break-words bg-card p-3 [contain:paint] [&_button]:rounded-md [&_button]:border [&_button]:px-2 [&_button]:py-1 [&_input]:max-w-full [&_input]:rounded [&_input]:border [&_input]:bg-background [&_input]:p-1 [&_select]:bg-background">
+    <div className="ra-pane not-prose text-sm">
+      <div className="ra-fill isolate max-h-[60vh] overflow-auto break-words bg-card p-3 [contain:paint] [&_button]:rounded-md [&_button]:border [&_button]:px-2 [&_button]:py-1 [&_input]:max-w-full [&_input]:rounded [&_input]:border [&_input]:bg-background [&_input]:p-1 [&_select]:bg-background">
         {content}
       </div>
       {error && <p role="status">{error}</p>}

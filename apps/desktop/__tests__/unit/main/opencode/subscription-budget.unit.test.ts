@@ -10,6 +10,28 @@ afterEach(() => {
   }
 });
 
+it.each(['deepseek', 'openai', 'fallback'])('bounds the actual outbound request for %s', async mode => {
+  const providerID = mode === 'deepseek' ? mode : 'openai';
+  vi.stubEnv('OPENDESKMATE_BUILD_BUDGET_PROVIDER', providerID);
+  vi.stubEnv('OPENDESKMATE_BUILD_BUDGET_URL', 'http://127.0.0.1:1234');
+  vi.stubEnv('OPENDESKMATE_BUILD_BUDGET_KEY', 'local-fixture');
+  const url = mode === 'deepseek' ? 'https://api.deepseek.com/chat/completions' : 'https://api.openai.com/v1/responses';
+  let reserved = 0;
+  vi.stubGlobal('fetch', async (target: string, init: RequestInit) => {
+    if (target.endsWith('/input_tokens')) return Response.json(mode === 'fallback' ? {} : { object:'response.input_tokens', input_tokens:123 });
+    if (target.endsWith('/reserve')) reserved = JSON.parse(String(init.body)).tokens;
+    if (target === url) {
+      expect(reserved).toBe(mode === 'openai' ? 256123 : mode === 'deepseek' ? 1065536 : 1256000);
+      if (mode === 'deepseek') expect(JSON.parse(new TextDecoder().decode(init.body as ArrayBuffer)).max_tokens).toBe(65536);
+    }
+    return Response.json({});
+  });
+  const { guardedFetch } = await transport();
+  await guardedFetch(new Request(url, {method:'POST', body:JSON.stringify(mode === 'deepseek' ?
+    {max_tokens:256000, messages:[]} : {input:'abc', max_output_tokens:256000})}), {providerID,limit:{context:1000000,output:256000}});
+  expect(reserved).toBeGreaterThan(0);
+});
+
 it.each(['openai', 'google-ai-plan'])('reserves and settles %s requests including cached tokens', async providerID => {
   vi.stubEnv('OPENDESKMATE_BUILD_BUDGET_PROVIDER', providerID);
   vi.stubEnv('OPENDESKMATE_BUILD_BUDGET_URL', 'http://127.0.0.1:1234');

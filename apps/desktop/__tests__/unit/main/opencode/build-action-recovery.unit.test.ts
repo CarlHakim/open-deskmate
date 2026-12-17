@@ -22,6 +22,27 @@ describe('Build recovery at tool dispatch', () => {
   });
   afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(temp, { recursive: true, force: true }); });
 
+  it('only credits the equivalent successful root command after an unavailable structured check', async () => {
+    vi.stubEnv('OPENDESKMATE_QUALITY_RECEIPTS', '1');
+    const hooks = await setup();
+    const check = { sessionID: session, callID: 'check', tool: 'build-runtime-tools_run_quality_checks' };
+    await hooks['tool.execute.before'](check, { args: { kinds: ['typecheck'] } });
+    await hooks['tool.execute.after'](check, { output: JSON.stringify({ status: 'failed',
+      checks: [{ kind: 'typecheck', status: 'skipped', summary: 'No command configured.' }] }) });
+    const run = async (id: string, command: string, workdir = project) => {
+      const args = { ...shell(command), workdir };
+      await hooks['tool.execute.before']({ tool: 'bash', sessionID: session, callID: id }, { args });
+      return recordBuildShellOutcome(dir, session, id, 'bash', args, {status:'completed', exitCode:0});
+    };
+    expect(pendingQualityChecks(dir, session)).toEqual(['typecheck']);
+    await run('other', 'npm run typecheck', path.join(project, 'other'));
+    await run('different', 'npm run build');
+    await run('pipe', 'npm run typecheck || echo OK');
+    expect(pendingQualityChecks(dir, session)).toEqual(['typecheck']);
+    expect(await run('correct', 'npm run typecheck')).toBe('typecheck');
+    expect(pendingQualityChecks(dir, session)).toEqual([]);
+  });
+
   it('distinguishes unchanged and partially applied native writes using the admitted file and its bytes', async () => {
     const hooks = await setup();
     const args = { filePath: file, content: 'expected output' };

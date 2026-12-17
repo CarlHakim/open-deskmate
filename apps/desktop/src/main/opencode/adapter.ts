@@ -14,9 +14,9 @@ import { pendingBuildCorrections, steeringDirectory } from '../services/build-mo
 import { StreamParser } from './stream-parser';
 import { killProcessTree } from '../utils/kill-process-tree';
 import { isBuildQualityCheckTool, isBuildUiTest, isObservationTool, observedToolOutcome, qualityObligations } from './tool-outcome';
-import { outstandingCheckGuidance, recordUiTest, recoveryGuidance, runtimeEffects, runtimeRecoveryGuidance, uiTestGoals, wasBuildActionInspected } from './build-action-recovery';
+import { outstandingCheckGuidance, outstandingPreviewSteps, recordUiTest, recoveryGuidance, runtimeEffects, runtimeRecoveryGuidance, uiTestGoals, wasBuildActionInspected } from './build-action-recovery';
 import { bindBuildRecoverySession, buildRecoveryGuardReady, isRecoveryDiagnosticCommand, isRecoveryShellTool, loadBuildRecoveryState,
-  pendingBuildCheckRecheck, pendingQualityChecks, recordQualityChecks, recordBuildShellOutcome, wasBuildActionHeld } from './build-action-recovery';
+  pendingBuildCheckRecheck, pendingQualityChecks, qualityCommandLabels, recordQualityChecks, recordBuildShellOutcome, wasBuildActionHeld } from './build-action-recovery';
 import { readLastChatReply, type ExportedMessage } from './last-chat-reply';
 import { isGeneralBuildAction, recordFailedBuildAction } from './build-action-recovery';
 import {
@@ -92,6 +92,13 @@ export function buildToolCallSignature(toolName: string, input: unknown): string
     normalizedInput = String(input);
   }
   return `${normalizedToolName}:${normalizedInput}`.slice(0, TOOL_LOOP_SIGNATURE_MAX_LENGTH);
+}
+
+// Match a direct verification request in the goal, never the boilerplate
+// about testing that the Build composer appends to every request.
+function isVerificationGoal(prompt: string): boolean {
+  const goal = prompt.trimStart().replace(/^Build Mode goal:\s*/i, '').split(/\r?\n/, 1)[0];
+  return /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:continue\s+)?(?:verify(?:ing)?|test(?:ing)?|check(?:ing)?|confirm(?:ing)?|validate|validating)\b/i.test(goal);
 }
 
 function isPollingWaitTool(toolName: string): boolean {
@@ -224,6 +231,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   private lostToolEvent = false;
   private readonly unresolvedChecks = new Map<string, { revision: number; ended?: number }>();
   private lastBuildEdit?: string;
+  private previewWarning?: string;
   private checkRevision = 0;
   private exportedAction = false;
   private sawAssistantTextAfterLastToolFinish: boolean = false;
@@ -305,6 +313,7 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     this.sawAssistantText = false;
     this.lostToolEvent = false;
     this.lastBuildEdit = undefined;
+    this.previewWarning = undefined;
     this.unresolvedChecks.clear();
     this.checkRevision = 0;
     for (const kind of pendingChecks) this.unresolvedChecks.set(kind, { revision: 0, ended: this.currentTaskStartedAtMs });
@@ -1596,10 +1605,11 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     this.clearInterruptForceKillTimer();
     let recoveryConfig: TaskConfig | null = null;
     const sessionId = this.currentSessionId || this.requestedSessionId;
-    const finishedTurn = code === 0 && !this.lostToolEvent && !this.pendingToolCalls.size
-      && (this.pendingComplete?.status === 'success' || this.lastStepFinishReason === 'stop' || this.lastStepFinishReason === 'end_turn');
+    const cleanExit = code === 0 && !this.lostToolEvent && !this.pendingToolCalls.size;
     const recoveryHold = !this.hasCompleted && !this.wasInterrupted
-      ? this.pendingShellRecovery(code === 0 && !this.lostToolEvent && !this.pendingToolCalls.size) : undefined;
+      ? this.pendingShellRecovery(cleanExit) : undefined;
+    const finishedTurn = cleanExit
+      && (this.pendingComplete?.status === 'success' || this.lastStepFinishReason === 'stop' || this.lastStepFinishReason === 'end_turn');
     const continueCorrection = finishedTurn && !this.wasInterrupted && !this.hasCompleted && sessionId
       && !recoveryHold
       && this.currentConfig?.buildMode && this.buildSteeringDirectory
@@ -1626,7 +1636,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     if (!recoveryConfig && this.pendingComplete && !this.hasCompleted) {
       if (this.completeTimer) clearTimeout(this.completeTimer);
       this.completeTimer = null;
-      const verified = this.confirmSuccessfulTurn(this.pendingComplete);
+      const verified = cleanExit && recoveryHold && this.pendingComplete.status === 'success'
+        ? recoveryHold : this.confirmSuccessfulTurn(this.pendingComplete);
       this.pendingComplete = null;
       this.hasCompleted = true;
       this.emit('complete', verified);
@@ -1722,12 +1733,29 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         return { status: 'interrupted', sessionId, ...repair('project', state.failedChecks), ...(reviewId && { buildRecoveryReview: { id: reviewId, kind: 'failed-check' as const } }),
           error: 'A project check failed. It still needs a successful run after the repair before Build can finish.' };
       }
-      if (this.currentConfig.privacyMode !== 'incognito') {
-        const missing = pendingQualityChecks(this.buildSteeringDirectory, sessionId);
-        if (missing.length) return { status:'interrupted', sessionId, ...repair('checks', missing), error:outstandingCheckGuidance(this.buildSteeringDirectory, sessionId, missing) };
+      const persisted = this.currentConfig.privacyMode !== 'incognito'
+        ? pendingQualityChecks(this.buildSteeringDirectory, sessionId) : [];
+      const outstanding = [...new Set([...persisted, ...this.unresolvedChecks.keys()])];
+      // Keep the evidence, but don't buy a new turn after a final reply just
+      // to replay a preview probe.
+      // Action effects and project checks above, plus task-manager output verification,
+      // remain mandatory.
+      // OpenCode can persist the final answer without streaming it to us.
+      // Check this turn's reply before scheduling another paid repair attempt.
+      if (modelFinished && !this.wasInterrupted && outstanding.length &&
+          outstanding.every(kind => /^ui-[a-f0-9]{64}$/.test(kind)) &&
+          (this.sawAssistantText || this.recoverFinalAssistantMessageFromExport())) {
+        if (isVerificationGoal(this.currentConfig.prompt)) {
+          const steps = persisted.length ? outstandingPreviewSteps(this.buildSteeringDirectory, sessionId) : [];
+          const warning = 'The requested preview check remains unverified' +
+            (steps.length ? ' at ' + steps.join(', ') : '') + '. Review the interaction test results in this task.';
+          return { status: 'interrupted', sessionId, error: warning, buildPreviewWarning: warning };
+        }
+        this.previewWarning = 'Some preview interactions remain unverified. Review the interaction test results in this task.';
+        return;
       }
-      if (this.unresolvedChecks.size) {
-        const missing = [...this.unresolvedChecks.keys()];
+      if (outstanding.length) {
+        const missing = outstanding;
         return { status: 'interrupted', sessionId, ...repair('checks', missing),
           error: 'A requested Build check has no passing result. ' + outstandingCheckGuidance(this.buildSteeringDirectory, sessionId, missing) };
       }
@@ -1750,9 +1778,11 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     if (result.status !== 'success') return result;
     if (this.lostToolEvent || this.pendingToolCalls.size) return { ...result, status: 'interrupted',
       error: 'The runner did not confirm every tool outcome. Inspect the previous actions before resuming.' };
+    this.previewWarning = undefined;
     const recoveryHold = this.pendingShellRecovery(true);
     if (recoveryHold) return recoveryHold;
-    if (this.unresolvedChecks.size) return { ...result, status:'interrupted', error:'A requested Build check has no passing result. Repair it and rerun the same check to verify completion.' };
+    if (this.previewWarning) result = { ...result, buildPreviewWarning: this.previewWarning };
+    if (!this.previewWarning && this.unresolvedChecks.size) return { ...result, status:'interrupted', error:'A requested Build check has no passing result. Repair it and rerun the same check to verify completion.' };
     if (this.sawAssistantText || this.recoverFinalAssistantMessageFromExport()) {
       if (!this.currentConfig || this.currentConfig.privacyMode === 'incognito') return result;
       return { ...result, replyReceipt: { source: this.replySource, cliVersion: getBundledOpenCodeVersion() || undefined } };
@@ -1782,8 +1812,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       if (this.hasCompleted) return;
       // The final response may already have been in flight when the user sent
       // a correction. Continue the same session once its CLI process exits.
-      if (result.status === 'success' && !this.wasInterrupted && !this.pendingShellRecovery() && this.buildSteeringDirectory
-        && pendingBuildCorrections(this.buildSteeringDirectory).length) return;
+      if (result.status === 'success' && !this.wasInterrupted && this.buildSteeringDirectory
+        && pendingBuildCorrections(this.buildSteeringDirectory).length && !this.pendingShellRecovery(true)) return;
       const verified = this.confirmSuccessfulTurn(result);
       this.hasCompleted = true;
       this.emit('complete', verified);
@@ -1901,7 +1931,10 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       const { failed, passed } = qualityObligations(input, output, isError);
       this.recordCheckOutcome(failed, passed, checkRevision, time);
       if (this.buildSteeringDirectory && this.currentSessionId && invocationId && this.currentConfig?.privacyMode !== 'incognito') {
-        try { recordQualityChecks(this.buildSteeringDirectory, this.currentSessionId, invocationId, failed, passed); }
+        try {
+          const labels = qualityCommandLabels(output);
+          recordQualityChecks(this.buildSteeringDirectory, this.currentSessionId, invocationId, failed, passed, ...(labels.size ? [labels] : []));
+        }
         catch { this.lostToolEvent = true; }
       }
     }
@@ -1920,8 +1953,9 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       const sessionId = this.currentSessionId;
       try {
         if (!heldBeforeWrite && sessionId && invocationId) {
-          recordBuildShellOutcome(this.buildSteeringDirectory, sessionId, invocationId, toolName, input,
+          const verified = recordBuildShellOutcome(this.buildSteeringDirectory, sessionId, invocationId, toolName, input,
             { status: isError ? 'error' : 'completed', exitCode });
+          if (verified) this.recordCheckOutcome([], [verified], checkRevision, time);
         }
         if (!heldBeforeWrite && isError) {
           if (!isRecoveryDiagnosticCommand(input) && (!sessionId || !invocationId ||

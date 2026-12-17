@@ -103,22 +103,20 @@ export async function exportMatrix(matrix: Matrix, type: 'csv' | 'xlsx') {
 }
 
 export async function exportChart(title: string, svg: string, format: 'png' | 'svg') {
-  const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
-  if (format === 'svg') return download(title, format, blob);
-  const image = new Image();
-  image.src = URL.createObjectURL(blob);
-  try {
-    await image.decode();
-    const canvas = document.createElement('canvas');
-    canvas.width = image.naturalWidth * 2;
-    canvas.height = image.naturalHeight * 2;
-    const context = canvas.getContext('2d');
-    if (!context) throw Error('Image export unavailable');
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-    if (!png) throw Error('Image export unavailable');
-    download(title, format, png);
-  } finally {
-    URL.revokeObjectURL(image.src);
+  if (format === 'svg') {
+    return download(title, format, new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
   }
+  // The renderer permits data: images but blocks blob: image sources on file:// pages.
+  const image = new Image();
+  image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth * 2;
+  canvas.height = image.naturalHeight * 2;
+  const context = canvas.getContext('2d');
+  if (!context) throw Error('Image export unavailable');
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!png) throw Error('Image export unavailable');
+  download(title, format, png);
 }

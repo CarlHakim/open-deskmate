@@ -569,6 +569,7 @@ export class TaskManager {
     let adapter = new OpenCodeAdapter(taskId);
     let contract: Awaited<ReturnType<typeof prepareBuildDeliverables>>;
     let repairChecks: TaskResult['buildDeliverableChecks'];
+    const repeatedIssues = new Map<string, number>();
     const repairAttempts = new Map<string, number>();
     const schema = runtimeConfig.chatDelivery?.answerSchema ?? runtimeConfig.outputSchema;
     const answerParts = new Map<string,string>();
@@ -647,7 +648,10 @@ export class TaskManager {
         finish(result);
         return;
       }
-      if (attempts >= (result.buildCheckRepair ? 2 : 1)) {
+      // Changing edit hashes alone cannot demonstrate progress on the same blocker.
+      const issue = result.error ?? key;
+      const repeats = repeatedIssues.get(issue) ?? 0;
+      if (attempts >= (result.buildCheckRepair ? 2 : 1) || (result.buildCheckRepair && repeats >= 3)) {
         finish(result.buildCheckRepair ? { ...result, error: 'Build paused after repeated recovery turns ended with the same unresolved issue. ' + (result.error ?? '') } : result);
         return;
       }
@@ -667,7 +671,8 @@ export class TaskManager {
         attachListeners();
         terminal = false;
         repairAttempts.set(key, attempts + 1);
-        if (attempts) prompt += result.buildRepairKey === 'missing-final-reply'
+        repeatedIssues.set(issue, repeats + 1);
+        if (attempts || repeats) prompt += result.buildRepairKey === 'missing-final-reply'
           ? '\nThe last turn also ended without an answer. Summarize the confirmed results and identify any work still outstanding.'
           : '\nThe previous approach left the same issue unresolved. Use a different source of evidence or a different repair, then verify the result. If progress is impossible, explain the specific blocker and what you verified.';
         answerParts.clear(); answerMessage = undefined; overAnswerLimit = false; answerChars = 0;
@@ -711,7 +716,7 @@ export class TaskManager {
         const instruction = missingReply ? 'Follow the original request and its scope. Reuse the completed tool results. '
           : 'Continue the approved Build task yourself. Use the failed tool result and inspect the affected state. Preserve completed work, choose a different action where needed and verify the requested outcome. ';
         const progress = missingReply ? 'Continuing from the last tool result to finish the reply.'
-          : 'Continuing the unfinished Build checks within the remaining task allowance.';
+          : 'Continuing the unfinished Build checks within the remaining task allowance. ' + (result.error ?? '');
         void continueBuildRepair(result, instruction + (result.error ?? ''), progress, 'check:' + (result.buildRepairKey ?? result.error ?? 'pending'));
         return;
       }
@@ -909,9 +914,11 @@ export class TaskManager {
     try {
       await managedTask.adapter.cancelTask();
     } finally {
-      this.cleanupTask(taskId);
-      // Process queue after cancellation
-      this.processQueue();
+      // A follow-up can reuse this ID before the previous adapter settles.
+      if (this.activeTasks.get(taskId) === managedTask) {
+        this.cleanupTask(taskId);
+        this.processQueue();
+      }
     }
   }
 

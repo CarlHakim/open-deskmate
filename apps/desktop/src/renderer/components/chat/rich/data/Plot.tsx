@@ -50,6 +50,8 @@ export function Plot(props: PlotProps) {
       typeof ResizeObserver === 'undefined'
         ? undefined
         : new ResizeObserver(() => {
+            // A hidden or detached map has no valid coordinate transform.
+            if (!node.isConnected || !node.clientWidth || !node.clientHeight) return;
             if (
               instance.current &&
               (node.clientWidth !== instance.current.getWidth() ||
@@ -105,17 +107,20 @@ export function Plot(props: PlotProps) {
   }, [kind, chart, markers, selected, route]);
 
   const save = async (format: 'png' | 'svg' | 'csv') => {
+    if (ready) setError('');
     try {
       if (format === 'csv' && chart) return await exportMatrix(asTable(chart), format);
       if (format !== 'csv' && instance.current)
         await exportChart(title, instance.current.renderToSVGString(), format);
     } catch {
-      setError('Could not export this chart.');
+      setError(format === 'png'
+        ? 'Could not create the PNG image. Try exporting as SVG instead.'
+        : `Could not export this chart as ${format.toUpperCase()}.`);
     }
   };
 
   return (
-    <div className="min-w-0 space-y-2 text-xs">
+    <div className="ra-pane min-w-0 space-y-2 text-xs">
       <div className="ra-chart-actions flex flex-wrap items-center gap-1">
         {chart && (
           <select
@@ -186,7 +191,7 @@ export function Plot(props: PlotProps) {
         ref={element}
         role="img"
         aria-label={title}
-        className="w-full min-w-0 overflow-hidden rounded-md"
+        className="ra-fill w-full min-w-0 overflow-hidden rounded-md"
         style={{
           height: kind === 'sparkline' ? 100 : display === 'compact' ? 178 : 'clamp(235px, 35vh, 500px)',
         }}

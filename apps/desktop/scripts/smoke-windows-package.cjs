@@ -231,8 +231,10 @@ async function smoke(executable, profile, expectedVersion, action, scope) {
       app.once('exit', (code, signal) => resolve({ code, signal }));
       app.once('error', reject);
     });
-    // The portable launcher extracts its bundled tools before Electron starts.
-    const deadline = Date.now() + (action === 'portable' ? 300000 : 120000);
+    // The portable launcher extracts all bundled tools before Electron can start.
+    // Allow slower staging drives time to finish without relaxing the app checks.
+    const extracting = action === 'portable' && /-portable\.exe$/i.test(executable);
+    const deadline = Date.now() + (extracting ? 600000 : action === 'portable' ? 300000 : 120000);
     while (Date.now() < deadline && !browser) {
       if (app.exitCode !== null) throw new Error(`The app exited with code ${app.exitCode}`);
       try {

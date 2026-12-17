@@ -197,6 +197,38 @@ export function admitQualityCheck(directory: string, session: string, call: stri
   mark(storage(directory, session), 'quality-admission-' + callId(session, call), eligible.map(row => row.id).join('\n'));
 }
 
+// Store a command fingerprint only for checks with explicit structured evidence.
+// A missing script can subsequently be supplied by a newly created package.json.
+export function qualityCommandLabels(output?: string) {
+  const receipt = resultPayload(output) as { checks?: {kind?: string; command?: string; status?: string; summary?: string}[] };
+  const labels = new Map<string, string>();
+  if (Array.isArray(receipt?.checks)) for (const check of receipt.checks) {
+    if (!check?.kind || !/^(typecheck|build|lint|test)$/.test(check.kind)) continue;
+    if (check.status === 'skipped' && check.summary === 'No command configured.') labels.set(check.kind, 'missing-script');
+    else if (typeof check.command === 'string') labels.set(check.kind, hash(check.command.trim()));
+  }
+  return labels;
+}
+
+function admitEquivalentShell(dir: string, directory: string, session: string, id: string, workspace: string, input: unknown) {
+  const parsed = parseBuildPackageCheck(input);
+  if (!parsed || path.resolve(workspace, parsed.workdir) !== path.resolve(workspace)) return;
+  const command = argsOf(input).command;
+  if (typeof command !== 'string' || /[|;]/.test(command)) return;
+  const match = /^(npm|pnpm|yarn|bun)(?:\.cmd)?(?: run)? (test|lint|typecheck|type-check|build)$/.exec(command.trim());
+  if (!match || (match[1] === 'npm' && match[2] !== 'test' && !command.includes(' run '))) return;
+  const kind = match[2] === 'type-check' ? 'typecheck' : match[2];
+  const eligible = unresolvedQuality(directory, session).filter(row => {
+    if (row.kind !== kind) return false;
+    const label = optional(dir, 'quality-failed-' + row.id + '-' + kind);
+    return label === 'missing-script' || label === hash(command.trim());
+  });
+  if (eligible.length) {
+    mark(dir, 'quality-admission-' + id, eligible.map(row => row.id).join('\n'));
+    mark(dir, 'shell-quality-' + id, kind);
+  }
+}
+
 export function recordQualityChecks(directory: string, session: string, call: string, failed: string[], passed: string[], labels?: Map<string, string>) {
   const dir = storage(directory, session);
   for (const kind of failed) {
@@ -223,21 +255,26 @@ export function recordQualityChecks(directory: string, session: string, call: st
   }
 }
 
+export function outstandingPreviewSteps(directory: string, session: string): string[] {
+  const dir = storage(directory, session);
+  const labels = new Set<string>();
+  for (const row of unresolvedQuality(directory, session)) {
+    if (!row.kind.startsWith('ui-')) continue;
+    const label = optional(dir, 'quality-failed-' + row.id + '-' + row.kind);
+    if (label && /^step \d{1,2} \((?:expect_text|click|type|press_key)\)$/.test(label)) labels.add(label);
+  }
+  return [...labels];
+}
+
 export function outstandingCheckGuidance(directory: string, session: string, kinds: string[]): string {
   const instructions: string[] = [];
   const project = kinds.filter(kind => kind !== 'preview-runtime' && !kind.startsWith('ui-'));
   if (project.length) instructions.push('Rerun the outstanding project checks (' + project.join(', ') + ').');
   if (kinds.includes('preview-runtime')) instructions.push(runtimeRecoveryGuidance);
   if (kinds.some(kind => kind.startsWith('ui-'))) {
-    const dir = storage(directory, session);
-    const labels = new Set<string>();
-    for (const row of unresolvedQuality(directory, session)) {
-      if (!row.kind.startsWith('ui-')) continue;
-      const label = optional(dir, 'quality-failed-' + row.id + '-' + row.kind);
-      if (label && /^step \d{1,2} \((?:expect_text|click|type|press_key)\)$/.test(label)) labels.add(label);
-    }
+    const labels = outstandingPreviewSteps(directory, session);
     instructions.push('Inspect the preview and verify the outstanding interaction' +
-      (labels.size ? ' at ' + [...labels].join(', ') : '') + ' using run_ui_interaction_test.');
+      (labels.length ? ' at ' + labels.join(', ') : '') + ' using run_ui_interaction_test.');
   }
   return instructions.join(' ');
 }
@@ -396,7 +433,7 @@ export function hasLegacyBuildEffect(directory: string | undefined, session: str
 }
 
 export function recordBuildShellOutcome(directory: string | undefined, session: string, call: string, tool: string,
-    input: unknown, outcome: { status: 'completed' | 'error'; exitCode?: number }): void {
+    input: unknown, outcome: { status: 'completed' | 'error'; exitCode?: number }): string | undefined {
   if (!directory || !session || !call || !isRecoveryShellTool(tool) || wasBuildActionHeld(directory, session, call)) return;
   const dir = storage(directory, session);
   const id = callId(session, call);
@@ -427,9 +464,12 @@ export function recordBuildShellOutcome(directory: string | undefined, session: 
     if (!fs.existsSync(path.join(dir, name))) mark(dir, name);
   } else if (exit === 0) {
     if (!checkKey || !admitted || admitted[0] !== checkKey) return;
+    const kind = optional(dir, 'shell-quality-' + id);
+    if (kind && seen === admitted[1]) recordQualityChecks(directory, session, call, [], [kind]);
     for (const prior of admitted.slice(2)) {
       if (idPattern.test(prior) && !fs.existsSync(path.join(dir, 'passed-' + prior))) mark(dir, 'passed-' + prior);
     }
+    if (kind && seen === admitted[1] && !pendingQualityChecks(directory, session).includes(kind)) return kind;
   }
 }
 
@@ -619,6 +659,7 @@ export function buildActionRecovery(directory: string | undefined, workspace: st
       uiInspections.set(requestedKey, pendingUi);
     }
     if (shell) {
+      if (key) admitEquivalentShell(dir, directory, session, id, workspace, input);
       admission.push(replayKey(tool, input, workspace));
       if (!mark(dir, 'admitted-' + id, admission.join('\n'))) throw new Error(BUILD_REPLAY_HELD + ' This invocation was already admitted.');
       requested.set(requestedKey, { tool, args });

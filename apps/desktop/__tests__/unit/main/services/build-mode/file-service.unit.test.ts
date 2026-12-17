@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
+  createWorkspaceDirectory,
   listWorkspaceTree,
   resolveAgentWorkspaceRoot,
 } from '../../../../../src/main/services/build-mode/file-service';
@@ -27,6 +28,15 @@ describe('build mode file tree', () => {
       fs.promises.rm(root, { recursive: true, force: true })
     )));
     createdRoots.clear();
+  });
+
+  test('creates an exclusive project directly inside the agent workspace', async () => {
+    const agentId = 'project-' + crypto.randomUUID();
+    const root = await createWorkspace(agentId);
+    const results = await Promise.allSettled([1, 2].map(() => createWorkspaceDirectory(agentId, 'My chart', '.')));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(await fs.promises.readdir(root)).toEqual(['My chart']);
+    await expect(createWorkspaceDirectory(agentId, 'My chart', '.')).rejects.toThrow('already exists');
   });
 
   test('skips internal and generated directories even when hidden files are included', async () => {

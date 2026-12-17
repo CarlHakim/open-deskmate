@@ -10,6 +10,8 @@ async function run() {
     { type: 'expect_text', text: '1 filter active' },
     { type: 'click', role: 'button', text: 'Clear filters' },
     { type: 'expect_text', text: 'Showing your whole log.' },
+    { type: 'click', selector: '#annual-column' },
+    { type: 'expect_text', text: 'Annual growth +702k' },
   ]);
   await writeFile(process.env.BUILD_UI_TEST_RESULT!, JSON.stringify(result));
 }

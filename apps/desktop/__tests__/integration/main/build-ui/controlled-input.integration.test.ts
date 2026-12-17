@@ -11,7 +11,7 @@ import { expect, it } from 'vitest';
 
 const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
 
-it.runIf(process.platform === 'win32')('types into and clears a React-controlled search field in a real preview window', async () => {
+it.runIf(process.platform === 'win32')('types into a React field and clicks an SVG chart column in a real preview window', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'build-ui-controlled-input-'));
   const server = createServer();
   try {
@@ -49,7 +49,7 @@ it.runIf(process.platform === 'win32')('types into and clears a React-controlled
     const result = JSON.parse(await readFile(env.BUILD_UI_TEST_RESULT, 'utf8'));
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result.steps.map((step: { action: string; ok: boolean }) => [step.action, step.ok]), JSON.stringify(result)).toEqual([
-      ['expect_text', true], ['type', true], ['expect_text', true], ['click', true], ['expect_text', true],
+      ['expect_text', true], ['type', true], ['expect_text', true], ['click', true], ['expect_text', true], ['click', true], ['expect_text', true],
     ]);
   } finally {
     server.close();

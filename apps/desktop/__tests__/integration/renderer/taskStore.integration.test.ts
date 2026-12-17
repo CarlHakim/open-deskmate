@@ -438,10 +438,12 @@ describe('taskStore Integration', () => {
       useTaskStore.setState({ currentTask: taskWithSession, tasks: [taskWithSession] });
 
       // Act
-      await useTaskStore.getState().sendFollowUp('Follow up');
+      const accepted = await useTaskStore.getState().sendFollowUp('Follow up');
       const state = useTaskStore.getState();
 
       // Assert
+      expect(accepted).toBe(false);
+      expect(state.currentTask?.messages).toEqual(taskWithSession.messages);
       expect(state.error).toBe('Resume failed');
       expect(state.currentTask?.status).toBe('failed');
       expect(state.isLoading).toBe(false);

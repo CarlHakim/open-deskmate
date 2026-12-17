@@ -217,6 +217,29 @@ describe('TaskInputBar Integration', () => {
       expect(onSubmit).not.toHaveBeenCalled();
     });
 
+    it('blocks duplicate sends while the first submission is pending', async () => {
+      const onSubmit = vi.fn().mockResolvedValue(true);
+      render(<TaskInputBar onSubmit={onSubmit} />);
+      const input = screen.getByRole('textbox');
+      fireEvent.change(input, { target: { value: 'One request' } });
+      fireEvent.keyDown(input, {key:'Enter'});
+      fireEvent.keyDown(input, {key:'Enter'});
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(input).toHaveValue(''));
+    });
+
+    it.each(['normal', 'incognito'] as const)('keeps oversized %s drafts editable without sending or silently saving', privacyMode => {
+      const onSubmit = vi.fn();
+      render(<TaskInputBar onSubmit={onSubmit} privacyMode={privacyMode} />);
+      const input = screen.getByRole('textbox');
+      const draft = 'A'.repeat(17131);
+      fireEvent.change(input, {target:{value:draft}});
+      fireEvent.keyDown(input, {key:'Enter'});
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(input).toHaveValue(draft);
+      expect(!!screen.queryByText(/save the full message locally/)).toBe(privacyMode === 'normal');
+    });
+
     it('should not clear input if onSubmit returns false', async () => {
       const onSubmit = vi.fn().mockResolvedValue(false);
       render(<TaskInputBar onSubmit={onSubmit} />);

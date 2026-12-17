@@ -128,7 +128,7 @@ export function Grid({ matrix, chart, headings, body, expandable }: GridProps) {
     showChart && plot ? (
       <Plot title={title} chart={plot} onTable={() => setShowChart(false)} />
     ) : (
-      <div className="min-w-0 space-y-1">
+      <div className="ra-pane min-w-0 space-y-1">
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
@@ -251,8 +251,7 @@ export function Grid({ matrix, chart, headings, body, expandable }: GridProps) {
           </div>
         )}
         <div
-          className="overflow-auto rounded-lg border border-border"
-          style={{ maxHeight: wide ? '62vh' : '22rem' }}
+          className="ra-fill max-h-[22rem] overflow-auto rounded-lg border border-border"
         >
           <table className="w-full border-separate border-spacing-0 text-left text-xs tabular-nums">
             <thead className="sticky top-0 z-[1] bg-muted">
@@ -417,7 +416,7 @@ export function Grid({ matrix, chart, headings, body, expandable }: GridProps) {
     );
 
   const content = (
-    <div className="not-prose min-w-0 space-y-1 text-foreground">
+    <div className="ra-pane not-prose min-w-0 space-y-1 text-foreground">
       {expandable && (
         <button
           type="button"
@@ -438,7 +437,7 @@ export function Grid({ matrix, chart, headings, body, expandable }: GridProps) {
       {!wide && content}
       <Dialog open={wide} onOpenChange={setWide}>
         <DialogContent
-          className="not-prose max-h-[92vh] max-w-[94vw] overflow-auto text-foreground"
+          className="ra-wide-table not-prose h-[92vh] max-w-[94vw] overflow-auto text-foreground"
           aria-describedby={undefined}
         >
           <DialogTitle className="flex items-center gap-2">

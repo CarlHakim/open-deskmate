@@ -425,6 +425,16 @@ export async function buildAttachmentsPrefix(filePaths: string[]): Promise<{
 
     // ----- Text files -----
     if (kind === 'text') {
+      // Generated sources must remain usable byte for byte. For large handoffs
+      // let the agent copy or read the original instead of rebuilding a clipped excerpt.
+      const staged = path.basename(path.dirname(filePath)) === 'build-answer-sources' &&
+        /^answer-[a-f0-9-]{36}\.[a-z0-9]{1,24}\.txt$/.test(fileName);
+      if (staged && (size > Math.min(remainingBudget, MAX_TEXT_BYTES_PER_FILE) ||
+          fs.readFileSync(filePath, 'utf8').split('\n').length > MAX_TEXT_LINES_PER_FILE)) {
+        parts.push('Full text attachment (' + size + ' bytes). Read or copy the complete local source at ' + JSON.stringify(filePath) + '.');
+        meta.push({ id: attachmentId, fileName, filePath, size, contentHash, mode: 'binary', status: 'full text available by path' });
+        continue;
+      }
       if (remainingBudget <= 0) {
         parts.push(formatBinaryBlock(fileName, filePath, size, 'Total inline budget exceeded; file available at path.'));
         meta.push({ id: attachmentId, fileName, filePath, size, contentHash, mode: 'binary', status: `text, skipped (budget exceeded)` });

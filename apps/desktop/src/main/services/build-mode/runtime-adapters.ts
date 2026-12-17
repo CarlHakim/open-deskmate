@@ -47,7 +47,17 @@ interface RuntimeAdapter {
   parseErrors: (rawLine: string, workspaceRoot: string) => RuntimeStructuredDiagnostic | null;
 }
 
+export const STATIC_PREVIEW = 'OpenDeskMate static preview';
+
 const ADAPTERS: RuntimeAdapter[] = [
+  {
+    id: 'static-web', projectType: 'static-html', category: 'web', previewStrategy: 'iframe',
+    requiresPort: true, defaultPort: 4173, healthCheckPath: '/',
+    detect: i => i.files.has('index.html') && !i.files.has('package.json') && !i.files.has('server.js') ? 0.9 : 0,
+    buildEvidence: () => ['index.html'],
+    resolveCommands: i => withQualityCommands(i, { startCommand: STATIC_PREVIEW, runCommand: STATIC_PREVIEW, buildCommand: null }),
+    parseErrors: parseGenericNodeRuntimeDiagnosticLine,
+  },
   {
     id: 'nextjs-runtime',
     projectType: 'nextjs',
@@ -230,6 +240,7 @@ export function inspectProjectWorkspace(workspaceRoot: string): ProjectInspectio
     'vite.config.mjs',
     'electron-builder.json',
     'electron.vite.config.ts',
+    'index.html',
     'index.js',
     'server.js',
   ]) {
@@ -254,7 +265,7 @@ export function detectProjectRuntime(workspaceRoot: string): BuildProjectDetecti
     .sort((a, b) => b.score - a.score);
 
   const best = scored[0];
-  const adapter = best?.adapter ?? ADAPTERS[ADAPTERS.length - 1];
+  const adapter = best?.score ? best.adapter : ADAPTERS[ADAPTERS.length - 1];
   const confidence = Number.isFinite(best?.score) ? Math.max(0, Math.min(1, best.score)) : 0;
   const commands = adapter.resolveCommands(inspection);
 

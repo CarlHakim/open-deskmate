@@ -499,9 +499,15 @@ async function runAction(window: BrowserWindow, action: BuildUiInteractionAction
       matchedElement = describe(el);
     }
     if (action.type === 'click') {
-      if (typeof el.click !== 'function') return { ok: false, detail: 'The target does not support clicking.' };
+      const svg = el instanceof SVGElement;
+      if (!svg && typeof el.click !== 'function') return { ok: false, detail: 'The target does not support clicking.' };
       el.scrollIntoView({ block: 'center', inline: 'center' });
-      el.click();
+      if (svg) {
+        const bounds = el.getBoundingClientRect();
+        const clientX = bounds.left + bounds.width / 2;
+        const clientY = bounds.top + bounds.height / 2;
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, clientX, clientY }));
+      } else el.click();
       return { ok: true, detail: 'Clicked ' + (matchedElement.label || matchedElement.text || matchedElement.role || matchedElement.tagName || 'element') + '.', matchedElement };
     }
     if (action.type === 'type') {

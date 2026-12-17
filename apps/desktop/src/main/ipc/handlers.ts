@@ -48,6 +48,7 @@ GATEWAY_CONNECTOR_EXTENSION_BINDING_PREFIX
 } from '@accomplish/shared';
 import { randomBytes, randomUUID } from 'crypto';
 import type { IpcMainInvokeEvent } from 'electron';
+import { stageBuildAnswer } from '../services/build-mode/stage-answer';
 import { app, BrowserWindow, dialog, shell } from 'electron';
 import fs from 'fs';
 import os from 'os';
@@ -88,7 +89,6 @@ uninstallManagedPlugin,
 } from '../plugins/plugin-registry';
 import { listRegisteredPluginCommands } from '../plugins/plugin-runtime';
 import {
-cancelAgentEngineTask,
 getAgentEngineTaskConfig,
 hasActiveAgentEngineTask,
 injectAgentEngineTaskMessage,
@@ -2085,44 +2085,21 @@ export function registerIPCHandlers(): void {
     }
   });
 
-  // Task: Interrupt current task (graceful Ctrl+C with aggressive fallback)
+  // Stop targets one run. The engine already interrupts and cancels the worker.
   handle('task:interrupt', async (_event: IpcMainInvokeEvent, taskId?: string) => {
     if (!taskId) return;
 
-    const stopState = await stopAgentEngineTask(taskId, { interruptFirst: true });
-    if (stopState === 'queued') {
-      updateTaskStatus(taskId, 'interrupted', new Date().toISOString());
-      return;
-    }
+    const run = getAgentEngineTaskConfig(taskId);
+    await stopAgentEngineTask(taskId, { interruptFirst: true });
+    const current = getAgentEngineTaskConfig(taskId);
+    if (current && current !== run) return;
 
-    if (stopState === 'active') {
-      console.log(`[IPC] Task ${taskId} interrupted`);
-      // Optimistically unblock UI immediately. The task manager will still emit
-      // final updates when the process exits.
-      updateTaskStatus(taskId, 'interrupted', new Date().toISOString());
-
-      // Some provider/model combinations can ignore Ctrl+C momentarily.
-      // If task is still active, force-cancel quickly so stop feels immediate
-      // and queued tasks are unblocked.
-      setTimeout(() => {
-        if (!hasActiveAgentEngineTask(taskId)) return;
-        console.warn(`[IPC] Task ${taskId} still active after interrupt; force-cancelling`);
-        void cancelAgentEngineTask(taskId)
-          .then(() => {
-            updateTaskStatus(taskId, 'interrupted', new Date().toISOString());
-          })
-          .catch((err) => {
-            console.warn(`[IPC] Force cancel failed for ${taskId}:`, err);
-          });
-      }, 250);
-      return;
-    }
-
-    // Stale running task (e.g., app restarted/crashed). Mark it interrupted so UI unblocks
-    // and the user can continue the session if a sessionId exists.
+    // Clear orphaned active states, but preserve an answer that finished while
+    // Stop was in flight. Never schedule a delayed cancellation by chat ID.
     const existing = getTask(taskId);
-    if (existing && existing.status === 'running') {
-      updateTaskStatus(taskId, 'interrupted');
+    if (existing && (existing.status === 'running' || existing.status === 'queued' ||
+        existing.status === 'waiting_permission' || existing.status === 'pending')) {
+      updateTaskStatus(taskId, 'interrupted', new Date().toISOString());
     }
   });
 
@@ -6027,6 +6004,9 @@ export function registerIPCHandlers(): void {
     const workspaceRelativePath = sanitizeOptionalText(payload?.workspaceRelativePath, 'workspaceRelativePath', 400) || '.';
     return readWorkspaceFile(agentId, relativePath, workspaceRelativePath);
   });
+
+  handle('build-mode:files:stage-answer', (_event: IpcMainInvokeEvent, source: unknown, language: unknown) =>
+    stageBuildAnswer(app.getPath('userData'), source, language));
 
   handle('build-mode:files:write', async (_event: IpcMainInvokeEvent, payload: { agentId?: unknown; relativePath?: unknown; content?: unknown; workspaceRelativePath?: unknown }) => {
     const agentId = sanitizeString(payload?.agentId, 'agentId', 64);

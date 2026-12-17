@@ -35,7 +35,7 @@ function Diagram({ source }: { source: string }) {
     );
   if (adapted.kind === 'timeline')
     return (
-      <div className="not-prose max-h-[50vh] overflow-auto p-3 text-sm">
+      <div className="ra-fill not-prose max-h-[50vh] overflow-auto p-3 text-sm">
         <h4 className="mb-2 font-semibold">{adapted.title}</h4>
         <ol className="ml-1 border-l border-primary/40">
           {adapted.periods.map(({ period, events }, index) => (
@@ -155,14 +155,13 @@ function Vector({ svg, diagram }: { svg: string; diagram: boolean }) {
       </p>
     );
   return (
-    <div className="not-prose">
+    <div className="ra-pane not-prose">
       <div
         ref={frame}
         tabIndex={0}
         role="region"
         aria-label="Image preview"
-        style={{ maxHeight: compact ? '32vh' : '60vh' }}
-        className="cursor-grab overflow-auto overscroll-contain bg-white active:cursor-grabbing"
+        className={`ra-fill ra-vector ${compact ? 'max-h-[32vh]' : 'max-h-[60vh]'} cursor-grab overflow-auto overscroll-contain bg-white active:cursor-grabbing`}
         onPointerDown={(event) => {
           if (event.button !== 0 || event.pointerType !== 'mouse') return;
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -187,7 +186,7 @@ function Vector({ svg, diagram }: { svg: string; diagram: boolean }) {
           draggable={false}
           onError={() => setError(true)}
           className="mx-auto block max-w-none select-none object-contain"
-          style={{ width: zoom * 100 + '%', maxHeight: zoom * (compact ? 32 : 60) + 'vh' }}
+          style={{ width: zoom * 100 + '%', maxHeight: zoom * (compact ? 32 : 60) + 'vh', '--ra-zoom': zoom } as React.CSSProperties}
         />
       </div>
       <div className="flex flex-wrap items-center gap-1 p-1.5 text-xs">
@@ -281,13 +280,13 @@ function Markup({
     );
   if (vector) return <Vector svg={result.content} diagram={diagram} />;
   return (
-    <div className="not-prose">
+    <div className="ra-pane not-prose">
       <iframe
         title="Offline HTML preview"
         sandbox=""
         referrerPolicy="no-referrer"
         srcDoc={result.content}
-        className="block w-full border-0 bg-white"
+        className="ra-fill block w-full border-0 bg-white"
         style={{
           height:
             display === 'compact'

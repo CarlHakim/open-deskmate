@@ -1,5 +1,22 @@
 import { expect, it, vi } from 'vitest';
-import { dispatchBuildTask } from '@/lib/dispatch-build-task';
+import { awaitBuildResponse, dispatchBuildTask } from '@/lib/dispatch-build-task';
+
+it('releases a stalled Build status read or Stop after eight seconds and accepts a fresh result', async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (value: string) => void;
+    const pending = new Promise<string>(resolve => { finish = resolve; });
+    const first = expect(awaitBuildResponse(pending, 'Unconfirmed')).rejects.toThrow('Unconfirmed');
+    await vi.advanceTimersByTimeAsync(8000);
+    await first;
+    const next = awaitBuildResponse(Promise.resolve('completed'), 'Unconfirmed');
+    finish('running');
+    await expect(next).resolves.toBe('completed');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('uses the new request outputs on a follow-up and the original outputs on a repair', async () => {
   const api = { startTask: vi.fn().mockResolvedValue({}), resumeSession: vi.fn().mockResolvedValue({}) };

@@ -52,7 +52,7 @@ interface TaskState {
   // Actions
   startTask: (config: TaskConfig) => Promise<Task | null>;
   setSetupProgress: (taskId: string | null, message: string | null) => void;
-  sendFollowUp: (message: string, attachedFiles?: string[], usageProjectId?: string | null, outputs?: ChatOutputOptions) => Promise<void>;
+  sendFollowUp: (message: string, attachedFiles?: string[], usageProjectId?: string | null, outputs?: ChatOutputOptions) => Promise<boolean>;
   setTaskUsageProject: (taskId: string, usageProjectId: string | null) => Promise<void>;
   cancelTask: () => Promise<void>;
   interruptTask: () => Promise<void>;
@@ -287,7 +287,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         level: 'warn',
         message: 'UI follow-up failed: no active task',
       });
-      return;
+      return false;
     }
 
     const retryDelivery = outputs?.resumeChatDelivery || (!outputs?.chatDelivery && currentTask.status === 'interrupted' && currentTask.chatDelivery && /^(continue|retry)[.!]?$/i.test(message.trim()));
@@ -300,21 +300,21 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const nextUsageProjectId = usageProjectId !== undefined ? usageProjectId : currentTask.usageProjectId ?? null;
 
     // If no session but task was interrupted, start a fresh task with the new message
-    if (!sessionId && retryDelivery) { set({ error:'The original Chat session is unavailable. Review the current files and start a new output request.' }); return; }
+    if (!sessionId && retryDelivery) { set({ error:'The original Chat session is unavailable. Review the current files and start a new output request.' }); return false; }
     if (!sessionId && currentTask.status === 'interrupted') {
       void accomplish.logEvent({
         level: 'info',
         message: 'UI follow-up: starting fresh task (no session from interrupted task)',
         context: { taskId: currentTask.id },
       });
-      await startTask({
+      const started = await startTask({
         prompt: message,
         ...(outputs?.chatDelivery && {chatDelivery:outputs.chatDelivery, workingDirectory:outputs.workingDirectory}),
         attachedFiles,
         privacyMode: currentTask.privacyMode ?? 'normal',
         usageProjectId: nextUsageProjectId,
       });
-      return;
+      return !!started;
     }
 
     if (!sessionId) {
@@ -324,7 +324,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         message: 'UI follow-up failed: missing session',
         context: { taskId: currentTask.id },
       });
-      return;
+      return false;
     }
 
     const userMessage: TaskMessage = {
@@ -357,7 +357,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       void accomplish.logEvent({
         level: 'info',
         message: 'UI follow-up sent',
-        context: { taskId: currentTask.id, ...(currentTask.privacyMode !== 'incognito' && {message}) },
+        context: { taskId: currentTask.id },
       });
       const task = await accomplish.resumeSession(
         sessionId,
@@ -370,20 +370,21 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 
       // Update status based on response (could be 'running' or 'queued')
       set((state) => ({
-        currentTask: state.currentTask
+        currentTask: state.currentTask?.id === taskId
           ? { ...state.currentTask, chatDelivery: task.chatDelivery, status: task.status, usageProjectId: task.usageProjectId ?? nextUsageProjectId }
-          : null,
-        isLoading: task.status === 'queued',
+          : state.currentTask,
+        isLoading: state.currentTask?.id === taskId ? task.status === 'queued' : state.isLoading,
         tasks: state.tasks.map((t) =>
           t.id === taskId ? { ...t, status: task.status, usageProjectId: task.usageProjectId ?? nextUsageProjectId } : t
         ),
       }));
+      return true;
     } catch (err) {
       set((state) => ({
         error: err instanceof Error ? err.message : 'Failed to send message',
         isLoading: false,
         currentTask: state.currentTask?.id === taskId
-          ? retryDelivery ? currentTask : { ...state.currentTask, status: 'failed' } : state.currentTask,
+          ? retryDelivery ? currentTask : { ...state.currentTask, result: currentTask.result, messages: state.currentTask.messages.filter(m => m.id !== userMessage.id), status: 'failed' } : state.currentTask,
         tasks: state.tasks.map((t) =>
           t.id === taskId ? { ...t, status: retryDelivery ? currentTask.status : 'failed' as TaskStatus } : t
         ),
@@ -393,6 +394,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         message: 'UI follow-up failed',
         context: { taskId: currentTask.id, error: err instanceof Error ? err.message : String(err) },
       });
+      return false;
     }
   },
 

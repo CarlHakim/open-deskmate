@@ -685,6 +685,7 @@ interface AccomplishAPI {
   decideBuildReview(payload: { agentId: string; taskId: string; reviewId: string; accept: boolean; feedback?: string }): Promise<Task>;
   getBuildWorkspaceTree(payload: { agentId: string; relativePath?: string; depth?: number; includeHidden?: boolean; maxEntries?: number }): Promise<BuildFileTreeNode>;
   readBuildWorkspaceFile(payload: { agentId: string; relativePath: string; workspaceRelativePath?: string }): Promise<BuildWorkspaceFileContent>;
+  stageBuildAnswer(source: string, language: string): Promise<string>;
   writeBuildWorkspaceFile(payload: { agentId: string; relativePath: string; content: string; workspaceRelativePath?: string }): Promise<{ relativePath: string; size: number; modifiedAt: string }>;
   createBuildWorkspaceFolder(payload: { agentId: string; relativePath: string; workspaceRelativePath?: string }): Promise<{ relativePath: string; createdAt: string }>;
   createBuildWorkspaceFile(payload: { agentId: string; relativePath: string; workspaceRelativePath?: string }): Promise<{ relativePath: string; size: number; modifiedAt: string }>;

@@ -187,7 +187,7 @@ export default function DocumentViewer({ bytes, ext }: { bytes: Uint8Array; ext:
   }
   if ('json' in content)
     return (
-      <div className="max-h-96 overflow-auto break-words font-mono text-xs">
+      <div className="ra-media-view max-h-96 overflow-auto break-words font-mono text-xs">
         <Tree label="JSON" item={content.json} />
       </div>
     );
@@ -224,7 +224,7 @@ export default function DocumentViewer({ bytes, ext }: { bytes: Uint8Array; ext:
         <b>{page.name}</b>
         {page.rows && <Rows key={index} rows={page.rows} title={page.name} worksheet={ext === 'xlsx'} />}
         {'paragraphs' in page && page.paragraphs && (
-          <div className="max-h-96 space-y-2 overflow-auto break-words rounded border border-border bg-background p-3">
+          <div className="ra-media-view max-h-96 space-y-2 overflow-auto break-words rounded border border-border bg-background p-3">
             {page.paragraphs.map(({ heading, text }, i) =>
               heading || (i === 0 && ext === 'pptx') ? (
                 <h4 key={i} className="font-bold">
@@ -242,7 +242,7 @@ export default function DocumentViewer({ bytes, ext }: { bytes: Uint8Array; ext:
     );
   }
   return (
-    <div className="max-h-96 overflow-auto break-words">
+    <div className="ra-media-view max-h-96 overflow-auto break-words">
       {bytes.length > 120000 && <p className="text-xs text-muted-foreground">Showing the first 120 KB.</p>}
       {ext === 'md' ? (
         <div className="prose prose-sm dark:prose-invert">

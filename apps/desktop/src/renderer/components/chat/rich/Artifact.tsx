@@ -378,12 +378,13 @@ export function Artifact({
           {ctx.build && (
             <button
               className={button}
-              onClick={() =>
-                ctx.build?.(
-                  'Build this in the selected workspace. Review project files and verify the result.\n\n' +
-                    code
-                )
-              }
+              disabled={creating}
+              onClick={async () => {
+                lock(true);
+                try { await ctx.build?.({ language, source, title }); }
+                catch (error) { notify(error instanceof Error ? error.message : 'Could not attach the project source.'); }
+                finally { lock(false); }
+              }}
             >
               Build this project
             </button>
@@ -552,17 +553,17 @@ export function Artifact({
               <Highlight source={source} language={language} query={query} wrap={wrap} />
             )}
             {current === 'preview' && (
-              <div className="p-2" key={source.slice(0, 100) + index}>
+              <div className="ra-preview p-2" key={source.slice(0, 100) + index}>
                 <RichContext.Provider value={full ? { ...ctx, display: 'rich' } : ctx}>
                   {visual}
                 </RichContext.Provider>
               </div>
             )}
             {current === 'edit' && (
-              <div className="space-y-2 p-2">
+              <div className="ra-preview ra-pane space-y-2 p-2">
                 <textarea
                   aria-label="Edit source"
-                  className="w-full rounded border bg-background p-2 font-mono text-xs"
+                  className="ra-fill w-full rounded border bg-background p-2 font-mono text-xs"
                   rows={full ? 22 : 7}
                   maxLength={160000}
                   spellCheck={false}

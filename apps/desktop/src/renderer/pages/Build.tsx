@@ -1,5 +1,6 @@
 import { AnswerPreview } from '@/components/chat/rich/AnswerPreview';
-import { takeAnswer } from '@/components/chat/rich/context';
+import { AnswerProjectDialog } from '@/components/build/AnswerProjectDialog';
+import { takeAnswer, type AnswerProject } from '@/components/chat/rich/context';
 import { RichMarkdown } from '@/components/chat/rich/RichMarkdown';
 import { AppConnectorActivityRow } from '../components/chat/AppConnectorActivityRow';
 import { appConnectorLabel } from '@shared/types/app-connectors';
@@ -16,7 +17,7 @@ import { TaskJourney, AnswerHighlight } from '../components/chat/TaskJourney';
 import { GuidanceContext } from '../components/chat/GuidanceChoices';
 import BuildSubagentTreeList from '../components/subagents/SubagentTreeList';
 import { useSubagentRefresh } from '../hooks/useSubagentRefresh';
-import { isBuildTaskActive, useBuildTaskActivity } from '../hooks/useBuildTaskActivity';
+import { createBuildSubmission, isBuildTaskActive, useBuildTaskActivity } from '../hooks/useBuildTaskActivity';
 import { useBuildCheckpoints } from '../hooks/useBuildCheckpoints';
 import { canonicalizeWorkspaceRelativePath, getFileExtension, getFileIcon, WorkspaceTreeClipboardEntry } from '../components/build/BuildFileTree';
 import { BuildTooltip } from '../components/build/BuildTooltip';
@@ -58,7 +59,7 @@ import { APP_COMMAND_EVENTS, createAppSlashCommands } from '@/lib/app-commands';
 import { buildAiTestsInstruction } from '@/lib/build-ai-tests-instruction';
 import { buildProgressRows, formatPlanStatusLabel, manualCheckForTurn, parsePlanItemsFromAssistantContent, summarizeBuildProgress, type ParsedPlanItem } from '@/lib/build-task-progress';
 import { buildStopKind, getBuildUsageStop, isBuildBudgetPause } from '@/lib/build-usage-stop';
-import { dispatchBuildTask } from '@/lib/dispatch-build-task';
+import { awaitBuildResponse, canStartRuntimeRepair, dispatchBuildTask } from '@/lib/dispatch-build-task';
 import { approvedBuildInstructions, inferBuildDeliverables, needsBuildScopeReview, resolveBuildInputs, workspaceInputFiles, type ApprovedBuildScope } from '@/lib/build-task-scope';
 import { BuildScopeDialog } from '@/components/build/BuildScopeDialog';
 import { BuildResultReview } from '@/components/build/BuildResultReview';
@@ -204,6 +205,7 @@ import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import remarkGfm from 'remark-gfm';
 import 'xterm/css/xterm.css';
 
+const BUILD_STATUS_TIMEOUT = 'Build status is taking longer than expected. Checking again automatically.';
 const TERMINAL_TASK_STATES = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 const BUILD_PROMPT_NAVIGATOR_STORAGE_KEY = 'opendeskmate:prompt-navigator:build-visible';
 
@@ -3987,6 +3989,8 @@ export default function BuildPage() {
   const [workspaceFingerprint, setWorkspaceFingerprint] = useState<BuildWorkspaceFingerprint | null>(null);
   const [fingerprintBusy, setFingerprintBusy] = useState(false);
   const [goalPrompt, setGoalPrompt] = useState('');
+  const [answerProject, setAnswerProject] = useState<AnswerProject | null>(null);
+  const transferredSources = useRef(new Set<string>());
   const [promptAttachedFiles, setPromptAttachedFiles] = useState<string[]>([]);
   const [contextStats, setContextStats] = useState<ContextWindowEstimateResponse | null>(null);
   const [historyQuery, setHistoryQuery] = useState('');
@@ -4104,6 +4108,7 @@ export default function BuildPage() {
   const [autoRestart, setAutoRestart] = useState(true);
   const [autoRepairEnabled, setAutoRepairEnabled] = useState(true);
   const [autoRepairBusy, setAutoRepairBusy] = useState(false);
+  const repairAfter = useRef(Date.now());
   const [lastRepairFingerprint, setLastRepairFingerprint] = useState('');
   const availableSubagentModelOptions = useMemo(() => (
     modelProviders
@@ -4234,7 +4239,9 @@ export default function BuildPage() {
   const aiBusyRef = useRef(aiBusy);
   const aiTaskIdRef = useRef<string | null>(aiTaskId);
   const buildActivityVersionRef = useRef(0);
-  const submittingBuildPromptRef = useRef(false);
+  const pollBuildNow = useRef<(() => void) | null>(null);
+  useEffect(() => () => { buildActivityVersionRef.current += 1; }, [activeAgentId, workspaceRelativePath]);
+  const submittingBuildPromptRef = useRef<ReturnType<typeof createBuildSubmission> | null>(null);
   const goalPromptDraftRef = useRef('');
   const aiMessagesRef = useRef<TaskMessage[]>([]);
   const restoreHistorySessionRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
@@ -6028,6 +6035,12 @@ export default function BuildPage() {
           void accomplish.updateBuildTaskHistorySession({
             sessionId: session.id,
             messages: restoredMessages,
+            ...(latestRunTask && !isBuildTaskActive(latestRunTask) && isBuildTaskActive(latestRun)
+              && session.lifecycleStatus !== 'archived' ? {
+                lifecycleStatus: mapTaskStatusToLifecycle(latestRunTask.status),
+                activeRun: { ...latestRun, status: latestRunTask.status, completedAt: latestRunTask.completedAt,
+                  sessionId: latestRunTask.sessionId ?? latestRun.sessionId, error: latestRunTask.result?.error },
+              } : {}),
           }).catch(() => {
             // Best effort repair for older Build history sessions that missed transcript persistence.
           });
@@ -6990,7 +7003,7 @@ export default function BuildPage() {
     setAiTaskId(taskId);
     setAiBusy(true);
     if (task?.sessionId) setActiveHistorySessionToken(task.sessionId);
-  });
+  }, aiBusy);
 
   useEffect(() => {
     if (!aiTaskId || !aiBusy) return;
@@ -7002,14 +7015,20 @@ export default function BuildPage() {
       void (async () => {
         try {
           const activityVersion = buildActivityVersionRef.current;
-          const task = await accomplish.getTask(aiTaskId, activeAgentId);
-          if (!task || cancelled) return;
+          const task = await awaitBuildResponse(accomplish.getTask(aiTaskId, activeAgentId),
+            BUILD_STATUS_TIMEOUT);
+          if (cancelled || activityVersion !== buildActivityVersionRef.current) return;
+          setError(current => current === BUILD_STATUS_TIMEOUT ? null : current);
+          if (!task) {
+            setAiBusy(false);
+            setAiTaskId(null);
+            setJourneyTask(null);
+            setError('The Build task is no longer available for this agent.');
+            return;
+          }
           setJourneyTask(task);
-          let mergedMessages: TaskMessage[] = [];
-          setAiMessages((current) => {
-            mergedMessages = mergeIncomingWithLocalBuildGoalMessages(current, task.messages || []);
-            return mergedMessages;
-          });
+          const mergedMessages = mergeIncomingWithLocalBuildGoalMessages(aiMessagesRef.current, task.messages || []);
+          setAiMessages(mergedMessages);
           if (task.sessionId) {
             setActiveHistorySessionToken(task.sessionId);
           }
@@ -7040,6 +7059,41 @@ export default function BuildPage() {
             let completedMessages = mergedMessages;
             let completedDiff = diff;
             const activeRunBaselineId = task.buildBaselineId || activeRunDiffBaselineIdRef.current;
+            const completedRunId = activeRunSummaryIdRef.current || task.id;
+            // Publish terminal state before background Git or file reads. Those
+            // can be slow or blocked and must never hold the Stop button hostage.
+            activeRunDiffBaselineIdRef.current = null;
+            aiBusyRef.current = false;
+            aiTaskIdRef.current = null;
+            setAiBusy(false);
+            setAiTaskId(null);
+            setInterruptingAiTask(false);
+            if (activeHistorySessionId) {
+              void accomplish.updateBuildTaskHistorySession({
+                sessionId: activeHistorySessionId,
+                messages: mergedMessages,
+                lifecycleStatus: mapTaskStatusToLifecycle(task.status),
+                activeRun: {
+                  id: completedRunId,
+                  taskId: task.id,
+                  sessionId: task.sessionId,
+                  status: task.status,
+                  startedAt: task.startedAt || task.createdAt || new Date().toISOString(),
+                  completedAt: task.completedAt,
+                  error: task.result?.error,
+                  tokenUsage: contextStats
+                    ? {
+                      promptTokens: contextStats.estimate.promptTokensEst,
+                      contextLimitTokens: contextStats.context.contextLimitTokens,
+                      usedPct: contextStats.context.usedPct,
+                      safeRemainingForReply: contextStats.context.safeRemainingForReply,
+                      updatedAt: new Date().toISOString(),
+                    }
+                    : undefined,
+                },
+                latestQualityCheckRun: sessionQualityCheck,
+              }).catch(() => setError("Could not save the final Build status."));
+            }
             const [finalDiffResult, finalGitSummaryResult] = await Promise.allSettled([
               accomplish.getBuildWorkspaceDiff({
                 agentId: activeAgentId,
@@ -7051,11 +7105,11 @@ export default function BuildPage() {
                 relativePath: workspaceRelativePath,
               }),
             ]);
-            if (cancelled) return;
+            if (activityVersion !== buildActivityVersionRef.current || checkScopeRef.current !== scopeWorkspaceKey) return;
             // A child completion can wake the parent while final diff reads run.
             // Do not let the previous turn's completion hide that new activity.
             const currentTask = await accomplish.getTask(aiTaskId, activeAgentId);
-            if (cancelled || activityVersion !== buildActivityVersionRef.current || (currentTask && isBuildTaskActive(currentTask))) return;
+            if (activityVersion !== buildActivityVersionRef.current || checkScopeRef.current !== scopeWorkspaceKey || (currentTask && isBuildTaskActive(currentTask))) return;
             const finalDiff = finalDiffResult.status === 'fulfilled' ? finalDiffResult.value : null;
             const finalGitSummary = finalGitSummaryResult.status === 'fulfilled' ? finalGitSummaryResult.value : null;
             if (finalDiff) {
@@ -7076,7 +7130,6 @@ export default function BuildPage() {
                 && completedDiff.baselineId === activeRunBaselineId
                   ? completedDiff
                   : null;
-            const completedRunId = activeRunSummaryIdRef.current || task.id;
             completedMessages = appendBuildChangedFilesSummaryMessage(mergedMessages, {
               runId: completedRunId,
               diff: runScopedDiff,
@@ -7084,51 +7137,26 @@ export default function BuildPage() {
             if (completedMessages !== mergedMessages) {
               setAiMessages(completedMessages);
             }
-            activeRunDiffBaselineIdRef.current = null;
-            setAiBusy(false);
-            setAiTaskId(null);
             if (activeHistorySessionId) {
-              await accomplish.updateBuildTaskHistorySession({
-                sessionId: activeHistorySessionId,
-                messages: completedMessages,
-                lifecycleStatus: mapTaskStatusToLifecycle(task.status),
-                activeRun: {
-                  id: completedRunId,
-                  taskId: task.id,
-                  sessionId: task.sessionId,
-                  status: task.status,
-                  startedAt: task.startedAt || task.createdAt || new Date().toISOString(),
-                  completedAt: task.completedAt,
-                  error: task.result?.error,
-                  tokenUsage: contextStats
-                    ? {
-                      promptTokens: contextStats.estimate.promptTokensEst,
-                      contextLimitTokens: contextStats.context.contextLimitTokens,
-                      usedPct: contextStats.context.usedPct,
-                      safeRemainingForReply: contextStats.context.safeRemainingForReply,
-                      updatedAt: new Date().toISOString(),
-                    }
-                    : undefined,
-                },
-                latestDiff: completedDiff,
-                latestQualityCheckRun: sessionQualityCheck,
-              });
+              await accomplish.updateBuildTaskHistorySession({ sessionId: activeHistorySessionId, messages: completedMessages, latestDiff: completedDiff });
             }
             await Promise.all([refreshTree(), refreshDiff(), refreshGitSummary(), refreshSnapshot(), refreshFingerprint(), refreshHistorySessions()]);
           }
-        } catch {
-          // Ignore polling failures.
+        } catch (error) {
+          if (!cancelled && error instanceof Error && error.message === BUILD_STATUS_TIMEOUT) setError(BUILD_STATUS_TIMEOUT);
         } finally {
           pollInFlight = false;
         }
       })();
     };
+    pollBuildNow.current = pollActiveTask;
     const interval = setInterval(pollActiveTask, 1200);
     pollActiveTask();
 
     return () => {
       cancelled = true;
       pollInFlight = false;
+      pollBuildNow.current = null;
       clearInterval(interval);
     };
   }, [
@@ -7153,8 +7181,15 @@ export default function BuildPage() {
   useEffect(() => {
     if (!aiBusy) {
       setInterruptingAiTask(false);
+      return;
     }
-  }, [aiBusy]);
+    if (!interruptingAiTask || aiTaskId) return;
+    const timer = setTimeout(() => {
+      setInterruptingAiTask(false);
+      setError('Waiting for the Build task to start. Stop is still requested.');
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, [aiBusy, aiTaskId, interruptingAiTask]);
 
   useEffect(() => {
     let cancelled = false;
@@ -7277,8 +7312,10 @@ export default function BuildPage() {
 
   // AI-first automatic repair loop when runtime errors are detected.
   useEffect(() => {
-    if (scopeReviewPending || usageStop || !autoRepairEnabled || autoRepairBusy || aiBusy || !snapshot || !activeAgentId) return;
-    if (!snapshot.runtime.suggestedRepairPrompt || !snapshot.runtime.autoRepairRequestedAt) return;
+    if (answerProject || scopeReviewPending || usageStop || !autoRepairEnabled || autoRepairBusy || aiBusy || !snapshot || !activeAgentId) return;
+    if (!buildHistorySessionStateReady || !snapshot.runtime.suggestedRepairPrompt || !snapshot.runtime.autoRepairRequestedAt) return;
+    if (!canStartRuntimeRepair(snapshot.runtime, journeyTask, repairAfter.current)) return;
+    const version = buildActivityVersionRef.current;
 
     const fingerprint = `${snapshot.runtime.autoRepairRequestedAt}:${snapshot.runtime.lastError || ''}`;
     if (!fingerprint || fingerprint === lastRepairFingerprint) return;
@@ -7289,6 +7326,17 @@ export default function BuildPage() {
     void (async () => {
       try {
         if (!(await checkLatestBuildApproval())) return;
+        const repairPrompt = snapshot.runtime.suggestedRepairPrompt || 'Diagnose and fix runtime failure in this workspace.';
+        const sessionId = await ensureBuildHistorySession(repairPrompt);
+        const baselineId = buildDiffEnforcementMode === 'auto-apply' ? undefined : await captureCheckpoint(sessionId);
+        const [fresh, latest] = await Promise.all([
+          accomplish.getBuildRuntimeSnapshot({ agentId: activeAgentId, workspaceRelativePath }),
+          activeHistoryRunTaskId ? accomplish.getTask(activeHistoryRunTaskId, activeAgentId) : journeyTask,
+        ]);
+        if (aiBusyRef.current || buildActivityVersionRef.current !== version || fresh.workspaceRoot !== snapshot.workspaceRoot ||
+            fresh.runtime.autoRepairRequestedAt !== snapshot.runtime.autoRepairRequestedAt ||
+            fresh.runtime.suggestedRepairPrompt !== repairPrompt || (activeHistoryRunTaskId && !latest) ||
+            !canStartRuntimeRepair(fresh.runtime, latest, repairAfter.current)) return;
         setAiMessages((current) => {
           const attemptNumber = getNextAutoRepairAttemptNumber(current);
           const attemptTimestamp = new Date().toISOString();
@@ -7305,9 +7353,6 @@ export default function BuildPage() {
           return [...current, attemptMessage];
         });
 
-        const repairPrompt = snapshot.runtime.suggestedRepairPrompt || 'Diagnose and fix runtime failure in this workspace.';
-        const sessionId = await ensureBuildHistorySession(repairPrompt);
-        const baselineId = buildDiffEnforcementMode === 'auto-apply' ? undefined : await captureCheckpoint(sessionId);
         activeRunDiffBaselineIdRef.current = baselineId ?? null;
         setSelectedDiffFilePath(null);
         const task = await dispatchBuildTask(accomplish, {
@@ -7352,7 +7397,7 @@ export default function BuildPage() {
     selectedCheckpoint,
     buildDiffEnforcementMode,
     diff?.files,
-    lastRepairFingerprint,
+    answerProject, lastRepairFingerprint, journeyTask, activeHistoryRunTaskId, buildHistorySessionStateReady,
     pendingDiffBaselineId,
     selectedBuildProjectId,
     snapshot,
@@ -7530,9 +7575,10 @@ export default function BuildPage() {
   }, [goalPrompt, replacePromptComposerValue]);
 
   useEffect(() => {
-    if (!buildHistorySessionStateReady || !workspacePathReady || aiBusy || autoRepairBusy) return;
+    if (!buildHistorySessionStateReady || !workspacePathReady) return;
     const prompt = takeAnswer(location.state?.answerTransfer);
-    if (prompt) insertTextIntoBuildPrompt(prompt);
+    if (typeof prompt === 'string') insertTextIntoBuildPrompt(prompt);
+    else if (prompt) setAnswerProject(prompt);
   }, [buildHistorySessionStateReady, workspacePathReady, aiBusy, autoRepairBusy, location.state, insertTextIntoBuildPrompt]);
 
   const guidance = useMemo(() => ({
@@ -7836,17 +7882,34 @@ export default function BuildPage() {
     workspaceRelativePath,
   ]);
 
-  const interruptBuildTask = useCallback(async () => {
-    if (!aiTaskId) return;
-    setInterruptingAiTask(true);
+  const interruptBuildTask = useCallback(async (taskId = aiTaskIdRef.current) => {
+    repairAfter.current = Date.now();
+    const version = ++buildActivityVersionRef.current;
     setError(null);
-    try {
-      await accomplish.interruptTask(aiTaskId);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setInterruptingAiTask(false);
+    if (!taskId) {
+      // The Run button becomes Stop while inputs and the baseline are prepared.
+      // If IPC has started, the submission will stop the returned task instead.
+      if (submittingBuildPromptRef.current) {
+        submittingBuildPromptRef.current.stop();
+        setInterruptingAiTask(true);
+      }
+      return;
     }
-  }, [accomplish, aiTaskId]);
+    setInterruptingAiTask(true);
+    try {
+      await awaitBuildResponse(accomplish.interruptTask(taskId),
+        'Stop has not been confirmed. Check the task status or try Stop again.');
+    } catch (err) {
+      if (aiTaskIdRef.current === taskId && version === buildActivityVersionRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (aiTaskIdRef.current === taskId && version === buildActivityVersionRef.current) {
+        setInterruptingAiTask(false);
+        pollBuildNow.current?.();
+      }
+    }
+  }, [accomplish]);
 
   const handleSelectFile = useCallback(async (node: BuildFileTreeNode) => {
     if (!activeAgentId || node.type !== 'file') return;
@@ -9203,7 +9266,12 @@ export default function BuildPage() {
     }
     if (approved) setScopeReview(null);
     setError(null);
-    submittingBuildPromptRef.current = true;
+    const submission = createBuildSubmission(task => {
+      aiTaskIdRef.current = task.id;
+      setAiTaskId(task.id);
+    }, id => void interruptBuildTask(id));
+    submittingBuildPromptRef.current = submission;
+    buildActivityVersionRef.current += 1;
     aiBusyRef.current = true;
     setAiBusy(true);
     try {
@@ -9211,12 +9279,13 @@ export default function BuildPage() {
       // It may have resumed between rendering the idle controls and this click.
       let pausedTask = continuingTask ? journeyTask : null;
       if (activeHistoryRunTaskId) {
-        const currentTask = await accomplish.getTask(activeHistoryRunTaskId, activeAgentId);
+        const currentTask = await awaitBuildResponse(accomplish.getTask(activeHistoryRunTaskId, activeAgentId), BUILD_STATUS_TIMEOUT);
         if (currentTask && isBuildTaskActive(currentTask)) {
-          setAiTaskId(currentTask.id);
+          submission.attach(currentTask);
           if (currentTask.sessionId) setActiveHistorySessionToken(currentTask.sessionId);
           return; // Keep the user's draft ready for the next turn.
         }
+        if (submission.stopped) return;
         if (continuingTask) pausedTask = currentTask ?? null;
       }
       if (resumeBudgetPause && (!pausedTask || pausedTask.id !== activeHistoryRunTaskId
@@ -9244,6 +9313,7 @@ export default function BuildPage() {
           factSources: (buildDeliverables ?? []).flatMap(rule => rule.facts?.flatMap(fact => fact.source ? [fact.source.path] : []) ?? []),
           workspaceAttachments: workspaceInputFiles(snapshot.workspaceRoot, promptAttachedFiles), hasAttachments: promptAttachedFiles.length > 0 },
           paths => accomplish.checkBuildInputPaths({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', paths }));
+        if (submission.stopped) return;
         if (selection.issue) {
           setSourceChoice({ prompt: currentPromptValue, approved, workspaceKey: scopeWorkspaceKey, paths: selection.sources.join('\n'), issue: selection.issue });
           aiBusyRef.current = false;
@@ -9257,10 +9327,13 @@ export default function BuildPage() {
         ? (await accomplish.listBuildWorkspaceBaselines({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', scopeId: activeHistorySessionId }))
           .find(checkpoint => checkpoint.baselineId === pausedTask?.buildBaselineId && !checkpoint.reviewFiles?.length)
         : undefined;
+      if (submission.stopped) return;
       if (continuingTask && (pausedTask?.buildBaselineId || buildDeliverables?.length || pausedTask?.result?.buildReview) && !pausedCheckpoint) {
         throw new Error('The original output checkpoint is unavailable or needs review. Review the files before starting a new task.');
       }
-      if (!pausedCheckpoint && !(await checkLatestBuildApproval())) {
+      const approvedToStart = pausedCheckpoint || await checkLatestBuildApproval();
+      if (submission.stopped) return;
+      if (!approvedToStart) {
         aiBusyRef.current = false;
         setAiBusy(false);
         setError('Review the latest changes in Changes & Git before starting another run.');
@@ -9280,16 +9353,11 @@ export default function BuildPage() {
         timestamp: new Date().toISOString(),
       };
       const buildPromptRunId = localGoalMessage.id.replace('local-build-goal-', 'local-build-run-');
-      activeRunSummaryIdRef.current = buildPromptRunId;
-      const optimisticMessages = retryUsage ? aiMessagesRef.current : [...aiMessagesRef.current, localGoalMessage];
-      setAiMessages(optimisticMessages);
-      window.requestAnimationFrame(() => {
-        scrollAssistantMessagesToBottom('auto');
-      });
-
       const sessionId = await ensureBuildHistorySession(userGoalPrompt);
+      if (submission.stopped) return;
       const baselineId = pausedCheckpoint?.baselineId ?? (buildDiffEnforcementMode !== 'auto-apply' || approved || buildDeliverables?.length || sourceFiles.length
         ? await captureCheckpoint(sessionId) : undefined);
+      if (submission.stopped) return;
       activeRunDiffBaselineIdRef.current = baselineId ?? null;
       if (baselineId && !continuingTask && journeyTask?.privacyMode !== 'incognito') {
         await accomplish.saveBuildScope({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', checkpoint: baselineId,
@@ -9297,6 +9365,7 @@ export default function BuildPage() {
             sourceFiles, outputs: (buildDeliverables || []).map(file => file.path), editPaths: approved?.editPaths } });
       }
 
+      if (submission.stopped) return;
       const testsInstruction = buildAiTestsInstruction(askAiToRunTests);
       const compiledPrompt = [
         'Build Mode goal:',
@@ -9314,6 +9383,13 @@ export default function BuildPage() {
       if (recoveryReviewId && pausedTask?.result?.buildRecoveryReview?.kind === 'failed-check') {
         await accomplish.confirmBuildRecovery({ agentId: activeAgentId, taskId: pausedTask.id, reviewId: recoveryReviewId });
       }
+      if (submission.stopped) return;
+      activeRunSummaryIdRef.current = buildPromptRunId;
+      const optimisticMessages = retryUsage ? aiMessagesRef.current : [...aiMessagesRef.current, localGoalMessage];
+      setAiMessages(optimisticMessages);
+      window.requestAnimationFrame(() => {
+        scrollAssistantMessagesToBottom('auto');
+      });
       const task = await dispatchBuildTask(accomplish, {
         prompt: compiledPrompt,
         budgetPausedTask: pausedTask ?? undefined,
@@ -9330,8 +9406,13 @@ export default function BuildPage() {
       });
 
       setJourneyTask(task);
-      setAiTaskId(task.id);
+      submission.attach(task);
       if (!retryUsage) {
+        const sent = new Set(promptAttachedFiles.filter(file => transferredSources.current.has(file)));
+        if (sent.size) {
+          setPromptAttachedFiles(files => files.filter(file => !sent.has(file)));
+          sent.forEach(file => transferredSources.current.delete(file));
+        }
         setGoalPrompt('');
         goalPromptDraftRef.current = '';
         setPromptComposerResetKey((current) => current + 1);
@@ -9363,19 +9444,30 @@ export default function BuildPage() {
         });
       }
     } catch (err) {
+      // Failure to save the Build sidebar must not detach a running task.
+      if (submission.attached) {
+        setError(err instanceof Error ? err.message : String(err));
+        return;
+      }
       const currentTask = activeHistoryRunTaskId
-        ? await accomplish.getTask(activeHistoryRunTaskId, activeAgentId).catch(() => null)
+        ? await awaitBuildResponse(accomplish.getTask(activeHistoryRunTaskId, activeAgentId), BUILD_STATUS_TIMEOUT).catch(() => null)
         : null;
       const stillActive = Boolean(currentTask && isBuildTaskActive(currentTask));
       aiBusyRef.current = stillActive;
       setAiBusy(stillActive);
-      if (stillActive && currentTask) setAiTaskId(currentTask.id);
+      if (stillActive && currentTask) submission.attach(currentTask);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      submittingBuildPromptRef.current = false;
+      submittingBuildPromptRef.current = null;
+      if (!submission.attached && submission.stopped) {
+        aiBusyRef.current = false;
+        setAiBusy(false);
+        setInterruptingAiTask(false);
+      }
     }
   }, [
     accomplish,
+    interruptBuildTask,
     activeAgentId,
     buildDiffEnforcementMode,
     activeEnvProfile,
@@ -12383,6 +12475,20 @@ export default function BuildPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>}
+      {answerProject && <AnswerProjectDialog project={answerProject}
+        agentId={activeAgentId} root={agentWorkspaceRoot}
+        busy={aiBusy || autoRepairBusy || !snapshot}
+        running={snapshot?.runtime.status === 'running' || snapshot?.runtime.status === 'starting'}
+        onCancel={() => { setAnswerProject(null); navigate(-1); }}
+        onCreated={(folder, attachment) => {
+          handleStartNewHistorySession();
+          setSnapshot(null);
+          applyWorkspacePathAndPreset(folder);
+          replacePromptComposerValue(answerProject.prompt);
+          transferredSources.current.add(attachment);
+          setPromptAttachedFiles([attachment]);
+          setAnswerProject(null);
+        }} />}
       <Dialog
         open={Boolean(workspacePathBlockedDialog)}
         onOpenChange={(open) => {
@@ -15115,7 +15221,10 @@ export default function BuildPage() {
               {!aiBusy && stopKind && stopKind !== 'budget' && usageStop && <BuildStopRecovery
                 kind={stopKind} detail={usageStop}
                 retry={() => void runAiGoal('Resume the original Build task from the last completed step. Inspect existing work before continuing.', { resumeUsageStop: usageStop })} />}
-              {!aiBusy && !stopKind && buildBlocker && <p role="alert" className="mb-1 max-h-24 overflow-auto break-words text-xs text-foreground">{buildBlocker}</p>}
+              {!aiBusy && journeyTask?.result?.buildPreviewWarning && (
+                <p role="status" className="mb-1 text-xs text-amber-700 dark:text-amber-300">{journeyTask.result.buildPreviewWarning}</p>
+              )}
+              {!aiBusy && !stopKind && buildBlocker && buildBlocker !== journeyTask?.result?.buildPreviewWarning && <p role="alert" className="mb-1 max-h-24 overflow-auto break-words text-xs text-foreground">{buildBlocker}</p>}
               {!aiBusy && shellRecoveryReview &&
                 <Button type="button" size="sm" variant="outline" onClick={() => {
                   const prompt = shellRecoveryReview.kind === 'failed-check'

@@ -238,9 +238,16 @@ export function passingQualityChecks(output?: string): string[] {
 
 export function qualityObligations(input: unknown, output: string | undefined, error: boolean) {
   const requested = record(input) && Array.isArray(input.kinds) ? input.kinds.filter((k): k is string => typeof k === 'string') : [];
-  const passed = error ? [] : passingQualityChecks(output).filter(kind => !requested.length || requested.includes(kind));
+  const receipt = resultPayload(output);
+  // A mixed run may contain useful individual successes even if the group failed.
+  const checks = record(receipt) && Array.isArray(receipt.checks) ? receipt.checks : [];
+  const mixed = error && record(receipt) && receipt.status === 'failed' && checks.some(c => record(c) && c.status !== 'success');
+  const passed = error && !mixed ? [] : passingQualityChecks(output).filter(kind => !requested.length || requested.includes(kind));
+  const failures = requested.length ? requested : checks.flatMap(c =>
+    record(c) && c.status === 'failed' && typeof c.kind === 'string' ? [c.kind] : []);
+  const missing = failures.filter(kind => !passed.includes(kind));
   return {
-    failed: error ? (requested.length ? requested : ['all']) : [],
+    failed: error ? (missing.length ? missing : ['all']) : [],
     passed: !error && !requested.length ? [...passed, 'all'] : passed,
   };
 }

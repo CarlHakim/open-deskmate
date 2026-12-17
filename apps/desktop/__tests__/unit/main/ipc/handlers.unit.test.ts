@@ -107,6 +107,7 @@ const mockTaskManager = {
   interruptTask: vi.fn(),
   sendResponse: vi.fn(),
   hasActiveTask: vi.fn(() => false),
+  getTaskConfig: vi.fn((): object | null => null),
   getActiveTaskId: vi.fn(() => null),
   getSessionId: vi.fn(() => null),
   isTaskQueued: vi.fn(() => false),
@@ -728,6 +729,15 @@ describe('IPC Handlers Integration', () => {
       expect(mockTaskManager.cancelQueuedTask).not.toHaveBeenCalled();
     });
 
+    it.each(['running', 'waiting_permission', 'queued', 'pending', 'completed'])('reconciles an exited worker with saved status %s on Stop', async status => {
+      const { updateTaskStatus } = await import('@main/store/taskHistory');
+      vi.mocked(updateTaskStatus).mockClear();
+      mockTasks.push({ id: 'exited', prompt: 'Build', status, messages: [], createdAt: new Date().toISOString() });
+      await invokeHandler('task:interrupt', 'exited');
+      if (status === 'completed') expect(updateTaskStatus).not.toHaveBeenCalled();
+      else expect(updateTaskStatus).toHaveBeenCalledWith('exited', 'interrupted', expect.any(String));
+    });
+
     it('task:interrupt should interrupt a running task', async () => {
       // Arrange
       const taskId = 'task_to_interrupt';
@@ -738,6 +748,39 @@ describe('IPC Handlers Integration', () => {
 
       // Assert
       expect(mockTaskManager.interruptTask).toHaveBeenCalledWith(taskId);
+    });
+
+    it('preserves a completed result during worker cleanup and never sends a delayed Stop', async () => {
+      vi.useFakeTimers();
+      try {
+        const { updateTaskStatus } = await import('@main/store/taskHistory');
+        const id = 'just-finished';
+        mockTasks.push({ id, prompt: 'Chart', status: 'completed', messages: [], createdAt: new Date().toISOString() });
+        mockTaskManager.hasActiveTask.mockReturnValue(true);
+        await invokeHandler('task:interrupt', id);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(mockTaskManager.cancelTask).toHaveBeenCalledTimes(1);
+        expect(updateTaskStatus).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('leaves a new turn alone when it reuses the task ID during Stop', async () => {
+      const { updateTaskStatus } = await import('@main/store/taskHistory');
+      const id = 'same-build-chat';
+      mockTasks.push({ id, prompt: 'Follow up', status: 'running', messages: [], createdAt: new Date().toISOString() });
+      mockTaskManager.hasActiveTask.mockReturnValue(true);
+      let config = {};
+      mockTaskManager.getTaskConfig.mockImplementation(() => config);
+      mockTaskManager.interruptTask.mockImplementationOnce(() => { config = {}; });
+      try {
+        await invokeHandler('task:interrupt', id);
+        expect(mockTaskManager.cancelTask).not.toHaveBeenCalled();
+        expect(updateTaskStatus).not.toHaveBeenCalled();
+      } finally {
+        mockTaskManager.getTaskConfig.mockReturnValue(null);
+      }
     });
 
     it('task:get should return task from history', async () => {

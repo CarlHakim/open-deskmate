@@ -177,7 +177,36 @@ export default async function buildBudgetTransport() {
     }
     // The verified provider/model input ceiling bounds *all* assembled history,
     // tool schemas, images and hidden framing. A byte/character estimate does not.
-    const inputLimit = model.limit.input || model.limit.context;
+    let inputLimit = model.limit.input || model.limit.context;
+    const url = new URL(input.url);
+    // Use the provider's counter only for stateless, immutable input with local
+    // function tools. Never forward a subscription credential to another origin.
+    if (url.href === 'https://api.openai.com/v1/responses' && providerId === 'openai' &&
+        body.input && !body.previous_response_id && !body.conversation && !body.prompt &&
+        (!body.tools || (Array.isArray(body.tools) && body.tools.every(t => object(t).type === 'function'))) &&
+        !/"(?:input_image|input_file|input_audio)"/.test(JSON.stringify(body.input))) {
+      try {
+        const countHeaders = new Headers(headers);
+        countHeaders.delete('content-encoding');
+        countHeaders.delete('content-length');
+        const { stream, stream_options, max_output_tokens, store, ...payload } = body;
+        const response = await networkFetch(url.href + '/input_tokens', {
+          headers: countHeaders, method: 'POST', redirect: 'error', body: JSON.stringify(payload),
+          signal: AbortSignal.any([input.signal, AbortSignal.timeout(5000)]),
+        });
+        const count = object(await response.json());
+        if (response.ok && count.object === 'response.input_tokens' && integer(count.input_tokens) && count.input_tokens > 0)
+          inputLimit = Math.min(inputLimit, count.input_tokens);
+      } catch { /* Offline or unsupported counter: retain the full input ceiling. */ }
+    }
+    // Reduce oversized generation defaults on the wire, never just in the ledger.
+    if (url.origin === 'https://api.deepseek.com' && /\/chat\/completions$/.test(path) &&
+        (!encoding || encoding === 'identity') && integer(body.max_tokens) && body.max_tokens > 65536 &&
+        body.max_completion_tokens === undefined && body.max_tokens === model.limit.output) {
+      body.max_tokens = 65536;
+      init.body = new TextEncoder().encode(JSON.stringify(body)).buffer;
+      headers.delete('content-length');
+    }
     const wireOutput = body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens ??
       object(body.generationConfig).maxOutputTokens ?? model.limit.output;
     if (!integer(inputLimit) || inputLimit < 1 || !integer(wireOutput) || wireOutput < 1 ||
@@ -187,7 +216,7 @@ export default async function buildBudgetTransport() {
     const tokens = inputLimit + wireOutput;
     if (!Number.isSafeInteger(tokens)) throw pause('The token ceiling is invalid.');
     const requestKey = createHash('sha256').update(input.url)
-      .update('\0').update(new Uint8Array(bytes)).digest('hex');
+      .update('\0').update(new Uint8Array(init.body)).digest('hex');
     const failure = recentFailures.get(requestKey);
     if (failure?.terminal || (failure?.attempts ?? 0) >= 3) {
       throw pause(failure?.terminal ? 'The provider rejected the request. Check the model, credentials and allowance.' :

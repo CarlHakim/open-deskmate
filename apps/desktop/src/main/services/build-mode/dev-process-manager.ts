@@ -13,7 +13,9 @@ import type {
   BuildStartEntry,
   BuildStartRequest,
 } from '@accomplish/shared';
-import { detectProjectRuntime, parseRuntimeDiagnosticLine, type RuntimeStructuredDiagnostic } from './runtime-adapters';
+import { getBundledNodePaths, getNodePath } from '../../utils/bundled-node';
+import staticPreview from './static-preview.ts?raw';
+import { STATIC_PREVIEW, detectProjectRuntime, parseRuntimeDiagnosticLine, type RuntimeStructuredDiagnostic } from './runtime-adapters';
 import { resolvePathInWorkspace } from './file-service';
 import { buildRuntimeRepairPrompt } from './repair-prompt';
 
@@ -67,9 +69,12 @@ class DevProcessManager {
   private runtimePidRegistry = new Map<number, number>();
   private runtimePidRegistryLoaded = false;
 
-  async getSnapshot(agentId: string, workspaceRelativePath = '.'): Promise<BuildSessionSnapshot> {
+  async getSnapshot(agentId: string, workspaceRelativePath = '.', refreshChecks = false): Promise<BuildSessionSnapshot> {
     const session = await this.ensureSession(agentId, workspaceRelativePath);
-    return this.toSnapshot(session);
+    const snapshot = this.toSnapshot(session);
+    // Keep the live process configuration, but run checks against today's files.
+    if (refreshChecks) snapshot.detection = detectProjectRuntime(session.workspaceRoot);
+    return snapshot;
   }
 
   async getActiveSnapshot(agentId: string): Promise<BuildSessionSnapshot> {
@@ -182,6 +187,8 @@ class DevProcessManager {
       lastExitCode: undefined,
       lastExitSignal: undefined,
       lastError: undefined,
+      suggestedRepairPrompt: undefined,
+      autoRepairRequestedAt: undefined,
       healthy: undefined,
       healthMessage: undefined,
       autoRestart: request.autoRestart ?? session.runtime.autoRestart,
@@ -195,14 +202,15 @@ class DevProcessManager {
       const workspaceRelativePath = this.resolveStartEntryWorkspaceRelativePath(session, entry);
       const workspaceRoot = resolvePathInWorkspace(session.agentId, workspaceRelativePath);
       const isPrimary = entry === primaryEntry;
-      const child = spawn(entry.command, {
+      const preview = entry.command === STATIC_PREVIEW;
+      const child = spawn(preview ? getNodePath() : entry.command, preview ? ['--experimental-strip-types', '--input-type=module', '-e', staticPreview] : [], {
         cwd: workspaceRoot,
         env: buildRuntimeEnv({
           mode,
           envOverrides: request.envOverrides,
           port: isPrimary ? port : undefined,
         }),
-        shell: true,
+        shell: !preview,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -330,6 +338,8 @@ class DevProcessManager {
   async stopProcess(agentId: string): Promise<BuildSessionSnapshot> {
     const session = await this.getOrCreateSession(agentId);
 
+    session.runtime.suggestedRepairPrompt = undefined;
+    session.runtime.autoRepairRequestedAt = undefined;
     if (!this.hasRunningProcesses(session)) {
       this.clearRestartTimer(session);
       this.clearHealthTimer(session);
@@ -392,7 +402,10 @@ class DevProcessManager {
     const result = await this.runOneShotCommand(session, command, request.envOverrides, 'build');
     session.runtime.buildStatus = result.ok ? 'success' : 'failed';
 
-    if (!result.ok) {
+    if (result.ok) {
+      session.runtime.suggestedRepairPrompt = undefined;
+      session.runtime.autoRepairRequestedAt = undefined;
+    } else {
       session.runtime.status = 'error';
       session.runtime.lastError = result.summary;
       session.runtime.suggestedRepairPrompt = this.buildRepairPrompt(session);
@@ -568,12 +581,13 @@ class DevProcessManager {
       session.detection = detectProjectRuntime(desiredRoot);
       session.runtime.buildStatus = 'unknown';
       session.runtime.suggestedRepairPrompt = undefined;
+      session.runtime.autoRepairRequestedAt = undefined;
       session.structuredDiagnostics = [];
       session.structuredDiagnosticKeys.clear();
       this.appendLog(session, 'system', `Workspace switched to ${normalizedRelativePath}.`);
     }
 
-    if (!session.detection) {
+    if (!session.detection || !this.hasRunningProcesses(session)) {
       session.detection = detectProjectRuntime(session.workspaceRoot);
     }
 
@@ -602,6 +616,7 @@ class DevProcessManager {
   private startHealthPolling(session: BuildSession): void {
     this.clearHealthTimer(session);
 
+    const token = session.runToken;
     const runProbe = async () => {
       const port = session.runtime.port;
       if (!port || session.runtime.status !== 'running') return;
@@ -611,10 +626,16 @@ class DevProcessManager {
 
       try {
         const response = await fetch(url, { signal: controller.signal });
+        if (session.runToken !== token || session.runtime.status !== 'running') return;
         session.runtime.healthy = response.ok;
+        if (response.ok && session.runtime.buildStatus !== 'failed') {
+          session.runtime.suggestedRepairPrompt = undefined;
+          session.runtime.autoRepairRequestedAt = undefined;
+        }
         session.runtime.healthMessage = response.ok ? `Healthy (${response.status})` : `Unhealthy (${response.status})`;
         session.runtime.lastHealthCheckAt = new Date().toISOString();
       } catch (error) {
+        if (session.runToken !== token || session.runtime.status !== 'running') return;
         session.runtime.healthy = false;
         session.runtime.healthMessage = error instanceof Error ? error.message : String(error);
         session.runtime.lastHealthCheckAt = new Date().toISOString();
@@ -798,14 +819,15 @@ class DevProcessManager {
     const startedAt = new Date();
 
     return new Promise((resolve, reject) => {
-      const child = spawn(command, {
+      const preview = command === STATIC_PREVIEW;
+      const child = spawn(preview ? getNodePath() : command, preview ? ['--experimental-strip-types', '--input-type=module', '-e', staticPreview] : [], {
         cwd: session.workspaceRoot,
         env: buildRuntimeEnv({
           mode: mode === 'build' ? 'run' : 'run',
           envOverrides,
           port: portOverride ?? session.runtime.port,
         }),
-        shell: true,
+        shell: !preview,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -1016,6 +1038,12 @@ function buildRuntimeEnv(params: {
     BROWSER: 'none',
     FORCE_COLOR: '1',
   };
+
+  const bundled = getBundledNodePaths();
+  if (bundled) {
+    const key = Object.keys(env).find(k => k.toLowerCase() === 'path') ?? 'PATH';
+    env[key] = bundled.binDir + path.delimiter + (env[key] ?? '');
+  }
 
   // Keep framework behavior stable even when parent Electron env has custom NODE_ENV.
   if (!Object.prototype.hasOwnProperty.call(overrides, 'NODE_ENV')) {

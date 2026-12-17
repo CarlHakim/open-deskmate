@@ -634,6 +634,77 @@ describe('OpenCode Adapter Module', () => {
         } finally { db.close(); vi.unstubAllEnvs(); fs.rmSync(dir,{recursive:true,force:true}); }
       });
 
+      it.each(['tool-calls', 'stop', 'no current user', 'no current reply'])(
+        'only accepts the current stored v2 chart reply with a stale UI check (%s)', async scenario => {
+          const { DatabaseSync } = await import('node:sqlite');
+          const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+          const path = await import('node:path');
+          const { tmpdir } = await import('node:os');
+          const { spawnSync } = await import('child_process');
+          const dir = fs.mkdtempSync(path.join(tmpdir(), 'build-v2-reply-'));
+          const file = path.join(dir, 'opencode.db');
+          vi.stubEnv('OPENCODE_DB', file);
+          const db = new DatabaseSync(file);
+          const adapter = new OpenCodeAdapter(), complete = vi.fn(), message = vi.fn();
+          try {
+            adapter.on('complete', complete).on('message', message);
+            await adapter.startTask({ prompt: 'Make the chart interactive', sessionId: 'chart', buildMode: true });
+            mockFs.readFileSync.mockReturnValue(undefined);
+            recovery.pendingQuality.mockReturnValue(['ui-' + 'a'.repeat(64)]);
+            db.exec('CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT); CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT)');
+            const insert = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)');
+            const part = db.prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?)');
+            const saveTurn = (session: string, id: string, seq: number, created: number, text?: string) => {
+              insert.run('user-' + id, session, 'user', seq, created, JSON.stringify({ time: { created } }));
+              if (!text) return;
+              insert.run(id, session, 'assistant', seq + 1, created, JSON.stringify({ time: { created, completed: created }, finish: 'stop' }));
+              part.run(id, session, 0, 'text', JSON.stringify({ type: 'text', text }));
+            };
+            const now = Date.now();
+            saveTurn('chart', 'previous', 1, now - 60_000, 'Earlier reply in this session.');
+            saveTurn('other', 'unrelated', 20, now, 'Reply in another session.');
+            const hasReply = scenario === 'tool-calls' || scenario === 'stop';
+            const answer = 'Made the chart interactive.';
+            if (scenario !== 'no current user') saveTurn('chart', 'final', 3, now, hasReply ? answer : undefined);
+            // If the adapter falls back to CLI export, that history also contains the old answer.
+            if (!hasReply) {
+              const stdout = JSON.stringify({ info: { id: 'chart' }, messages: [
+                { info: { role: 'user', id: 'user-previous', time: { created: now - 60_000 } } },
+                { info: { role: 'assistant', parentID: 'user-previous' }, parts: [
+                  { type: 'text', text: 'Earlier reply in this session.' }, { type: 'step-finish', reason: 'stop' },
+                ] },
+                ...(scenario === 'no current reply' ? [{ info: { role: 'user', id: 'user-final', time: { created: now } } }] : []),
+              ] });
+              vi.mocked(spawnSync).mockReturnValue({ stdout } as ReturnType<typeof spawnSync>);
+            }
+            const reason = scenario === 'stop' ? 'stop' : 'tool-calls';
+            emitCliData(JSON.stringify({ type: 'step_finish', sessionID: 'chart', part: { id: 'last-step', reason } }) + '\n');
+            emitCliExit(0);
+            const texts = message.mock.calls.filter(([frame]) => frame.type === 'text').map(([frame]) => frame.part.text);
+            expect(texts).toEqual(hasReply ? [answer] : []);
+            expect(complete).toHaveBeenCalledTimes(1);
+            const result = complete.mock.calls[0][0];
+            if (hasReply) {
+              expect(result).toMatchObject({
+                status: 'success', replyReceipt: { source: 'session-database' },
+                buildPreviewWarning: expect.stringContaining('unverified'),
+              });
+              expect(result).not.toHaveProperty('buildCheckRepair');
+              expect(vi.mocked(spawnSync).mock.calls.some(([, args]) => Array.isArray(args) && args.includes('export'))).toBe(false);
+            } else {
+              expect(result.status).not.toBe('success');
+              expect(result).not.toHaveProperty('replyReceipt');
+            }
+          } finally {
+            adapter.dispose();
+            vi.mocked(spawnSync).mockReset();
+            db.close();
+            vi.unstubAllEnvs();
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
+        },
+      );
+
       it.each(['tool-calls', 'stop'])('requests bounded continuation when a completed read has no saved final reply (%s)', async reason => {
         const adapter = new OpenCodeAdapter(), complete = vi.fn();
         adapter.on('complete',complete);
@@ -932,6 +1003,35 @@ describe('OpenCode Adapter Module', () => {
         emitCliExit(0);
         expect(verified).toHaveBeenCalledWith(expect.objectContaining({status:mode === 'split' ? 'success':'interrupted'}));
         expect(recovery.recordQuality).not.toHaveBeenCalled();
+      });
+
+      it.each(['stop', 'end_turn', 'exit'])('finishes a chart reply once despite an outstanding exploratory click on %s', async reason => {
+        const adapter = new OpenCodeAdapter();
+        const completed = vi.fn();
+        adapter.on('complete', completed);
+        await adapter.startTask({ prompt: 'Make the chart interactive', buildMode: true, sessionId: 'chart' });
+        recovery.pendingQuality.mockReturnValue(['ui-' + 'a'.repeat(64)]);
+        const emit = (event: object) => emitCliData(JSON.stringify(event) + '\n');
+        emit({ type: 'text', part: { text: 'Made the chart interactive.' } });
+        if (reason !== 'exit') emit({ type: 'step_finish', part: { reason } });
+        emitCliExit(0);
+        expect(completed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          status: 'success', buildPreviewWarning: expect.stringContaining('unverified'),
+        }));
+        expect(completed.mock.calls[0][0]).not.toHaveProperty('buildCheckRepair');
+      });
+
+      it('keeps mandatory check failures blocking when an exploratory click also failed', async () => {
+        const adapter = new OpenCodeAdapter();
+        const completed = vi.fn();
+        adapter.on('complete', completed);
+        await adapter.startTask({ prompt: 'Fix and verify', buildMode: true, sessionId: 'chart' });
+        // The CLI config fixture isn't a session alias or a UI receipt.
+        mockFs.readFileSync.mockReturnValue(undefined);
+        recovery.pendingQuality.mockReturnValue(['ui-' + 'a'.repeat(64), 'lint']);
+        emitCliData(JSON.stringify({ type: 'text', part: { text: 'Done' } }) + '\n');
+        emitCliExit(0);
+        expect(completed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({status:'interrupted', buildCheckRepair:true}));
       });
 
       it('does not record a check held before execution as a project failure', async () => {

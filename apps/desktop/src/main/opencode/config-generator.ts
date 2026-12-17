@@ -561,7 +561,7 @@ const BUILD_RUNTIME_TOOLS_PROMPT = `<skill name="build-runtime-tools">
 Use build-runtime-tools_ for project previews and checks yourself before asking the user. Only inspect runtime when relevant.
 For preview, get_runtime_status and start_runtime if stopped. Use get_page_snapshot for controls and run_ui_interaction_test for safe checks with precise selectors or roles and exact labels. No destructive actions without explicit request and approval.
 For visual evidence use capture_preview_screenshot or capture_full_page_preview. On failures inspect get_runtime_logs or get_terminal_snapshot.
-Use run_quality_checks for project verification. When a package check fails in the shell, repair the issue and rerun that package check in the same working directory. Reuse successful results.
+Use run_quality_checks for project verification. When a package check fails in the shell, repair the issue and rerun that package check in the same working directory. Reuse successful results. Check only applicable commands. For standalone HTML or SVG use a static index.html with local assets and start_runtime for preview, without scaffolding a framework. Once the requested outputs and checks are complete, give the final answer immediately. Do not start another improvement cycle.
 </skill>`;
 
 interface AgentConfig {

@@ -250,7 +250,7 @@ export async function runBuildQualityChecks(request: BuildQualityCheckRunRequest
   if (options && await fs.promises.realpath(workspaceRoot) !== options.expectedRoot) {
     throw new Error('Configured Build checks point to a different project.');
   }
-  const snapshot = await buildDevProcessManager.getSnapshot(agentId, workspaceRelativePath);
+  const snapshot = await buildDevProcessManager.getSnapshot(agentId, workspaceRelativePath, true);
   const activePresetList = listBuildModePresets(agentId);
   const activePreset = activePresetList.activePresetId
     ? activePresetList.presets.find((preset) => preset.id === activePresetList.activePresetId)

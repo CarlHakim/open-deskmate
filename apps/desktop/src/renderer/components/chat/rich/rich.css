@@ -125,8 +125,35 @@
 .ra-frame .ra-toolbar > strong {
   min-width: 36px;
 }
-.ra-frame[data-expanded='true'] iframe[title='Offline HTML preview'] {
-  height: 70vh !important;
+/* Only expanded views share their available height with the preview. Controls
+   keep their natural height, including when they wrap or show a selection. */
+.ra-frame[data-expanded='true'] .ra-preview {
+  height: 100%;
+}
+.ra-wide-table,
+.ra-frame[data-expanded='true'] .ra-preview,
+:is(.ra-frame[data-expanded='true'], .ra-wide-table) .ra-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+:is(.ra-frame[data-expanded='true'], .ra-wide-table) .ra-pane {
+  flex: 1 1 0;
+}
+:is(.ra-frame[data-expanded='true'], .ra-wide-table) .ra-fill {
+  flex: 1 0 0;
+  min-height: 120px;
+  max-height: none;
+}
+.ra-frame[data-expanded='true'] .ra-vector img {
+  height: calc(var(--ra-zoom) * 100%);
+  max-height: none !important;
+}
+:is(.ra-frame[data-expanded='true'], .ra-media-dialog) .ra-media-view {
+  max-height: none;
+}
+:is(.ra-frame[data-expanded='true'], .ra-media-dialog) video.ra-media-view {
+  max-height: 75vh;
 }
 .ra-frame[data-expanded='true'] .ra-toolbar {
   padding-block: 8px;

@@ -9,7 +9,7 @@ import { activeSourcePaths } from './approved-source-files';
 import { buildRepeatGuard } from './build-repeat-guard';
 import { isGeneralBuildAction, recordFailedBuildAction } from './build-action-recovery';
 import { admitQualityCheck, bindBuildRecoverySession, buildActionRecovery, hasLegacyBuildEffect, isRecoveryDiagnosticCommand, isRecoveryShellTool, loadBuildRecoveryState, pendingQualityChecks,
-  reconcileHeldQualityCheck, recordQualityChecks, recordBuildShellOutcome, recoveryCheckKey, recoveryGuidance } from './build-action-recovery';
+  reconcileHeldQualityCheck, qualityCommandLabels, recordQualityChecks, recordBuildShellOutcome, recoveryCheckKey, recoveryGuidance } from './build-action-recovery';
 
 type PromptOptions = { agent?: string; model?: { providerID: string; modelID: string }; variant?: string; tools?: Record<string, boolean> };
 type SessionClient = {
@@ -364,7 +364,7 @@ export default async function requestGuards({ client, directory }: { client: Ses
             if (output) recordUiTest(corrections,sessionID,callID,input,output,!!outcome.failure,!!recordQuality);
           } else {
             const {failed,passed} = qualityObligations(input,output,!!outcome.failure);
-            recordQualityChecks(corrections,sessionID,callID,failed,passed);
+            recordQualityChecks(corrections,sessionID,callID,failed,passed,qualityCommandLabels(output));
           }
         }
       }

@@ -8,6 +8,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import type { Task, TaskMessage } from '@accomplish/shared';
 
 // Create a unique temp directory for each test run
@@ -16,6 +18,19 @@ let originalCwd: string;
 
 // Use a factory function that closes over tempDir
 const getTempDir = () => tempDir;
+
+// electron-store loads Electron via CommonJS require(), outside Vitest's electron
+// mock. Explicitly point its real filesystem implementation at this test's folder.
+vi.mock('electron-store', async original => {
+  const { default: Store } = await original<typeof import('electron-store')>();
+  return {
+    default: class extends Store {
+      constructor(options: object) {
+        super({ ...options, cwd: getTempDir() });
+      }
+    },
+  };
+});
 
 // Mock electron module to control userData path
 vi.mock('electron', () => ({
@@ -82,6 +97,88 @@ describe('taskHistory Integration', () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
     process.chdir(originalCwd);
+  });
+
+  it.each(['EPERM','EACCES','EBUSY'])('retries a locked Windows history rename and saves the newest task status on %s', async code => {
+    const { saveTask, getTask, updateTaskStatus, flushPendingTasks } = await import('@main/store/taskHistory');
+    const { default: Store } = await import('electron-store');
+    vi.useFakeTimers();
+    const writer = vi.spyOn(Store.prototype, 'set');
+    try {
+      saveTask({ ...createMockTask('locked'), agentId:'test', status:'running', buildMode:true });
+      writer.mockImplementationOnce(() => { throw Object.assign(new Error('rename failed'), { code }); });
+      vi.advanceTimersByTime(250);
+      expect(getTask('locked')?.status).toBe('running');
+      updateTaskStatus('locked', 'completed', new Date().toISOString(), {status:'success'});
+      vi.advanceTimersByTime(500);
+      expect(writer).toHaveBeenCalledTimes(2);
+      expect(getTask('locked')?.status).toBe('completed');
+      expect(flushPendingTasks()).toBe(true);
+      expect(writer).toHaveBeenCalledTimes(2);
+    } finally {
+      writer.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.runIf(process.platform === 'win32')('saves the final result automatically after Windows releases a real history file lock', async () => {
+    const { saveTask, getTask, updateTaskStatus, flushPendingTasks } = await import('@main/store/taskHistory');
+    const file = path.join(tempDir, 'task-history.json');
+    const savedTask = () => JSON.parse(fs.readFileSync(file, 'utf8')).tasks[0];
+    saveTask({ ...createMockTask('windows-lock'), agentId: 'test', status: 'running', buildMode: true });
+    expect(flushPendingTasks()).toBe(true);
+    expect(savedTask()).toMatchObject({ id: 'windows-lock', status: 'running' });
+
+    // Allow ordinary reads and writes but deny the delete-sharing needed by rename.
+    const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
+      "$ErrorActionPreference = 'Stop'",
+      '$stream = [IO.File]::Open($env:ODM_TEST_HISTORY, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)',
+      "try { [Console]::WriteLine('locked'); [void][Console]::ReadLine() } finally { $stream.Dispose() }",
+    ].join('\n')], { windowsHide: true, timeout: 15000, env: { ...process.env, ODM_TEST_HISTORY: file } });
+    const closed = once(holder, 'close');
+    const warning = vi.spyOn(console, 'warn');
+    try {
+      const ready = once(holder.stdout, 'data').then(([chunk]) => chunk.toString().trim());
+      expect(await Promise.race([ready, closed])).toBe('locked');
+      updateTaskStatus('windows-lock', 'completed', new Date().toISOString(), { status: 'success' });
+      await vi.waitFor(() => expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining('[TaskHistory]'), expect.stringMatching(/^(EPERM|EBUSY|EACCES)$/),
+      ), { timeout: 5000 });
+      expect(savedTask().status).toBe('running');
+      expect(getTask('windows-lock')?.status).toBe('completed');
+    } finally {
+      warning.mockRestore();
+      holder.stdin.end();
+      await closed;
+    }
+
+    // Only observe the file. Another update or manual flush would hide a missed retry.
+    await vi.waitFor(() => expect(savedTask()).toMatchObject({
+      id: 'windows-lock', status: 'completed', result: { status: 'success' },
+    }), { timeout: 8000 });
+  }, 25000);
+
+  it('interrupts orphaned pending and permission-waiting builds at startup while preserving completed builds', async () => {
+    const { saveTask, flushPendingTasks, getTask } = await import('@main/store/taskHistory');
+    for (const status of ['pending', 'waiting_permission', 'completed'] as const) {
+      saveTask({ ...createMockTask(status), agentId: 'test', buildMode: true, status,
+        messages: [createMockMessage('reply-' + status)] });
+    }
+    expect(flushPendingTasks()).toBe(true);
+    const completed = getTask('completed');
+    expect(completed?.status).toBe('completed');
+
+    vi.resetModules();
+    const startup = await import('@main/store/taskHistory');
+    expect(startup.reconcileStaleTasksOnStartup()).toEqual({ interrupted: 2, cancelled: 0 });
+
+    vi.resetModules();
+    const reopened = await import('@main/store/taskHistory');
+    for (const id of ['pending', 'waiting_permission']) {
+      expect(reopened.getTask(id)).toMatchObject({ status: 'interrupted', messages: [{ id: 'reply-' + id }] });
+    }
+    expect(reopened.getTask('completed')).toEqual(completed);
+    expect(reopened.reconcileStaleTasksOnStartup()).toEqual({ interrupted: 0, cancelled: 0 });
   });
 
   describe('saveTask and getTask', () => {

@@ -51,7 +51,7 @@ function LoadedPreview({ active, comparison }: { active: Loaded; comparison?: Lo
   return videoTypes[item.ext].startsWith('audio') ? (
     <audio className="w-full" src={src} controls preload="metadata" />
   ) : (
-    <video className="max-h-96 w-full" src={src} controls preload="metadata" />
+    <video className="ra-media-view max-h-96 w-full" src={src} controls preload="metadata" />
   );
 }
 
@@ -318,7 +318,7 @@ function Gallery({ items, compare }: { items: MediaSource[]; compare: boolean })
         ref={dialog}
         onClose={() => setFull(false)}
         aria-label="Expanded file preview"
-        className="m-auto max-h-[92vh] w-[90vw] max-w-5xl overflow-y-auto rounded-xl border border-border bg-background p-4 text-foreground backdrop:bg-black/60"
+        className="ra-media-dialog m-auto max-h-[92vh] w-[90vw] overflow-y-auto rounded-xl border border-border bg-background p-4 text-foreground backdrop:bg-black/60"
       >
         <button type="button" className={button + ' mb-2'} onClick={() => dialog.current?.close()}>
           Close

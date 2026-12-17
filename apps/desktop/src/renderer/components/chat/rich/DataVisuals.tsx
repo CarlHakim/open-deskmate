@@ -181,7 +181,7 @@ function Timeline({ items, defaultGantt }: { items: Milestone[]; defaultGantt: b
     .at(-1)!;
   const span = Date.parse(last) - Date.parse(first) + 86400000;
   return (
-    <div className="space-y-2 text-xs">
+    <div className="ra-pane space-y-2 text-xs">
       <div className="flex items-center gap-1">
         <button className={control} type="button" aria-pressed={!gantt} onClick={() => setGantt(false)}>
           Timeline
@@ -196,7 +196,7 @@ function Timeline({ items, defaultGantt }: { items: Milestone[]; defaultGantt: b
           <span>{last}</span>
         </div>
       )}
-      <div className="max-h-[55vh] overflow-auto">
+      <div className="ra-fill max-h-[55vh] overflow-auto">
         {ordered.map((item, index) => {
           const dates = item.start + (item.end ? ' – ' + item.end : '');
           const from = ((Date.parse(item.start) - Date.parse(first)) / span) * 100;

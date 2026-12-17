@@ -816,6 +816,8 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:files:tree', payload),
   readBuildWorkspaceFile: (payload: { agentId: string; relativePath: string; workspaceRelativePath?: string }): Promise<BuildWorkspaceFileContent> =>
     ipcRenderer.invoke('build-mode:files:read', payload),
+  stageBuildAnswer: (source: string, language: string): Promise<string> =>
+    ipcRenderer.invoke('build-mode:files:stage-answer', source, language),
   writeBuildWorkspaceFile: (payload: { agentId: string; relativePath: string; content: string; workspaceRelativePath?: string }): Promise<{ relativePath: string; size: number; modifiedAt: string }> =>
     ipcRenderer.invoke('build-mode:files:write', payload),
   createBuildWorkspaceFolder: (payload: { agentId: string; relativePath: string; workspaceRelativePath?: string }): Promise<{ relativePath: string; createdAt: string }> =>
