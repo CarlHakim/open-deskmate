@@ -6,6 +6,14 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 Openwork is a standalone desktop automation assistant built with Electron. The app hosts a local React UI (bundled via Vite), communicating with the main process through `contextBridge` IPC. The main process spawns the OpenCode CLI (via `node-pty`) to execute user tasks. Users provide their own API key (Anthropic, OpenAI, Google, or xAI) on first launch, stored securely in the OS keychain.
 
+## Before pushing updates or publishing releases
+
+1. Inspect the branch, upstream, worktree and index with `git status -sb` and `git branch -vv`. Include untracked files when identifying local work. Fetch the latest remote history and tags with `git fetch origin --tags`.
+2. Compare the target branch with its remote counterpart. For main, run `git rev-list --left-right --count HEAD...origin/main` and inspect incoming commits and paths. Check for overlap with local edits before integration.
+3. On main, use `git merge --ff-only origin/main` when behind and safe. Preserve staged, unstaged and untracked work and verify it after syncing. If histories diverge or files overlap, safeguard local changes and resolve the differences before proceeding. Never discard work or force-push to main. For feature branches, check their upstream and account for changes on main separately.
+4. Review the intended diff, stage only relevant files and run the applicable checks in CONTRIBUTING.md against the integrated code. Build release artifacts from the verified revision. Fetch again before pushing and repeat integration, affected tests and builds if the remote advanced.
+5. When authorised to push, verify the remote commit and monitor the applicable GitHub checks for that revision. Before publishing, verify that the release tag and downloads match the tested revision.
+
 ## Common Commands
 
 ```bash
@@ -101,6 +109,10 @@ Static assets go in `apps/desktop/public/assets/`.
 - `E2E_SKIP_AUTH=1` - Skip onboarding flow (for testing)
 
 ## Testing
+
+- Use the desktop pnpm test scripts so each run cleans up its own temporary directory, including on failure.
+- For one-off Node checks, pipe the script to `pnpm test:scratch` from the repository root. The working directory and OS temp directory are disposable. Read project files via `process.env.ODM_TEST_CWD`. Keep scratch scripts, logs, screenshots, profiles and generated fixtures out of the checkout.
+- For other tools, create a unique OS temporary directory and remove it in a finally block after closing child processes. Never clean by sweeping shared folders or matching unrelated files.
 
 - E2E tests: `pnpm -F @accomplish/desktop test:e2e`
 - Tests use Playwright with serial execution (Electron requirement)

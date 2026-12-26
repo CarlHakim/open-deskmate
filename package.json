@@ -10,6 +10,7 @@
     "url": "https://github.com/CarlHakim/open-deskmate.git"
   },
   "scripts": {
+    "test:scratch": "node apps/desktop/scripts/test-runner.cjs scratch -",
     "dev": "pnpm -F @accomplish/desktop dev",
     "build": "pnpm -r build",
     "build:desktop": "pnpm -F @accomplish/desktop build:win",

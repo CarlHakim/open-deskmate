@@ -1,8 +1,9 @@
 import { defineConfig } from '@playwright/test';
+import { temporaryResults } from './output';
 
 export default defineConfig({
   testDir: './specs',
-  outputDir: './test-results',
+  outputDir: temporaryResults ?? './test-results',
 
   // Serial execution (Electron single-instance)
   workers: 1,
@@ -19,7 +20,7 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
 
   // Reporters (paths relative to config file location)
-  reporter: [
+  reporter: temporaryResults ? [['list']] : [
     ['html', { outputFolder: './html-report' }],
     ['json', { outputFile: './test-results.json' }],
     ['list']

@@ -16,6 +16,7 @@ export default defineConfig({
     },
   },
   test: {
+    cache: false,
     name: 'unit',
     globals: true,
     root: __dirname,
