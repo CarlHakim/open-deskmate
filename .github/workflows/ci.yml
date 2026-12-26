@@ -14,25 +14,57 @@ on:
       - '.github/workflows/ci.yml'
   pull_request:
     branches: [main]
-    paths:
-      - 'apps/desktop/**'
-      - 'packages/**'
-      - 'package.json'
-      - 'pnpm-workspace.yaml'
-      - 'pnpm-lock.yaml'
-      - '.node-version'
-      - '.github/workflows/ci.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Select checks
+    runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.scope.outputs.desktop }}
+      upgrade: ${{ steps.scope.outputs.upgrade }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: node .github/scripts/check-scope.test.cjs
+      - id: scope
+        run: node .github/scripts/check-scope.cjs
+
+  website:
+    name: Validate website
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm --prefix docs/_build ci --ignore-scripts
+      - run: npm --prefix docs/_build run build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: npm --prefix docs/_build test
+
+  upgrade:
+    needs: scope
+    if: needs.scope.outputs.upgrade == 'true'
+    uses: ./.github/workflows/windows-upgrade.yml
+
   # Run unit and integration tests in parallel
   unit-tests:
+    needs: scope
+    if: needs.scope.outputs.desktop == 'true'
     name: Unit Tests
     runs-on: ubuntu-latest
     env:
@@ -67,6 +99,8 @@ jobs:
           retention-days: 7
 
   integration-tests:
+    needs: scope
+    if: needs.scope.outputs.desktop == 'true'
     name: Integration Tests
     runs-on: windows-latest
     env:
@@ -110,6 +144,8 @@ jobs:
 
   # Type checking
   typecheck:
+    needs: scope
+    if: needs.scope.outputs.desktop == 'true'
     name: Type Check
     runs-on: ubuntu-latest
     env:
@@ -136,6 +172,8 @@ jobs:
         run: pnpm typecheck
 
   windows-package:
+    needs: scope
+    if: needs.scope.outputs.desktop == 'true'
     name: Windows Package
     runs-on: windows-latest
     timeout-minutes: 30
@@ -159,6 +197,8 @@ jobs:
 
   # Playwright launches the project's Electron binary on Windows.
   e2e-tests:
+    needs: scope
+    if: needs.scope.outputs.desktop == 'true'
     name: E2E Tests
     runs-on: windows-latest
     timeout-minutes: 30
@@ -207,3 +247,26 @@ jobs:
           name: e2e-screenshots
           path: apps/desktop/e2e/test-results/screenshots/
           retention-days: 7
+
+  contribution:
+    name: Contribution checks
+    if: always()
+    needs: [scope, website, upgrade, unit-tests, integration-tests, typecheck, windows-package, e2e-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every applicable check to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node <<'NODE'
+          const results = JSON.parse(process.env.RESULTS);
+          const { desktop, upgrade } = results.scope.outputs;
+          for (const [name, job] of Object.entries(results)) {
+            const required = name === 'scope' ? true
+              : name === 'website' ? process.env.GITHUB_EVENT_NAME === 'pull_request'
+              : name === 'upgrade' ? upgrade === 'true'
+              : desktop === 'true';
+            console.log(name, job.result);
+            if (job.result !== (required ? 'success' : 'skipped')) process.exitCode = 1;
+          }
+          NODE

@@ -1,19 +1,7 @@
 name: Verify Windows upgrade
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/windows-upgrade.yml'
-      - 'apps/desktop/package.json'
-      - 'apps/desktop/scripts/*win*'
-      - 'apps/desktop/scripts/upgrade-chat-provider.cjs'
-      - 'apps/desktop/__tests__/unit/scripts/*upgrade*.unit.test.ts'
-      - 'apps/desktop/scripts/package.cjs'
-      - 'apps/desktop/scripts/after-pack.cjs'
-      - 'apps/desktop/src/main/services/harness-lab/**'
-      - 'apps/desktop/src/main/ipc/harness-lab-handlers.ts'
-      - 'apps/desktop/src/renderer/components/build/HarnessLabPanel.tsx'
-      - 'packages/shared/src/types/harness-lab.ts'
+  workflow_call:
   workflow_dispatch:
     inputs:
       publisher_signing:
