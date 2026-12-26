@@ -1,0 +1,29 @@
+name: Feature request
+description: Propose a specific improvement to OpenDeskMate.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Link related discussions or requests. Keep personal data and credentials out of examples.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Who needs this and what are they trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: How should this work?
+      description: Describe the workflow and how we could tell the improvement is complete.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds you have considered
+  - type: textarea
+    id: impact
+    attributes:
+      label: Compatibility, privacy or permission considerations
