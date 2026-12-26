@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/CarlHakim/open-deskmate/security/advisories/new
+    about: Use a private report for vulnerabilities, exposed secrets or permission bypasses.
+  - name: Ask a question or discuss an idea
+    url: https://github.com/CarlHakim/open-deskmate/discussions
+    about: Get help or gather feedback before proposing a large change.

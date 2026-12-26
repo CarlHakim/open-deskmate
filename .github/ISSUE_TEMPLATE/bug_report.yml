@@ -1,0 +1,48 @@
+name: Bug report
+description: Help us reproduce a problem in OpenDeskMate.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. Use [private reporting](https://github.com/CarlHakim/open-deskmate/security/advisories/new) for security problems.
+        Redact credentials, personal conversations and private file paths from all text and images.
+  - type: input
+    id: version
+    attributes:
+      label: OpenDeskMate version and installation type
+      placeholder: v0.7.7, portable
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Windows version or browser for website issues
+      placeholder: Windows 11 x64
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options: [Chat Mode, Build Mode, Agents, Harness, Models, Connectors, Memory, Installer, Website, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include relevant settings and model ID if known. Use a minimal example.
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened and what did you expect?
+      description: Include how often this happens and the last working version if known.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted screenshots or relevant log excerpts

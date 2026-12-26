@@ -5,12 +5,11 @@ on:
     paths:
       - 'docs/**'
       - '.github/workflows/pages.yml'
+      - '.github/workflows/refresh-downloads.yml'
       - 'apps/desktop/resources/help-defaults/**'
       - 'apps/desktop/src/main/services/*catalog.ts'
       - 'apps/desktop/src/renderer/components/layout/messaging-settings.ts'
       - 'packages/shared/src/types/**'
-  release:
-    types: [published, edited, deleted, unpublished]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,20 @@
+name: Refresh downloads after release
+on:
+  workflow_dispatch:
+  release:
+    types: [published, edited, deleted, unpublished]
+
+# The Pages environment only accepts deployments from main. Do not check out
+# or execute any files from a release tag in this job.
+permissions:
+  actions: write
+
+jobs:
+  refresh:
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request the website build on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
