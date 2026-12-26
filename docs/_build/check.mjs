@@ -77,5 +77,12 @@ assert.equal(
 );
 const index = JSON.parse(read('search.json'));
 assert.equal(index.length, pages.size - 2);
-for (const entry of index) assert(pages.has(entry.route));
+const searchRoutes = new Set();
+for (const entry of index) {
+  assert.equal(typeof entry.route, 'string', 'Search entry is missing a route');
+  assert(!searchRoutes.has(entry.route), 'Duplicate search route ' + entry.route);
+  searchRoutes.add(entry.route);
+  assert(pages.has(entry.route), 'Search route is not a generated page ' + entry.route);
+}
+assert.equal(searchRoutes.size, index.length, 'Search index contains duplicate routes');
 console.log('Verified metadata, links, downloads, connectors and search across', pages.size, 'pages');
