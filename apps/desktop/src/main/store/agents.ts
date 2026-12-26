@@ -616,6 +616,7 @@ export function upsertAgent(config: AgentConfig): AgentProfile {
       subagentAutoRelayCompletions: hasSubagentAutoRelayCompletions
         ? Boolean(config.subagentAutoRelayCompletions)
         : (agents[existingIndex].subagentAutoRelayCompletions ?? DEFAULT_SUBAGENT_AUTO_RELAY_COMPLETIONS),
+      subagentUseParentModel: config.subagentUseParentModel ?? agents[existingIndex].subagentUseParentModel,
       subagentDefaultModel: hasSubagentDefaultModel
         ? (config.subagentDefaultModel ?? undefined)
         : agents[existingIndex].subagentDefaultModel,
@@ -733,6 +734,7 @@ export function upsertAgent(config: AgentConfig): AgentProfile {
     subagentAutoRelayCompletions: hasSubagentAutoRelayCompletions
       ? Boolean(config.subagentAutoRelayCompletions)
       : DEFAULT_SUBAGENT_AUTO_RELAY_COMPLETIONS,
+    subagentUseParentModel: config.subagentUseParentModel,
     subagentDefaultModel: hasSubagentDefaultModel ? (config.subagentDefaultModel ?? undefined) : undefined,
     subagentRunTimeoutMs: clampInteger(config.subagentRunTimeoutMs, DEFAULT_SUBAGENT_RUN_TIMEOUT_MS, 15_000, 3_600_000),
     subagentDefaultMode: config.subagentDefaultMode === 'session' ? 'session' : DEFAULT_SUBAGENT_DEFAULT_MODE,

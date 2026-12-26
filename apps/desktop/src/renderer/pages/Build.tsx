@@ -3211,6 +3211,8 @@ type BuildRuntimeLogRowProps = {
   entry: BuildLogEntry;
 };
 
+const buildMessageBubble = 'group rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5';
+
 const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
   message,
   agent,
@@ -3422,7 +3424,7 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
     );
     if (isAssistantMessage && !muted && !isRelayedSubagentCompletion) {
       return (
-        <div className="group flex min-w-0 items-start gap-2.5">
+        <div className={cn(buildMessageBubble, 'flex min-w-0 items-start gap-2.5')}>
           <AgentCharacterButton
             target={{ messageId: message.id }}
             aria-label={`Open agent card for ${agent?.name || 'Assistant'}`}
@@ -3451,7 +3453,7 @@ const BuildAssistantMessageItem = memo(function BuildAssistantMessageItem({
     return (
       <div
         className={cn(
-          'group rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5',
+          buildMessageBubble,
           isRelayedSubagentCompletion
             ? 'border-emerald-500/45 bg-card text-card-foreground shadow-[0_10px_34px_rgba(16,185,129,0.16)] ring-1 ring-emerald-500/15'
             : null,
@@ -4030,6 +4032,7 @@ export default function BuildPage() {
   const [scopeReview, setScopeReview] = useState<{ prompt: string; workspaceKey: string } | null>(null);
   const [sourceChoice, setSourceChoice] = useState<{
     workspaceKey: string; prompt: string; approved?: ApprovedBuildScope; paths: string; issue: string;
+    choices: Record<string, string[]>;
   } | null>(null);
   const scopeWorkspaceKey = JSON.stringify([activeAgentId, workspaceRelativePath, activeHistorySessionId]);
   const sourceChoicePending = sourceChoice?.workspaceKey === scopeWorkspaceKey;
@@ -9308,19 +9311,22 @@ export default function BuildPage() {
       }
       const buildDeliverables = continuingTask ? pausedTask?.buildDeliverables : approved?.files ?? inferBuildDeliverables(currentPromptValue);
       let sourceFiles: string[] = [];
+      let referenceGuidance = '';
       if (!continuingTask) {
         const selection = await resolveBuildInputs({ prompt: currentPromptValue, approved: approved?.sourceFiles, confirmed: confirmedSources,
           factSources: (buildDeliverables ?? []).flatMap(rule => rule.facts?.flatMap(fact => fact.source ? [fact.source.path] : []) ?? []),
           workspaceAttachments: workspaceInputFiles(snapshot.workspaceRoot, promptAttachedFiles), hasAttachments: promptAttachedFiles.length > 0 },
-          paths => accomplish.checkBuildInputPaths({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', paths }));
+          paths => accomplish.checkBuildInputPaths({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', paths }),
+          names => accomplish.findBuildInputs({ agentId: activeAgentId, relativePath: workspaceRelativePath || '.', names }));
         if (submission.stopped) return;
         if (selection.issue) {
-          setSourceChoice({ prompt: currentPromptValue, approved, workspaceKey: scopeWorkspaceKey, paths: selection.sources.join('\n'), issue: selection.issue });
+          setSourceChoice({ prompt: currentPromptValue, approved, workspaceKey: scopeWorkspaceKey, paths: selection.sources.join('\n'), issue: selection.issue, choices: selection.choices });
           aiBusyRef.current = false;
           setAiBusy(false);
           return;
         }
         sourceFiles = selection.sources;
+        referenceGuidance = selection.guidance;
         setSourceChoice(null);
       }
       const pausedCheckpoint = pausedTask?.buildBaselineId && activeHistorySessionId
@@ -9372,6 +9378,7 @@ export default function BuildPage() {
         userGoalPrompt,
         approved ? approvedBuildInstructions(approved) : null,
         sourceFiles.length ? 'Selected workspace inputs: ' + JSON.stringify(sourceFiles) : null,
+        referenceGuidance || null,
         '',
         `Workspace: ${snapshot.workspaceRoot}`,
         `Project type: ${snapshot.detection.projectType}`,
@@ -12465,6 +12472,21 @@ export default function BuildPage() {
       {sourceChoicePending && sourceChoice && <Dialog open onOpenChange={open => { if (!open) setSourceChoice(null); }}>
         <DialogContent>
           <DialogHeader><DialogTitle>Choose Build input files</DialogTitle><DialogDescription>{sourceChoice.issue}</DialogDescription></DialogHeader>
+          {Object.keys(sourceChoice.choices).length > 0 && <div className="max-h-48 space-y-2 overflow-auto">
+            {Object.entries(sourceChoice.choices).map(([name, paths]) => (
+              <label key={name} className="block text-sm">{name}
+                <select className="mt-1 block w-full rounded-md border bg-background p-2" value={sourceChoice.paths.split('\n').find(line => paths.includes(line)) ?? ''}
+                  onChange={event => {
+                    const selected = event.target.value;
+                    setSourceChoice({ ...sourceChoice, paths: sourceChoice.paths.split('\n')
+                      .map(line => line === name || paths.includes(line) ? selected : line).join('\n') });
+                  }}>
+                  <option value="" disabled>Choose a matching file</option>
+                  {paths.map(file => <option key={file} value={file}>{file}</option>)}
+                </select>
+              </label>
+            ))}
+          </div>}
           <label className="space-y-1 text-sm">Workspace paths, one per line
             <Textarea value={sourceChoice.paths} maxLength={8192} placeholder="data/current/report.csv"
               onChange={event => setSourceChoice({ ...sourceChoice, paths: event.target.value })} />

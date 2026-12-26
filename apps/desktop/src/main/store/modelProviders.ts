@@ -96,7 +96,7 @@ export function getCustomModelProvider(providerId: string): ProviderConfig | und
   return listCustomModelProviders().find((provider) => provider.id === id);
 }
 
-export function upsertCustomModelProvider(config: ProviderConfig): ProviderConfig {
+export function upsertCustomModelProvider(config: ProviderConfig, mode: 'merge' | 'replace' = 'merge'): ProviderConfig {
   const providerId = sanitizeProviderId(config.id);
   assertValidProviderId(providerId);
 
@@ -126,21 +126,21 @@ export function upsertCustomModelProvider(config: ProviderConfig): ProviderConfi
   const index = existing.findIndex((provider) => provider.id === providerId);
   const next = [...existing];
   if (index >= 0) {
-    // Merge models so repeated upserts can append to an existing provider.
     const prev = existing[index];
-    const mergedModels = [...(prev.models ?? [])];
+    // The edit form submits the complete list. Only additive saves retain omitted rows.
+    const previous = new Map((prev.models ?? []).map(model => [model.fullId, model]));
+    const saved = new Map<string, ModelConfig>(mode === 'replace' ? [] : previous);
     for (const model of normalized.models) {
-      const modelIndex = mergedModels.findIndex((entry) => entry.fullId === model.fullId);
-      if (modelIndex >= 0) {
-        mergedModels[modelIndex] = model;
-      } else {
-        mergedModels.push(model);
-      }
+      saved.set(model.fullId, {
+        ...model,
+        toolsetIds: model.toolsetIds ?? previous.get(model.fullId)?.toolsetIds,
+      });
     }
     next[index] = {
       ...prev,
       ...normalized,
-      models: mergedModels,
+      apiKeyEnvVar: normalized.apiKeyEnvVar ?? prev.apiKeyEnvVar,
+      models: [...saved.values()],
     };
   } else {
     next.push(normalized);

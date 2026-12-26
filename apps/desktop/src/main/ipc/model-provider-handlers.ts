@@ -78,7 +78,7 @@ export function registerModelProviderHandlers(): void {
 
 
   // Model providers: create/update custom provider
-  handle('model-providers:upsert', async (_event: IpcMainInvokeEvent, config: ProviderConfig) => {
+  handle('model-providers:upsert', async (_event: IpcMainInvokeEvent, config: ProviderConfig & { replaceModels?: boolean }) => {
     if (!config || typeof config !== 'object') {
       throw new Error('Invalid provider configuration');
     }
@@ -129,7 +129,7 @@ export function registerModelProviderHandlers(): void {
       baseUrl,
       apiKeyEnvVar,
       models: sanitizedModels,
-    });
+    }, config.replaceModels === true ? 'replace' : 'merge');
   });
 
 

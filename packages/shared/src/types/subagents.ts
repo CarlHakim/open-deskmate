@@ -44,6 +44,8 @@ export type SubagentSupervisorRunState =
   | 'replaced'
   | 'complete'
   | 'failed'
+  | 'interrupted'
+  | 'cancelled'
   | 'timed_out';
 export type SubagentSupervisorRecommendedAction =
   | 'wait'
@@ -250,6 +252,10 @@ export interface SubagentBuildHandoffBundle {
 }
 
 export interface SubagentRunRecord {
+  /** Scope automatic follow-ups to the original Build request. */
+  parentBuildRequestId?: string;
+  stoppedBy?: 'user' | 'parent' | 'closed' | 'shutdown' | 'limit';
+  parentTakeover?: { reason: string; requestedAt: string };
   assignment?: SubagentAssignment;
   routingReason?: string;
   expectedOutputBaselines?: Record<string, string | null>;

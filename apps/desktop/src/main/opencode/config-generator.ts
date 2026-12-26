@@ -1298,7 +1298,7 @@ export async function generateOpenCodeConfig(options?: {
     connectedMessaging,
     connectedApps,
     !messagingOnly && agentContext.agent.subagentsEnabled && (!deferredToolDiscoveryEnabled || enabledMcpServerIds.has('node-tools'))
-      ? 'Handle simple tasks directly. For separable work, use subagent_spawn with an assignment that names its shape, specialist role, required tools, relevant parent attachments and sibling evidence. Give each child a verifiable output. All helpers share the parent Build allowance. Continue in the parent when the tool returns direct.'
+      ? 'In Build Mode own the implementation, integration and final verification yourself. Never hand off the whole project or restart a failed assignment under a new name. Delegate only independent read-only questions or bounded changes with specific ownedPaths. When a child cannot continue, inspect its partial results and finish the remaining approved work yourself after confirming it has stopped. Respect user stops, limits and permissions. Handle simple tasks directly. For separable work, use subagent_spawn with an assignment that names its shape, specialist role, required tools, relevant parent attachments and sibling evidence. Give each child a verifiable output. All helpers share the parent Build allowance. Continue in the parent when the tool returns direct.'
       : undefined,
     buildRuntimeToolsPromptEnabled ? BUILD_RUNTIME_TOOLS_PROMPT : undefined,
     enableUserQuestions

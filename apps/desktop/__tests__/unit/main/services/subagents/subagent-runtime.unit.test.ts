@@ -119,3 +119,36 @@ it('enforces an opted-in limit once while the UI is closed', async () => {
   expect(state.runs[0].limitReached).toContain('runtime');
   stop();
 });
+
+it('returns failed work to the idle Build parent once with evidence', async () => {
+  state.runs = [Object.assign(child('one'), { status: 'error' as const, resultStatus: 'interrupted' as const,
+    error: 'Compiler failed', resultDelivery: { state: 'ready' as const, updatedAt: 'now', error: 'Compiler failed' } })];
+  await consumeSubagentResults('parent', true);
+  await consumeSubagentResults('parent', true);
+  expect(state.resume).toHaveBeenCalledOnce();
+  expect(state.resume.mock.calls[0][1]).toContain('Compiler failed');
+  expect(state.resume.mock.calls[0][1]).toContain('finish in the parent');
+  expect(state.runs[0].parentTakeover).toBeDefined();
+});
+
+it.each([{ stoppedBy: 'user' }, { parentBuildRequestId: 'earlier' }, { error: 'Token limit reached' },
+  { closedAt: 'now' }, { limitReached: 'Cost', executionPolicy: { limitAction: 'stop' } }])('does not auto-resume a protected child %j', async patch => {
+  state.runs = [Object.assign(child('one'), { status: 'error' as const, resultStatus: 'interrupted' as const }, patch)];
+  await consumeSubagentResults('parent', true);
+  expect(state.resume).not.toHaveBeenCalled();
+});
+
+it('reclaims a stale worker only when the engine has no active or queued task', async () => {
+  vi.useFakeTimers();
+  state.runs = [Object.assign(stuck('one'), { inheritedContext: { buildMode: true }, sessionId: 'child' })];
+  state.queued = true;
+  const stop = startSubagentRuntime();
+  try {
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(state.runs[0].status).toBe('running');
+    state.queued = false;
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(state.runs[0].resultStatus).toBe('interrupted');
+    expect(state.resume).toHaveBeenCalledOnce();
+  } finally { stop(); }
+});

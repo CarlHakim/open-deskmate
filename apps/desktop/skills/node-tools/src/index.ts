@@ -34,11 +34,49 @@ const NODE_TOOLS_API_FALLBACK_URLS = Array.from(
 );
 const CANVAS_API_PORT = process.env.CANVAS_API_PORT || '9227';
 const CANVAS_API_URL = `http://127.0.0.1:${CANVAS_API_PORT}/canvas`;
-const SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS = 10 * 60_000;
-const SUBAGENT_WAIT_MAX_TIMEOUT_MS = 20 * 60_000;
-const SUBAGENT_REPEAT_COMPLETED_REPORT_MAX_CHARS = 12_000;
-const pendingSubagentWaitCounts = new Map<string, number>();
-const completedSubagentWaitCounts = new Map<string, number>();
+// The OpenCode MCP transport expires at 150 seconds. Leave room for IPC and serialization.
+const SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS = 30_000;
+const SUBAGENT_WAIT_MAX_TIMEOUT_MS = 60_000;
+const lastWait = new Map<string, { progress?: string; repeats: number }>();
+
+interface WaitRun {
+  runId: string;
+  status: string;
+  resultStatus?: string;
+  stoppedBy?: string;
+  closedAt?: string;
+  error?: string;
+  finalReport?: string;
+  progressEvents?: unknown[];
+  resultBundle?: { missingExpectedOutputIds?: string[] };
+  supervisor?: { recoveryAttempts?: number; state?: string; stalledReason?: string; lastMeaningfulProgressAt?: string };
+}
+
+// The full diagnostics remain available via subagent_get. Don't resend the
+// complete event history and inherited attachments on every poll.
+function waitSnapshot(run: WaitRun) {
+  const { runId, status, resultStatus, stoppedBy, closedAt, error, supervisor, progressEvents } = run;
+  if (status === 'done' || status === 'error') return run;
+  return { runId, status, resultStatus, stoppedBy, closedAt, error, supervisor, progressEvents: progressEvents?.slice(-3) };
+}
+
+function waitAdvice(run: WaitRun): string {
+  if (run.stoppedBy === 'parent') return 'Confirm the worker stopped. Review partial changes and finish the remaining approved work in the parent.';
+  if (run.supervisor?.state === 'likely_stuck' && run.supervisor.recoveryAttempts) return 'Check whether the same loop persists after redirection. If confirmed, stop this worker and verify it is inactive before taking over.';
+  if (run.stoppedBy || run.closedAt && run.resultStatus === 'interrupted') return 'This child was stopped. Respect the stop or limit. Do not resume or replace it automatically.';
+  if (run.status === 'error' || run.resultStatus && run.resultStatus !== 'success') {
+    return 'This assignment is unfinished. Inspect the error, changed files and partial results. Finish remaining approved work in the parent. Respect stops, limits, ownership and required review.';
+  }
+  if (run.status === 'done') return 'Verify the child result and finish the original task in the parent.';
+  if (run.supervisor?.state === 'blocked') return 'A child needs permission. Do not bypass it. Continue independent work only.';
+  if (run.supervisor?.state === 'likely_stuck' || run.supervisor?.state === 'stale') return 'Check current progress and diagnose the last action. Change approach. Do not duplicate a live writer or hand off the project again.';
+  const progress = run.supervisor?.lastMeaningfulProgressAt;
+  const previous = lastWait.get(run.runId);
+  const repeats = previous && previous.progress === progress ? previous.repeats + 1 : 0;
+  lastWait.set(run.runId, { progress, repeats });
+  if (repeats >= 2) return 'No new progress since the last two waits. Inspect fresh activity once. Do independent work or rely on completion relay instead of polling or launching a duplicate.';
+  return 'The child is still working. Continue independent work. Renew the wait only if the result is needed. A wait expiring is not a child failure.';
+}
 
 interface CameraSnapshotInput {
   nodeId?: string;
@@ -226,18 +264,6 @@ function formatNetworkError(error: unknown): string {
     return error.message;
   }
   return String(error);
-}
-
-function readStringProperty(value: unknown, key: string): string {
-  if (!value || typeof value !== 'object') return '';
-  const candidate = (value as Record<string, unknown>)[key];
-  return typeof candidate === 'string' ? candidate.trim() : '';
-}
-
-function truncateText(value: string, maxChars: number): string {
-  const normalized = String(value || '').trim();
-  if (normalized.length <= maxChars) return normalized;
-  return `${normalized.slice(0, maxChars)}…`;
 }
 
 function isRetriableConnectionError(error: unknown): boolean {
@@ -751,7 +777,7 @@ const builtins = createToolCatalog([
     {
       name: 'subagent_wait',
       description:
-        'Wait for a tracked subagent run to finish. This is a bounded join with a long default wait so the parent agent can use child results before synthesizing. If it returns completed=true, do not call it again for the same run; use the returned child result and answer. For unusually long child work, rely on completion relay or call subagent_get/subagent_list later.',
+        'Check a child for up to 60 seconds. A pending result is renewable. If terminal, check resultStatus and verify the evidence before claiming success.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -761,7 +787,7 @@ const builtins = createToolCatalog([
           },
           timeoutMs: {
             type: 'number',
-            description: 'Optional timeout in milliseconds. Defaults to 600000 and is capped at 1200000. Values below 60000 are raised to 60000 so the parent does not give up too quickly.',
+            description: 'Wait duration in milliseconds, default 30000, range 1000 to 60000. This does not limit child runtime.',
           },
           pollIntervalMs: {
             type: 'number',
@@ -892,7 +918,7 @@ const builtins = createToolCatalog([
           },
           timeoutMs: {
             type: 'number',
-            description: 'Optional timeout in milliseconds. Defaults to 600000 and is capped at 1200000.',
+            description: 'Wait duration in milliseconds, default 30000, range 1000 to 60000.',
           },
           pollIntervalMs: {
             type: 'number',
@@ -1520,7 +1546,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
 
     try {
       const requestedTimeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : SUBAGENT_WAIT_DEFAULT_TIMEOUT_MS;
-      const safeTimeoutMs = Math.max(60_000, Math.min(SUBAGENT_WAIT_MAX_TIMEOUT_MS, Math.round(requestedTimeoutMs)));
+      const safeTimeoutMs = Math.max(1_000, Math.min(SUBAGENT_WAIT_MAX_TIMEOUT_MS, Math.round(requestedTimeoutMs)));
       const response = await fetchNodeToolsApi('/subagents/wait', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1548,68 +1574,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
         };
       }
       const completed = result.completed === true;
-      if (!completed) {
-        const pendingWaitCount = pendingSubagentWaitCounts.get(runId) || 0;
-        pendingSubagentWaitCounts.set(runId, pendingWaitCount + 1);
-        completedSubagentWaitCounts.delete(runId);
-        if (pendingWaitCount > 0) {
-          return {
-            content: [{
-              type: 'text',
-              text: JSON.stringify({
-                completed: false,
-                waitedMs: typeof result.waitedMs === 'number' ? result.waitedMs : 0,
-                run: result.run ?? null,
-                repeatedWait: true,
-                answerNow: pendingWaitCount >= 2,
-                nextAction: pendingWaitCount >= 2
-                  ? 'Stop polling this subagent in this turn. Tell the user the child work is still running and that the relayed completion will appear when it finishes.'
-                  : 'The subagent is still running. Do other useful work, wait for a different child run, or wait once more later if a final synthesis depends on this result.',
-              }),
-            }],
-          };
-        }
-      } else {
-        pendingSubagentWaitCounts.delete(runId);
-        const completedWaitCount = completedSubagentWaitCounts.get(runId) || 0;
-        completedSubagentWaitCounts.set(runId, completedWaitCount + 1);
-        if (completedWaitCount > 0) {
-          const finalReport = truncateText(readStringProperty(result.run, 'finalReport'), SUBAGENT_REPEAT_COMPLETED_REPORT_MAX_CHARS);
-          const childStatus = readStringProperty(result.run, 'resultStatus') || readStringProperty(result.run, 'status') || 'completed';
-          return {
-            content: [{
-              type: 'text',
-              text: JSON.stringify({
-                completed: true,
-                waitedMs: typeof result.waitedMs === 'number' ? result.waitedMs : 0,
-                run: result.run ?? null,
-                repeatedWait: true,
-                answerNow: true,
-                status: childStatus,
-                finalReport,
-                nextAction: 'Do not call subagent_wait for this run again. Use this completed child result and produce the final answer now.',
-              }),
-            }],
-          };
-        }
-      }
-      return {
-        content: [{
-          type: 'text',
-          text: JSON.stringify({
-            completed,
-            waitedMs: typeof result.waitedMs === 'number' ? result.waitedMs : 0,
-            run: result.run ?? null,
-            answerNow: completed,
-            finalReport: completed
-              ? readStringProperty(result.run, 'finalReport')
-              : undefined,
-            nextAction: completed
-              ? 'The subagent is complete. Do not call subagent_wait for this run again; use this run data and produce the final answer.'
-              : 'The subagent is not complete yet. Continue other useful work or wait later with a short timeout if needed.',
-          }),
-        }],
-      };
+      const run = result.run as WaitRun;
+      return { content: [{ type: 'text', text: JSON.stringify({
+        completed, waitedMs: result.waitedMs ?? 0, run: waitSnapshot(run),
+        recommendedAction: result.recommendedAction,
+        answerNow: completed && run.status === 'done' && run.resultStatus === 'success',
+        nextAction: waitAdvice(run),
+      }) }] };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       return {
@@ -1873,25 +1844,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToo
             completed,
             mode: args.mode === 'any' ? 'any' : 'all',
             waitedMs: typeof result.waitedMs === 'number' ? result.waitedMs : 0,
-            runs: result.runs ?? [],
-            completedRuns,
-            pendingRuns,
-            staleRuns: result.staleRuns ?? [],
-            stuckRuns: result.stuckRuns ?? [],
-            failedRuns: result.failedRuns ?? [],
+            runs: (result.runs ?? []).map(waitSnapshot),
+            completedRuns: completedRuns.map(({ runId, status, resultStatus }: WaitRun) => ({ runId, status, resultStatus })),
+            pendingRuns: pendingRuns.map(({ runId, status }: WaitRun) => ({ runId, status })),
+            staleRuns: (result.staleRuns ?? []).map(runIdOf),
+            stuckRuns: (result.stuckRuns ?? []).map(runIdOf),
+            failedRuns: (result.failedRuns ?? []).map(runIdOf),
             completedRunIds: completedRuns.map(runIdOf).filter(Boolean),
             pendingRunIds: pendingRuns.map(runIdOf).filter(Boolean),
             recommendedAction: result.recommendedAction || (completed ? 'answer_now' : 'wait'),
-            answerNow: completed || result.recommendedAction === 'answer_now',
-            nextAction: completed || result.recommendedAction === 'answer_now'
-              ? 'The requested subagent wait condition is complete. Use the returned child results and synthesize now.'
-              : result.recommendedAction === 'recover_child'
-                ? 'At least one child needs recovery. Use subagent_diagnose, then subagent_recover with a focused prompt. Do not blind-poll.'
-                : result.recommendedAction === 'replace_child'
-                  ? 'At least one child should be replaced. Use subagent_replace with the original task and useful partial findings. Do not blind-poll.'
-                  : result.recommendedAction === 'synthesize_partial'
-                    ? 'A child has useful partial output but is not healthy. Synthesize from partial output or replace it if the missing work is critical.'
-                    : 'Some subagents are still running. Continue other useful work or wait later; do not repeat wait calls without doing something useful.',
+            answerNow: completed && completedRuns.every((run: WaitRun) => run.resultStatus === 'success'),
+            nextAction: (result.runs ?? []).map((run: WaitRun) => ({ runId: run.runId, advice: waitAdvice(run) })),
           }),
         }],
       };

@@ -1,3 +1,4 @@
+import { settingsModelLabel } from '@/lib/settings-model-label';
 import { BuildBudgetDefaults } from '@/components/build/BuildBudgetEditor';
 'use client';
 
@@ -1665,7 +1666,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [agentSubagentAutoRelayCompletions, setAgentSubagentAutoRelayCompletions] = useState(true);
   const [agentSubagentRunTimeoutSeconds, setAgentSubagentRunTimeoutSeconds] = useState('1200');
   const [agentSubagentDefaultMode, setAgentSubagentDefaultMode] = useState<'run' | 'session'>('run');
-  const [agentSubagentDefaultModelEnabled, setAgentSubagentDefaultModelEnabled] = useState(false);
+  const [childModelMode, setChildModelMode] = useState<'child' | 'parent' | 'fixed'>('child');
+  const agentSubagentDefaultModelEnabled = childModelMode === 'fixed';
   const [agentSubagentDefaultModelProvider, setAgentSubagentDefaultModelProvider] = useState<ProviderType>('anthropic');
   const [agentSubagentDefaultModelId, setAgentSubagentDefaultModelId] = useState(AGENT_FALLBACK_MODEL.model);
   const [agentSubagentDefaultModelBaseUrl, setAgentSubagentDefaultModelBaseUrl] = useState('');
@@ -1743,6 +1745,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [agentBuilderLoopEnabled, setAgentBuilderLoopEnabled] = useState(false);
   const [agentBuilderAlwaysOnEnabled, setAgentBuilderAlwaysOnEnabled] = useState(false);
   const [agentBuilderSubagentsEnabled, setAgentBuilderSubagentsEnabled] = useState(false);
+  const [builderUseParentModel, setBuilderUseParentModel] = useState(false);
   const [agentBuilderSubagentMaxChildren, setAgentBuilderSubagentMaxChildren] = useState('3');
   const [agentBuilderSubagentMaxDepth, setAgentBuilderSubagentMaxDepth] = useState('1');
   const [agentBuilderSubagentAllowedAgentIds, setAgentBuilderSubagentAllowedAgentIds] = useState('');
@@ -3936,7 +3939,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       try {
         await accomplish.setSelectedModel(newSelection);
         emitSelectedModelChanged(newSelection);
-        setModelStatusMessage(`Model updated to ${model.displayName}`);
+        setModelStatusMessage(`Model updated to ${settingsModelLabel(model)}`);
       } catch (err) {
         console.error('Failed to save model selection:', err);
         setSelectedModel(previousSelection);
@@ -4458,6 +4461,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         requiresApiKey: customProviderRequiresApiKey,
         baseUrl,
         models,
+        ...(editingCustomProviderId && { replaceModels: true }),
       });
       await refreshProviderCatalog();
       setCustomProviderStatus(`${name || id} provider saved.`);
@@ -6231,7 +6235,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     }
     const knownModel = modelProviders.flatMap((entry) => entry.models).find((entry) => entry.fullId === model.model);
     const providerLabel = getProviderDisplayName(model.provider);
-    return knownModel ? `${providerLabel}: ${knownModel.displayName}` : `${providerLabel}: ${model.model}`;
+    return knownModel ? `${providerLabel}: ${settingsModelLabel(knownModel)}` : `${providerLabel}: ${model.model}`;
   };
 
   const handleAgentModelProviderChange = (providerId: ProviderType) => {
@@ -6652,7 +6656,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     });
     setAgentSubagentAutoRelayCompletions(true);
     setAgentSubagentDefaultMode('run');
-    setAgentSubagentDefaultModelEnabled(false);
+    setChildModelMode('child');
     applyAgentSubagentDefaultModelForm(selectedModel ?? AGENT_FALLBACK_MODEL);
     setAgentSubagentInheritWorkingDirectory(true);
     setAgentSubagentInheritAttachedFiles(true);
@@ -6756,7 +6760,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     });
     setAgentSubagentAutoRelayCompletions(agent.subagentAutoRelayCompletions ?? true);
     setAgentSubagentDefaultMode(agent.subagentDefaultMode === 'session' ? 'session' : 'run');
-    setAgentSubagentDefaultModelEnabled(Boolean(agent.subagentDefaultModel));
+    setChildModelMode(agent.subagentUseParentModel ? 'parent' : agent.subagentDefaultModel ? 'fixed' : 'child');
     applyAgentSubagentDefaultModelForm(agent.subagentDefaultModel ?? selectedModel ?? AGENT_FALLBACK_MODEL);
     setAgentSubagentInheritWorkingDirectory(agent.subagentInheritWorkingDirectory ?? true);
     setAgentSubagentInheritAttachedFiles(agent.subagentInheritAttachedFiles ?? true);
@@ -7107,6 +7111,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         subagentMaxDepth: subagentMaxDepthValue,
         subagentAllowedAgentIds,
         subagentAutoRelayCompletions: agentSubagentAutoRelayCompletions,
+        subagentUseParentModel: childModelMode === 'parent',
         subagentDefaultModel,
         subagentRunTimeoutMs: subagentRunTimeoutSecondsValue * 1000,
         subagentDefaultMode: agentSubagentDefaultMode,
@@ -7236,6 +7241,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     setAgentBuilderLoopEnabled(false);
     setAgentBuilderAlwaysOnEnabled(false);
     setAgentBuilderSubagentsEnabled(false);
+    setBuilderUseParentModel(false);
     setAgentBuilderAvatar(undefined);
     setAgentBuilderAvatarColor(undefined);
     setAgentBuilderAvatarImageDataUrl(undefined);
@@ -7292,6 +7298,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     setAgentBuilderLoopEnabled(Boolean(agent.agenticLoopEnabled));
     setAgentBuilderAlwaysOnEnabled(agent.alwaysOnEnabled === true);
     setAgentBuilderSubagentsEnabled(Boolean(agent.subagentsEnabled));
+    setBuilderUseParentModel(Boolean(agent.subagentUseParentModel));
     setAgentBuilderAvatar(agent.avatar);
     setAgentBuilderAvatarColor(agent.avatarColor);
     setAgentBuilderAvatarImageDataUrl(agent.avatarImageDataUrl);
@@ -7440,7 +7447,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       subagentMaxDepth: subagentMaxDepthValue,
       subagentAllowedAgentIds,
       subagentAutoRelayCompletions: sourceAgent?.subagentAutoRelayCompletions ?? true,
-      subagentDefaultModel: sourceAgent?.subagentDefaultModel ?? null,
+      subagentUseParentModel: builderUseParentModel,
+      subagentDefaultModel: builderUseParentModel ? null : sourceAgent?.subagentDefaultModel ?? null,
       subagentRunTimeoutMs: sourceAgent?.subagentRunTimeoutMs ?? (20 * 60 * 1000),
       subagentDefaultMode: sourceAgent?.subagentDefaultMode ?? 'run',
       subagentInheritWorkingDirectory: sourceAgent?.subagentInheritWorkingDirectory ?? true,
@@ -9948,7 +9956,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                                   key={model.fullId}
                                   value={model.fullId}
                                 >
-                                  {model.displayName} · {isPlan(provider.id) ? (provider.id === 'chatgpt-plan' ? 'ChatGPT subscription' : 'Gemini subscription') : provider.requiresApiKey ? 'API key' : provider.name}{!hasApiKey ? ' (No API key)' : ''}
+                                  {settingsModelLabel(model)} · {isPlan(provider.id) ? (provider.id === 'chatgpt-plan' ? 'ChatGPT subscription' : 'Gemini subscription') : provider.requiresApiKey ? 'API key' : provider.name}{!hasApiKey ? ' (No API key)' : ''}
                                 </option>
                               ))}
                             </optgroup>
@@ -10086,7 +10094,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                       >
                         {ollamaModels.map((model) => (
                           <option key={model.id} value={model.id}>
-                            {model.displayName} ({formatBytes(model.size)})
+                            {settingsModelLabel(model)} ({formatBytes(model.size)})
                           </option>
                         ))}
                       </select>
@@ -10247,7 +10255,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                               <ModelContextLimitRow
                                 key={model.fullId}
                                 fullId={model.fullId}
-                                displayName={model.displayName}
+                                displayName={settingsModelLabel(model)}
                                 defaultLimit={defaultLimit}
                                 effective={effective}
                                 overridden={typeof override === 'number'}
@@ -10762,7 +10770,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                               key={model.fullId}
                               className="rounded bg-muted px-2 py-1 text-[11px] text-muted-foreground"
                             >
-                              {model.displayName}
+                              {settingsModelLabel(model)}
                             </span>
                           ))}
                         </div>
@@ -13739,7 +13747,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                                 >
                                   {(modelProviders.find((entry) => entry.id === agentModelProvider)?.models ?? []).map((model) => (
                                     <option key={model.fullId} value={model.fullId}>
-                                      {model.displayName}
+                                      {settingsModelLabel(model)}
                                     </option>
                                   ))}
                                 </select>
@@ -13774,7 +13782,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                                     >
                                       {ollamaModels.map((model) => (
                                         <option key={model.id} value={model.id}>
-                                          {model.displayName}
+                                          {settingsModelLabel(model)}
                                         </option>
                                       ))}
                                     </select>
@@ -13958,31 +13966,31 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                               </div>
                             </div>
                             <div className="grid gap-2 rounded-md border border-border/50 bg-muted/20 px-3 py-3">
-                              <div className="flex items-center justify-between">
-                                <label className="text-xs text-muted-foreground">
-                                  Default subagent model
-                                  <InfoTip text="Optional default model override for child agents spawned by this parent agent. Leave disabled to let child agents use their usual model routing." />
-                                </label>
-                                <label className="flex items-center gap-2 text-xs text-foreground">
-                                  <input
-                                    type="checkbox"
-                                    checked={agentSubagentDefaultModelEnabled}
-                                    onChange={(e) => {
-                                        const enabled = e.target.checked;
-                                        setAgentSubagentDefaultModelEnabled(enabled);
-                                        if (enabled && !readAgentSubagentTextFields().defaultModelId.trim()) {
-                                          applyAgentSubagentDefaultModelForm(selectedModel ?? AGENT_FALLBACK_MODEL);
-                                        }
-                                    }}
-                                  />
-                                  Override child model
-                                </label>
-                              </div>
-                              {!agentSubagentDefaultModelEnabled && (
-                                <p className="text-xs text-muted-foreground">
-                                  Using each child agent&apos;s normal model routing.
-                                </p>
-                              )}
+                              <label className="grid gap-1 text-xs text-muted-foreground">
+                                Default subagent model
+                                <select
+                                  value={childModelMode}
+                                  className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+                                  onChange={event => {
+                                    const mode = event.target.value as typeof childModelMode;
+                                    setChildModelMode(mode);
+                                    if (mode === 'fixed' && !readAgentSubagentTextFields().defaultModelId.trim()) {
+                                      applyAgentSubagentDefaultModelForm(selectedModel ?? AGENT_FALLBACK_MODEL);
+                                    }
+                                  }}
+                                >
+                                  <option value="child">Use each child agent's model</option>
+                                  <option value="parent">Use parent agent's model</option>
+                                  <option value="fixed">Override child model</option>
+                                </select>
+                              </label>
+                              <p className="text-xs text-muted-foreground">
+                                {childModelMode === 'parent'
+                                  ? 'Subagents follow the model used by the parent task, even when a different model is requested.'
+                                  : childModelMode === 'fixed'
+                                    ? 'Use the model below unless the task requests another model.'
+                                    : 'Each child uses its own settings unless the task requests another model.'}
+                              </p>
                               {agentSubagentDefaultModelEnabled && (
                                 <div className="grid gap-3">
                                   <div className="grid gap-1">
@@ -14019,7 +14027,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                                       >
                                         {(modelProviders.find((entry) => entry.id === agentSubagentDefaultModelProvider)?.models ?? []).map((model) => (
                                           <option key={model.fullId} value={model.fullId}>
-                                            {model.displayName}
+                                            {settingsModelLabel(model)}
                                           </option>
                                         ))}
                                       </select>
@@ -14052,7 +14060,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                                           >
                                             {ollamaModels.map((model) => (
                                               <option key={model.id} value={model.id}>
-                                                {model.displayName}
+                                                {settingsModelLabel(model)}
                                               </option>
                                             ))}
                                           </select>
@@ -15430,7 +15438,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                                 >
                                   {(modelProviders.find((entry) => entry.id === agentBuilderModelProvider)?.models ?? []).map((model) => (
                                     <option key={model.fullId} value={model.fullId}>
-                                      {model.displayName}
+                                      {settingsModelLabel(model)}
                                     </option>
                                   ))}
                                 </select>
@@ -15462,7 +15470,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                                     >
                                       {ollamaModels.map((model) => (
                                         <option key={model.id} value={model.id}>
-                                          {model.displayName}
+                                          {settingsModelLabel(model)}
                                         </option>
                                       ))}
                                     </select>
@@ -15647,6 +15655,11 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                         </label>
                         {agentBuilderSubagentsEnabled ? (
                           <div className="grid gap-3 sm:grid-cols-2">
+                            <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                              <input type="checkbox" checked={builderUseParentModel}
+                                onChange={event => setBuilderUseParentModel(event.target.checked)} />
+                              Use parent agent's model
+                            </label>
                             <div className="grid gap-1">
                               <label className="text-xs text-muted-foreground">Max child agents</label>
                               <input
@@ -15954,7 +15967,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                         >
                           {(modelProviders.find((entry) => entry.id === skillAssistantModelProvider)?.models ?? []).map((model) => (
                             <option key={model.fullId} value={model.fullId}>
-                              {model.displayName}
+                              {settingsModelLabel(model)}
                             </option>
                           ))}
                         </select>
@@ -15986,7 +15999,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
                           >
                             {ollamaModels.map((model) => (
                               <option key={model.id} value={model.id}>
-                                {model.displayName}
+                                {settingsModelLabel(model)}
                               </option>
                             ))}
                           </select>

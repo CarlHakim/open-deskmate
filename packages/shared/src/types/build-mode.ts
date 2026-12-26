@@ -181,6 +181,11 @@ export interface BuildScopeInspection {
   }>;
 }
 
+export interface BuildInputMatches {
+  complete: boolean;
+  matches: Record<string, string[]>;
+}
+
 export interface BuildScopeRecord {
   /** Exact files the user approved for changes. Missing on legacy or open edit scopes. */
   editPaths?: string[];

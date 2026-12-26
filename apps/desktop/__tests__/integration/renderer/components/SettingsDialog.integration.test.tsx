@@ -378,6 +378,20 @@ describe('SettingsDialog Integration', () => {
       render(<SettingsDialog {...defaultProps} initialSectionQuery="Agents" />);
     });
 
+    it('saves parent model routing without a fixed child model', async () => {
+      fireEvent.click(await screen.findByText('Researcher'));
+      fireEvent.click(screen.getByText('Edit agent'));
+      fireEvent.click(within(screen.getByRole('group', { name: 'Agent settings' })).getByText('Tools & access'));
+      fireEvent.click(screen.getByLabelText(/Enable subagents/i));
+      const routing = screen.getByLabelText('Default subagent model');
+      expect(routing).toHaveValue('child');
+      fireEvent.change(routing, { target: { value: 'parent' } });
+      fireEvent.click(screen.getByText('Save agent'));
+      await waitFor(() => expect(upsertAgent).toHaveBeenCalledWith(expect.objectContaining({
+        id: 'atlas', subagentUseParentModel: true, subagentDefaultModel: null,
+      })));
+    });
+
     it('browses profiles without activating them and retains draft fields across tabs', async () => {
       const search = await screen.findByPlaceholderText('Search agents');
       await screen.findByText('Researcher');
@@ -961,6 +975,46 @@ describe('SettingsDialog Integration', () => {
         ).toBeGreaterThan(0);
       });
       expect(mockUpsertCustomModelProvider).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes identical display names by provider model ID', async () => {
+      const provider: ProviderConfig = {
+        id: 'example', name: 'Example endpoint', requiresApiKey: false, baseUrl: 'https://example.com/v1',
+        models: ['deepseek-flash', 'DeepSeek-V4.1-Flash-1214'].map(id =>
+          ({ id, displayName: 'DeepSeek-V4.1-Flash-1214', provider: 'example', fullId: 'example/' + id })),
+      };
+      mockListModelProviders.mockResolvedValue([...DEFAULT_PROVIDERS, provider]);
+      mockListCustomModelProviders.mockResolvedValue([provider]);
+      renderSettings(<SettingsDialog {...defaultProps} />);
+      const section = within(await getCustomProvidersSection());
+      expect(section.getByText('DeepSeek-V4.1-Flash-1214 (deepseek-flash)')).toBeVisible();
+      expect(section.getByText('DeepSeek-V4.1-Flash-1214')).toBeVisible();
+    });
+
+    it('saves the edited model list and reopens without deleted rows', async () => {
+      let provider: ProviderConfig = {
+        id: 'example', name: 'Example endpoint', requiresApiKey: false, baseUrl: 'https://example.com/v1',
+        models: ['keep', 'discard'].map(id => ({ id, displayName: id, provider: 'example', fullId: 'example/' + id })),
+      };
+      mockListModelProviders.mockImplementation(async () => [...DEFAULT_PROVIDERS, provider]);
+      mockListCustomModelProviders.mockImplementation(async () => [provider]);
+      mockUpsertCustomModelProvider.mockImplementation(async (input: ProviderConfig) => (provider = input));
+      renderSettings(<SettingsDialog {...defaultProps} />);
+      const section = within(await getCustomProvidersSection());
+      const edit = () => fireEvent.click(section.getByRole('button', { name: 'Edit' }));
+      const rows = () => section.getByPlaceholderText(/chat-model\|Chat Model\|128000/i) as HTMLTextAreaElement;
+      edit();
+      expect(rows().value).toContain('discard');
+      fireEvent.change(rows(), { target: { value: rows().value.split('\n')[0] } });
+      fireEvent.blur(rows());
+      fireEvent.click(section.getByRole('button', { name: 'Update provider' }));
+      await waitFor(() => expect(mockUpsertCustomModelProvider).toHaveBeenCalledWith(
+        expect.objectContaining({ replaceModels: true, models: [expect.objectContaining({ id: 'keep' })] })));
+      await waitFor(() => expect(section.getByRole('button', { name: 'Cancel edit' })).toBeEnabled());
+      fireEvent.click(section.getByRole('button', { name: 'Cancel edit' }));
+      edit();
+      expect(rows().value).toContain('keep');
+      expect(rows().value).not.toContain('discard');
     });
 
     it('should load existing custom provider into edit form and support delete', async () => {

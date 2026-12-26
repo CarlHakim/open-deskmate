@@ -140,19 +140,23 @@ function comparableSharedContext(value: SubagentRunRecord['sharedContext'] | und
 }
 
 function detectRepeatedTool(events: SubagentProgressEvent[]): { toolName?: string; count: number } {
+  let signature: string | undefined;
   let toolName: string | undefined;
   let count = 0;
-  for (let i = events.length - 1; i >= 0; i -= 1) {
+  for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
-    if (!event || event.type !== 'tool' || event.status !== 'success') continue;
-    const currentTool = event.toolName || event.title || 'tool';
-    if (!toolName) {
-      toolName = currentTool;
-      count = 1;
+    if (event.type !== 'tool') {
+      if (isMeaningfulProgress(event)) break;
       continue;
     }
-    if (currentTool !== toolName) break;
-    count += 1;
+    if (event.status === 'running' || event.status === 'pending') continue;
+    const key = event.metadata?.operationDigest;
+    // Never infer a loop from the name or a truncated output preview alone.
+    if (typeof key !== 'string' || (signature && signature !== key)) break;
+    if (event.status === 'success' && /^(edit|write|apply_patch|multiedit)$/i.test(event.toolName || '')) break;
+    signature = key;
+    toolName = event.toolName;
+    count++;
   }
   return { toolName, count };
 }
@@ -165,10 +169,12 @@ function detectRepeatedSourceFailure(events: SubagentProgressEvent[]): {
   count: number;
   example?: string;
 } {
-  const failureEvents = [...events]
-    .reverse()
-    .filter((event) => event.failureKind || event.httpStatus || event.domain || event.sourceUrl)
-    .slice(0, 12);
+  const failureEvents: SubagentProgressEvent[] = [];
+  for (const event of [...events].reverse()) {
+    if ((event.domain || event.sourceUrl) && (event.failureKind || (event.httpStatus ?? 0) >= 400)) failureEvents.push(event);
+    else if (isMeaningfulProgress(event)) break;
+    if (failureEvents.length >= 12) break;
+  }
   const groups = new Map<string, {
     domain?: string;
     sourceUrl?: string;
@@ -251,14 +257,15 @@ function computeSupervisor(
   const currentTime = Date.now();
   if ((run.status === 'accepted' || run.status === 'running') && (run.lifecycle === 'queued' || run.lifecycle === 'starting')) return { state: 'queued', recommendedAction: 'wait', recoveryEligible: false };
   const lastProgress = latestProgressAt(events);
-  const lastMeaningful = latestMeaningfulProgressAt(events) || run.updatedAt || run.createdAt;
+  const lastMeaningful = latestMeaningfulProgressAt(events) || run.startedAt || run.lastResumedAt || run.createdAt;
   const lastMeaningfulMs = Date.parse(lastMeaningful);
   const recoveryAttempts = countRecoveryAttempts(run);
   const lastRecovery = [...(run.recoveryHistory || [])]
     .reverse()
     .find((entry) => entry.action === 'resume' || entry.action === 'retry');
   const lastRecoveryMs = lastRecovery?.startedAt ? Date.parse(lastRecovery.startedAt) : NaN;
-  const blockedEvent = [...events].reverse().find((event) => event.type === 'blocked' && event.status !== 'success');
+  const latestSignal = [...events].reverse().find(isMeaningfulProgress);
+  const blockedEvent = latestSignal?.type === 'blocked' && latestSignal.status !== 'success' ? latestSignal : undefined;
   const repeatedTool = detectRepeatedTool(events);
   const repeatedSource = detectRepeatedSourceFailure(events);
   const runTimeoutMs = run.executionPolicy?.runTimeoutMs;
@@ -267,8 +274,15 @@ function computeSupervisor(
   if (run.replacedByRunId) {
     return { state: 'replaced', recommendedAction: 'wait', recoveryEligible: false };
   }
-  if (run.status === 'error') {
-    return { state: 'failed', recommendedAction: run.resultBundle?.partialReport ? 'synthesize_partial' : 'replace_child', recoveryEligible: true };
+  if (run.stoppedBy || run.closedAt && run.resultStatus === 'interrupted') {
+    return { state: run.stoppedBy === 'limit' && run.limitReached?.includes('runtime') ? 'timed_out' : 'cancelled',
+      recommendedAction: 'wait', recoveryEligible: false };
+  }
+  if (run.resultStatus === 'interrupted') {
+    return { state: 'interrupted', recommendedAction: 'synthesize_partial', recoveryEligible: !run.closedAt };
+  }
+  if (run.status === 'error' || run.resultStatus === 'error') {
+    return { state: 'failed', recommendedAction: run.inheritedContext?.buildMode || run.resultBundle?.partialReport ? 'synthesize_partial' : 'replace_child', recoveryEligible: true };
   }
   if (run.status === 'done') {
     if (run.resultBundle?.missingExpectedOutputIds?.length) {
@@ -276,10 +290,10 @@ function computeSupervisor(
     }
     return { state: 'complete', recommendedAction: 'answer_now', recoveryEligible: false };
   }
-  if (runTimeoutMs && ageMs >= runTimeoutMs) {
+  if (run.executionPolicy?.limitAction !== 'notify' && runTimeoutMs && ageMs >= runTimeoutMs) {
     return {
       state: 'timed_out',
-      recommendedAction: run.resultBundle?.partialReport ? 'synthesize_partial' : 'replace_child',
+      recommendedAction: run.inheritedContext?.buildMode || run.resultBundle?.partialReport ? 'synthesize_partial' : 'replace_child',
       staleReason: `Child exceeded its ${Math.round(runTimeoutMs / 1000)} second timeout.`,
       recoveryEligible: true,
     };
@@ -290,9 +304,9 @@ function computeSupervisor(
   if (blockedEvent) {
     return {
       state: 'blocked',
-      recommendedAction: recoveryAttempts >= 2 ? 'replace_child' : 'recover_child',
+      recommendedAction: 'wait',
       blockedReason: blockedEvent.detail || blockedEvent.title || 'Child is waiting on a permission or tool block.',
-      recoveryEligible: true,
+      recoveryEligible: false,
     };
   }
   if (repeatedSource.count >= 2) {
@@ -301,7 +315,7 @@ function computeSupervisor(
     const kind = repeatedSource.failureKind ? ` ${repeatedSource.failureKind}` : '';
     return {
       state: 'likely_stuck',
-      recommendedAction: recoveryAttempts >= 2 ? 'replace_child' : 'recover_child',
+      recommendedAction: run.inheritedContext?.buildMode && recoveryAttempts ? 'synthesize_partial' : recoveryAttempts >= 2 ? 'replace_child' : 'recover_child',
       stuckReason: `Repeated blocked source ${sourceLabel}${status}${kind} ${repeatedSource.count} times. Switch source type instead of retrying.`,
       blockedSourceDomain: repeatedSource.domain,
       blockedSourceUrl: repeatedSource.sourceUrl,
@@ -314,8 +328,8 @@ function computeSupervisor(
   if (repeatedTool.count >= REPEATED_TOOL_STUCK_COUNT) {
     return {
       state: 'likely_stuck',
-      recommendedAction: recoveryAttempts >= 2 ? 'replace_child' : 'recover_child',
-      stuckReason: `Repeated ${repeatedTool.toolName || 'the same tool'} ${repeatedTool.count} times without new useful output.`,
+      recommendedAction: run.inheritedContext?.buildMode && recoveryAttempts ? 'synthesize_partial' : recoveryAttempts >= 2 ? 'replace_child' : 'recover_child',
+      stuckReason: `Repeated ${repeatedTool.toolName || 'the same tool'} ${repeatedTool.count} times with identical input and output. Inspect the result and change approach instead of repeating it.`,
       repeatedToolName: repeatedTool.toolName,
       repeatedToolCount: repeatedTool.count,
       recoveryEligible: true,
@@ -324,7 +338,7 @@ function computeSupervisor(
   if (Number.isFinite(lastMeaningfulMs) && currentTime - lastMeaningfulMs >= STALE_AFTER_MS) {
     return {
       state: 'stale',
-      recommendedAction: recoveryAttempts >= 2 ? 'replace_child' : 'recover_child',
+      recommendedAction: run.inheritedContext?.buildMode && recoveryAttempts ? 'synthesize_partial' : recoveryAttempts >= 2 ? 'replace_child' : 'recover_child',
       staleReason: `No meaningful child progress for more than ${Math.round(STALE_AFTER_MS / 60_000)} minutes.`,
       recoveryEligible: true,
     };
@@ -342,6 +356,7 @@ function subagentStateActivityKind(state?: SubagentSupervisorRunState): TaskActi
   if (state === 'stale') return 'subagent_stale';
   if (state === 'likely_stuck') return 'subagent_stuck';
   if (state === 'replaced') return 'subagent_replaced';
+  if (state === 'cancelled' || state === 'interrupted') return 'subagent_progress';
   if (state === 'complete') return 'subagent_completed';
   if (state === 'failed' || state === 'timed_out') return 'subagent_failed';
   return null;
@@ -358,7 +373,7 @@ function emitSubagentStateActivity(run: SubagentRunRecord, previousState?: Subag
     taskId: run.parentTaskId,
     agentId: run.parentAgentId,
     kind,
-    title: state === 'likely_stuck'
+    title: state === 'cancelled' ? 'Subagent cancelled' : state === 'interrupted' ? 'Subagent interrupted' : state === 'timed_out' ? 'Subagent timed out' : state === 'likely_stuck'
       ? 'Subagent appears stuck'
       : state === 'stale'
         ? 'Subagent is stale'
@@ -369,7 +384,7 @@ function emitSubagentStateActivity(run: SubagentRunRecord, previousState?: Subag
             : 'Subagent failed',
     detail: reason,
     timestamp: nowIso(),
-    status: state === 'complete' ? 'success' : state === 'replaced' || state === 'stale' ? 'warning' : 'error',
+    status: state === 'complete' ? 'success' : state === 'replaced' || state === 'stale' || state === 'cancelled' || state === 'interrupted' ? 'warning' : 'error',
     subagentRunId: run.runId,
     subagentTaskId: run.childTaskId,
     parentTaskId: run.parentTaskId,
@@ -391,15 +406,29 @@ export function syncSubagentRunSupervisor(runId: string): SubagentRunRecord | un
       }) || run;
     }
   }
-  const childEvents = (childTask?.activity || [])
-    .map((event) => mapTaskActivityToProgress(run, event))
+  const seen = new Set(run.progressEvents?.map(event => event.id));
+  const childEvents = (childTask?.activity || []).slice(-MAX_PROGRESS_EVENTS)
+    .filter(event => !seen.has('taskact_' + event.id))
+    .map(event => mapTaskActivityToProgress(run, event))
     .filter(Boolean) as SubagentProgressEvent[];
+  if (childEvents.length && childTask) {
+    const messages = new Map(childTask.messages.map(message => [message.id, message]));
+    for (const event of childEvents) {
+      if (event.type !== 'tool' || !event.messageId || event.status === 'running') continue;
+      const message = messages.get(event.messageId);
+      if (message?.toolInput === undefined) continue;
+      const operationDigest = crypto.createHash('sha256')
+        .update(JSON.stringify([event.toolName, message.toolInput, event.status, message.content])).digest('hex');
+      event.metadata = { ...event.metadata, operationDigest };
+    }
+  }
   const progressEvents = mergeProgressEvents(run.progressEvents, childEvents);
+  const currentEvents = run.lastResumedAt ? progressEvents.filter(event => event.timestamp >= run.lastResumedAt!) : progressEvents;
   const inferredResultBundle = inferResultBundle(run, progressEvents);
   const resultBundle = resultBundleChanged(run.resultBundle, inferredResultBundle)
     ? inferredResultBundle
     : run.resultBundle;
-  const supervisor = computeSupervisor({ ...run, resultBundle }, progressEvents);
+  const supervisor = computeSupervisor({ ...run, resultBundle }, currentEvents);
   const nextSupervisor = {
     ...(run.supervisor || {}),
     state: supervisor.state,
@@ -408,7 +437,7 @@ export function syncSubagentRunSupervisor(runId: string): SubagentRunRecord | un
     sessionKey: run.childSessionKey,
     heartbeatAt: latestProgressAt(progressEvents) || run.updatedAt,
     lastProgressAt: latestProgressAt(progressEvents),
-    lastMeaningfulProgressAt: latestMeaningfulProgressAt(progressEvents),
+    lastMeaningfulProgressAt: latestMeaningfulProgressAt(currentEvents),
     staleReason: supervisor.staleReason,
     stuckReason: supervisor.stuckReason,
     blockedReason: supervisor.blockedReason,

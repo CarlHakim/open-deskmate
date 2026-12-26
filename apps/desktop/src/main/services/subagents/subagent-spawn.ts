@@ -12,10 +12,11 @@ import { getAgent, listAgents } from '../../store/agents';
 import { getOllamaConfig } from '../../store/appSettings';
 import { getGatewaySessionByTaskId, patchGatewaySession, upsertGatewaySession } from '../../store/gatewaySessions';
 import { getTask } from '../../store/taskHistory';
+import { buildRoutingReason } from './build-delegation';
 import { countActiveSubagentRuns, getSubagentRun, listSubagentRuns, patchSubagentRun, registerSubagentRun } from '../../store/subagentRegistry';
-import { setTaskModelOverride } from '../../store/taskModelOverrides';
+import { clearTaskModelOverride, setTaskModelOverride } from '../../store/taskModelOverrides';
 import { hasActiveAgentEngineTask, injectAgentEngineTaskMessage, isAgentEngineTaskQueued, resolveAgentEngineKnownSessionId, resumeAgentEngineTask, startAgentEngineTask } from '../../runtime/agent-engine';
-import { resolveSelectedModelForAgent } from '../agent-context';
+import { resolveSelectedModelForAgent, resolveSelectedModelForTask } from '../agent-context';
 import {
   filterToolsetIdsForOllamaToolMode,
   mergeToolsetIds,
@@ -363,7 +364,7 @@ function findReusableSessionRun(params: {
     run.mode === 'session'
     && !run.assignment
     && (run.status === 'done' || run.status === 'error')
-    && !run.archivedAt && !run.closedAt
+    && !run.archivedAt && !run.closedAt && !run.stoppedBy && !run.parentTakeover
     && !run.pendingAssignment
     && !run.dependsOnRunIds?.length
     && !siblings.some(other => other.dependsOnRunIds?.includes(run.runId))
@@ -428,19 +429,19 @@ export function attachTrackedSubagentCompletion(params: {
   void params.completion
     .then(async (completion) => {
       const current = getSubagentRun(params.runId);
-      if (!current || current.closedAt || current.lastResumedAt !== trackedGeneration) return;
-      const sessionId = completion.sessionId || current?.sessionId;
+      if (!current || current.closedAt || current.stoppedBy || current.lastResumedAt !== trackedGeneration) return;
+      const sessionId = completion.sessionId || resolveAgentEngineKnownSessionId(current.childTaskId, current.childAgentId, current.sessionId);
       const completedAt = new Date().toISOString();
       const report = await waitForChildAssistantReport(current.childTaskId, current.childAgentId, current.lastResumedAt || current.createdAt);
-      if (getSubagentRun(params.runId)?.lastResumedAt !== trackedGeneration || getSubagentRun(params.runId)?.closedAt) return;
+      if (getSubagentRun(params.runId)?.lastResumedAt !== trackedGeneration || getSubagentRun(params.runId)?.closedAt || getSubagentRun(params.runId)?.stoppedBy) return;
       const finalBuildHandoff = current.buildHandoff ? await generateSubagentBuildHandoffBundle(current, 'Final child change review') : undefined;
-      if (getSubagentRun(params.runId)?.lastResumedAt !== trackedGeneration || getSubagentRun(params.runId)?.closedAt) return;
+      if (getSubagentRun(params.runId)?.lastResumedAt !== trackedGeneration || getSubagentRun(params.runId)?.closedAt || getSubagentRun(params.runId)?.stoppedBy) return;
       const stored = report
         ? truncateSubagentReport(report, SUBAGENT_REPORT_STORE_MAX_CHARS)
         : null;
       const evidence = current.expectedOutputs?.length ? await verifySubagentOutputs(current, report,
         getTask(current.childTaskId, current.childAgentId)?.messages ?? [], completedAt) : undefined;
-      if (getSubagentRun(params.runId)?.lastResumedAt !== trackedGeneration || getSubagentRun(params.runId)?.closedAt) return;
+      if (getSubagentRun(params.runId)?.lastResumedAt !== trackedGeneration || getSubagentRun(params.runId)?.closedAt || getSubagentRun(params.runId)?.stoppedBy) return;
       const missing = evidence?.missingExpectedOutputIds ?? [];
       const unexpected = finalBuildHandoff?.unassignedChangedPaths ?? [];
       const needsOwnershipReview = !!current.ownedPaths?.length && !!current.inheritedContext?.buildMode && !finalBuildHandoff?.baselineAvailable;
@@ -490,7 +491,7 @@ export function attachTrackedSubagentCompletion(params: {
       }
     })
     .catch((error) => {
-      if (getSubagentRun(params.runId)?.lastResumedAt !== trackedGeneration || getSubagentRun(params.runId)?.closedAt) return;
+      if (getSubagentRun(params.runId)?.lastResumedAt !== trackedGeneration || getSubagentRun(params.runId)?.closedAt || getSubagentRun(params.runId)?.stoppedBy) return;
       const next = patchSubagentRun(params.runId, {
         lifecycle: 'finished',
         resultDelivery: { state: 'ready', updatedAt: new Date().toISOString() },
@@ -526,7 +527,13 @@ export async function spawnSubagent(
     return { status: 'forbidden', error: 'Subagents are disabled for this agent.' };
   }
   const parentTask = getTask(context.parentTaskId, context.parentAgentId);
-  const requestedModel = (request.model as SelectedModel | null | undefined) ?? parentAgent.subagentDefaultModel ?? null;
+  // Resolve at dispatch so a temporary parent override also reaches nested and queued children.
+  const requestedModel = parentAgent.subagentUseParentModel
+    ? resolveSelectedModelForTask(context.parentTaskId, context.parentAgentId)
+    : request.model ?? parentAgent.subagentDefaultModel ?? null;
+  if (parentAgent.subagentUseParentModel && !requestedModel) {
+    return { status: 'direct', routingReason: 'Parent model unavailable. Keep this work in the parent instead of switching models.' };
+  }
   let resolvedTarget = resolveTargetAgentId(request.targetAgentId, context.parentAgentId);
   let routingReason: string | undefined;
   if (request.assignment) {
@@ -620,6 +627,12 @@ export async function spawnSubagent(
     baseInheritedContext = { ...baseInheritedContext, attachedFiles: assignedAttachments(request.assignment, baseInheritedContext.attachedFiles, baseInheritedContext.workingDirectory) };
   } catch (error) { return { status: 'forbidden', error: String(error) }; }
   const ownedPaths = normalizeOwnedPaths(request.ownedPaths);
+  if (parentTask?.buildMode && !queuedRun) {
+    const peers = listSubagentRuns(context.parentTaskId, { includeArchived: true })
+      .filter(run => run.parentBuildRequestId === parentTask.buildRequestId);
+    const reason = buildRoutingReason(request, ownedPaths, peers);
+    if (reason) return { status: 'direct', routingReason: reason };
+  }
   const dependencies = normalizePrerequisites(request.dependsOnRunIds);
   const contextRunIds = assignmentContextIds(request.assignment, dependencies);
   if (contextRunIds?.some(id => getSubagentRun(id)?.parentTaskId !== context.parentTaskId)) return { status: 'forbidden', error: 'The requested context must come from sibling runs of this task.' };
@@ -633,6 +646,7 @@ export async function spawnSubagent(
     }
     const now = new Date().toISOString();
     const queued: SubagentRunRecord = {
+      parentBuildRequestId: parentTask?.buildRequestId,
       runId: 'subrun_' + crypto.randomUUID(), childTaskId: 'subtask_' + crypto.randomUUID(),
       childSessionKey: 'agent:' + targetAgentId + ':subagent:' + crypto.randomUUID(),
       parentTaskId: context.parentTaskId, parentAgentId: context.parentAgentId, parentRunId: context.parentRunId,
@@ -696,8 +710,11 @@ export async function spawnSubagent(
       const reuseCount = (current.reuseCount ?? 0) + 1;
       if (requestedModel) {
         setTaskModelOverride(existingRun.childTaskId, requestedModel);
+      } else {
+        clearTaskModelOverride(existingRun.childTaskId);
       }
       patchSubagentRun(existingRun.runId, {
+        parentBuildRequestId: parentTask?.buildRequestId,
         expectedOutputBaselines,
         resultBundle: undefined,
         ownedPaths,
@@ -839,6 +856,7 @@ export async function spawnSubagent(
   const createdAt = new Date().toISOString();
   const expectedOutputBaselines = await captureOutputBaselines(request.expectedOutputs, inheritedContext.workingDirectory);
   const record: SubagentRunRecord = {
+    parentBuildRequestId: parentTask?.buildRequestId,
     assignment: request.assignment, routingReason,
     expectedOutputBaselines,
     dependsOnRunIds: dependencies,

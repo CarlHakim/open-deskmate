@@ -77,6 +77,7 @@ export interface AgentConfig {
   subagentAllowedAgentIds?: string[];
   subagentAutoRelayCompletions?: boolean;
   subagentDefaultModel?: SelectedModel | null;
+  subagentUseParentModel?: boolean;
   subagentRunTimeoutMs?: number;
   subagentDefaultMode?: SubagentSpawnMode;
   subagentInheritWorkingDirectory?: boolean;
@@ -127,6 +128,7 @@ export interface AgentProfile {
   subagentAllowedAgentIds?: string[];
   subagentAutoRelayCompletions?: boolean;
   subagentDefaultModel?: SelectedModel;
+  subagentUseParentModel?: boolean;
   subagentRunTimeoutMs?: number;
   subagentDefaultMode?: SubagentSpawnMode;
   subagentInheritWorkingDirectory?: boolean;

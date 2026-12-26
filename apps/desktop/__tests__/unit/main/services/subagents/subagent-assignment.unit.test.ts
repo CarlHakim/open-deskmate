@@ -2,6 +2,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import type { AgentProfile, SubagentRunRecord, Task } from '@accomplish/shared';
 import { spawnSubagent } from '@main/services/subagents/subagent-spawn';
+import { resolveSelectedModelForTask } from '@main/services/agent-context';
+import { setTaskModelOverride } from '@main/store/taskModelOverrides';
 import { assignedAttachments, rankSpecialists, measureSpecialistRouting } from '@main/services/subagents/subagent-assignment';
 
 const state = vi.hoisted(() => ({ agents: [] as AgentProfile[], tasks: [] as Task[], runs: [] as SubagentRunRecord[],
@@ -19,7 +21,7 @@ vi.mock('@main/store/subagentRegistry', () => ({
 vi.mock('@main/store/gatewaySessions', () => ({ getGatewaySessionByTaskId: () => undefined, upsertGatewaySession: vi.fn() }));
 vi.mock('@main/store/taskModelOverrides', () => ({ setTaskModelOverride: vi.fn() }));
 vi.mock('@main/store/tokenUsage', () => ({ getTaskCost: () => ({ costUsd: 0 }) }));
-vi.mock('@main/services/agent-context', () => ({ resolveSelectedModelForAgent: () => undefined }));
+vi.mock('@main/services/agent-context', () => ({ resolveSelectedModelForAgent: () => undefined, resolveSelectedModelForTask: vi.fn() }));
 vi.mock('@main/services/toolsets', async (importOriginal) => ({
   filterToolsetIdsForOllamaToolMode: (await importOriginal<typeof import('@main/services/toolsets')>()).filterToolsetIdsForOllamaToolMode,
   resolveRuntimeToolsetIds: ({agentToolsetIds}: AgentProfile & {agentToolsetIds: string[]}) => agentToolsetIds,
@@ -49,6 +51,33 @@ beforeEach(() => {
     workingDirectory: workspace, attachedFiles: ['sales.csv','diary.txt'].map(file => path.join(workspace, file)) }];
   state.start.mockReset().mockResolvedValue({ task: { status: 'running' }, completion: new Promise(() => {}) });
 });
+it.each([true, false])('uses the parent task model even over a different requested model (Build %s)', async buildMode => {
+  const flash = { provider: 'deepseek', model: 'deepseek/deepseek-flash', baseUrl: 'https://example.com' };
+  const pro = { ...flash, model: 'deepseek/deepseek-v4-pro' };
+  state.tasks[0].buildMode = buildMode;
+  Object.assign(state.agents[0], { selectedModel: pro, subagentDefaultModel: pro, subagentUseParentModel: true });
+  vi.mocked(resolveSelectedModelForTask).mockReturnValueOnce(flash);
+  const result = await spawnSubagent({ task: 'Review the sources', targetAgentId: 'writer', model: pro }, parent);
+  expect(result.status).toBe('accepted');
+  expect(resolveSelectedModelForTask).toHaveBeenCalledWith('parent', 'manager');
+  expect(state.runs[0].model).toEqual(flash);
+  expect(setTaskModelOverride).toHaveBeenCalledWith(state.runs[0].childTaskId, flash);
+});
+
+it('retains existing fixed child settings unless the parent option is selected', async () => {
+  const pro = { provider: 'deepseek', model: 'deepseek/deepseek-v4-pro' };
+  state.agents[0].subagentDefaultModel = pro;
+  await spawnSubagent({ task: 'Review the sources', targetAgentId: 'writer' }, parent);
+  expect(state.runs[0].model).toEqual(pro);
+});
+
+it('does not silently switch to a child model if the parent model is missing', async () => {
+  state.agents[0].subagentUseParentModel = true;
+  vi.mocked(resolveSelectedModelForTask).mockReturnValueOnce(null);
+  expect(await spawnSubagent({ task: 'Review the sources', targetAgentId: 'writer' }, parent)).toMatchObject({ status: 'direct' });
+  expect(state.start).not.toHaveBeenCalled();
+});
+
 it('keeps simple tasks and unready serial work in the parent and spends no tokens when the allowance is exhausted', async () => {
   for (const shape of ['simple', 'dependent'] as const) {
     expect(await spawnSubagent({ task: 'Summarize', assignment: { shape } }, parent)).toMatchObject({ status: 'direct' });

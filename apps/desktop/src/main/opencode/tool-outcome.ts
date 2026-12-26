@@ -1,3 +1,6 @@
+export const parentWork = 'Keep the main implementation in the parent. Inspect existing work, finish the remaining approved steps and verify them. Delegate only a separate, bounded task with specific files or a read-only question.';
+export const parentRecovery = 'Do not restart this assignment in another child. Check the previous run and workspace, preserve completed work and finish in the parent. Respect active file owners, explicit stops, approvals and limits.';
+
 import type { OpenCodeToolUseMessage } from '@accomplish/shared';
 
 /** Reads and host checks can be attempted again without replaying a delivery or edit. */
@@ -112,7 +115,9 @@ function validWorkboardReceipt(action: string, value: unknown, args: Receipt): b
 }
 
 const directRouting = new Set([
+  parentWork, parentRecovery,
   'Continue this assignment in the parent.',
+  'Parent model unavailable. Keep this work in the parent instead of switching models.',
   'This parent task has stopped. No helper was started.',
   'Complete this single-step task in the parent. A child would duplicate its setup and context.',
   'Continue in the parent until the prerequisite is available, or name its sibling run.',

@@ -56,7 +56,7 @@ export default function SubagentTreeList({
                     {run.label || run.childAgentId}
                   </div>
                   <span className={cn('rounded-full px-1.5 py-0.5 text-[10px] font-medium', getSubagentRunStatusClasses(run.status, run.resultStatus))}>
-                    {run.lifecycle === 'starting' ? 'Starting' : formatSubagentRunStatus(run.status, run.resultStatus)}
+                    {run.stoppedBy === 'user' ? 'Stopped' : run.stoppedBy === 'limit' ? 'Limit reached' : run.lifecycle === 'starting' ? 'Starting' : formatSubagentRunStatus(run.status, run.resultStatus)}
                   </span>
                   {relayEnabled ? (
                     <span className="rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">

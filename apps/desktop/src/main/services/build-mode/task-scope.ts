@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BuildScopeRecord, TaskConfig, TaskMessage, TaskResult } from '@accomplish/shared';
+import type { BuildInputMatches, BuildScopeRecord, TaskConfig, TaskMessage, TaskResult } from '@accomplish/shared';
 import { getWorkspaceCheckpointDirectory, sharedWorkspaceCheckpoint } from './workspace-checkpoint';
 import { activeSourcePaths, unavailableSourceFiles } from '../../opencode/approved-source-files';
 
@@ -25,6 +25,55 @@ function text(value: unknown, max: number): string {
 /** Check file metadata without opening the documents or substituting same-named siblings. */
 export function unavailableBuildInputs(workspace: string, value: unknown, limit = 20): string[] {
   return unavailableSourceFiles(workspace, safeList(value, limit));
+}
+
+/** Search project filenames only. A partial search cannot establish uniqueness. */
+export async function findBuildInputs(workspace: string, value: unknown): Promise<BuildInputMatches> {
+  const names = safeList(value, 40);
+  if (names.some(name => name.includes('/'))) throw new Error('Expected filenames without directories.');
+  const matches: Record<string, string[]> = Object.create(null);
+  const key = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
+  const wanted = new Map<string, string[]>();
+  for (const name of names) {
+    const paths = wanted.get(key(name)) ?? [];
+    matches[name] = paths;
+    wanted.set(key(name), paths);
+  }
+  const root = await fs.promises.realpath(workspace);
+  if (!wanted.size) return { matches, complete: true };
+  const queue = [''];
+  const deadline = Date.now() + 1500;
+  let remaining = 30000;
+  let complete = true;
+  const ignored = new Set(['node_modules', 'vendor', 'dist', 'build', 'coverage', 'target', '__pycache__']);
+  async function visit(folder: string) {
+    const directory = path.join(root, folder);
+    try {
+      if (path.relative(directory, await fs.promises.realpath(directory))) { complete = false; return; }
+      for await (const entry of await fs.promises.opendir(directory, { bufferSize: 128 })) {
+        if (--remaining < 0 || Date.now() > deadline) { complete = false; return; }
+        if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+        const relative = folder ? folder + '/' + entry.name : entry.name;
+        if (relative.length > 400 || /[<>:"|?*\\\x00-\x1f]/.test(relative)) { complete = false; continue; }
+        if (entry.isDirectory() && !ignored.has(entry.name.toLowerCase())) {
+          if (queue.length < 2000) queue.push(relative);
+          else complete = false;
+        } else if (entry.isFile()) {
+          const paths = wanted.get(key(entry.name));
+          if (paths && paths.length < 10 && !unavailableSourceFiles(root, [relative]).length) paths.push(relative);
+        }
+      }
+    } catch { complete = false; }
+  }
+  // Keep the walk breadth-first with bounded concurrency, including on slow drives.
+  for (let start = 0; start < queue.length;) {
+    if (remaining <= 0 || Date.now() > deadline) return { matches, complete: false };
+    const batch = queue.slice(start, start + 8);
+    await Promise.all(batch.map(visit));
+    start += batch.length;
+  }
+  for (const paths of wanted.values()) paths.sort();
+  return { matches, complete };
 }
 
 export function saveBuildScope(checkpoint: string, scope: string, workspace: string, input: unknown): void {

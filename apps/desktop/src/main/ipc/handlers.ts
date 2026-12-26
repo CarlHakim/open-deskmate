@@ -155,7 +155,7 @@ resolveWorkspaceBaseline,
 writeWorkspaceFile,
 } from '../services/build-mode/file-service';
 import { inspectBuildScope } from '../services/build-mode/scope-inspection';
-import { recordBuildScopeAmendment, saveBuildScope, unavailableBuildInputs } from '../services/build-mode/task-scope';
+import { findBuildInputs, recordBuildScopeAmendment, saveBuildScope, unavailableBuildInputs } from '../services/build-mode/task-scope';
 import { decideBuildReview } from '../services/build-mode/task-review';
 import {
 addBuildGitRemote,
@@ -233,6 +233,7 @@ import { generateUserSkillFromTask, runPostTaskSkillAutomation } from '../servic
 import {
 archiveSubagentRun,
 closeSubagentSession,
+stopSubagentRun,
 getActiveSubagentCount,
 getSubagentRunForUi,
 listSubagentRunsForParentTask,
@@ -3734,6 +3735,7 @@ export function registerIPCHandlers(): void {
       subagentAllowedAgentIds?: string[];
       subagentAutoRelayCompletions?: boolean;
       subagentDefaultModel?: SelectedModel | null;
+      subagentUseParentModel?: boolean;
       subagentRunTimeoutMs?: number;
       subagentDefaultMode?: 'run' | 'session';
       subagentInheritWorkingDirectory?: boolean;
@@ -3823,6 +3825,7 @@ export function registerIPCHandlers(): void {
       subagentAllowedAgentIds?: string[];
       subagentAutoRelayCompletions?: boolean;
       subagentDefaultModel?: SelectedModel | null;
+      subagentUseParentModel?: boolean;
       subagentRunTimeoutMs?: number;
       subagentDefaultMode?: 'run' | 'session';
       subagentInheritWorkingDirectory?: boolean;
@@ -3956,6 +3959,10 @@ export function registerIPCHandlers(): void {
         throw new Error('subagentAutoRelayCompletions must be a boolean');
       }
       sanitizedConfig.subagentAutoRelayCompletions = config.subagentAutoRelayCompletions;
+    }
+    if (Object.prototype.hasOwnProperty.call(config, 'subagentUseParentModel')) {
+      if (typeof config.subagentUseParentModel !== 'boolean') throw new Error('subagentUseParentModel must be a boolean');
+      sanitizedConfig.subagentUseParentModel = config.subagentUseParentModel;
     }
     if (hasSubagentDefaultModel) {
       sanitizedConfig.subagentDefaultModel = config.subagentDefaultModel == null
@@ -5954,7 +5961,7 @@ export function registerIPCHandlers(): void {
     return inspectBuildScope(resolveAgentWorkspaceRoot(agentId), resolvePathInWorkspace(agentId, relativePath));
   });
 
-  handle('build-mode:workspace:check-inputs', (_event: IpcMainInvokeEvent, payload: Record<string, unknown>) => {
+  function inputWorkspace(_event: IpcMainInvokeEvent, payload: Record<string, unknown>) {
     assertTrustedWindow(BrowserWindow.fromWebContents(_event.sender));
     const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
     const relativePath = sanitizeOptionalText(payload?.relativePath, 'relativePath', 400) || '.';
@@ -5962,8 +5969,12 @@ export function registerIPCHandlers(): void {
     const directory = fs.realpathSync(resolvePathInWorkspace(agentId, relativePath));
     const relative = path.relative(root, directory);
     if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('Choose a Build workspace inside the agent folder.');
-    return unavailableBuildInputs(directory, payload.paths);
-  });
+    return directory;
+  }
+  handle('build-mode:workspace:check-inputs', (event: IpcMainInvokeEvent, payload: Record<string, unknown>) =>
+    unavailableBuildInputs(inputWorkspace(event, payload), payload.paths));
+  handle('build-mode:workspace:find-inputs', (event: IpcMainInvokeEvent, payload: Record<string, unknown>) =>
+    findBuildInputs(inputWorkspace(event, payload), payload.names));
 
   handle('build-mode:workspace:save-scope', (_event: IpcMainInvokeEvent, payload: Record<string, unknown>) => {
     const agentId = sanitizeString(payload?.agentId, 'agentId', 64);
@@ -6642,13 +6653,7 @@ export function registerIPCHandlers(): void {
     if (!run) {
       throw new Error('Subagent run not found.');
     }
-    await stopAgentEngineTask(run.childTaskId, { interruptFirst: true }).catch(() => {});
-    updateTaskStatus(run.childTaskId, 'interrupted', new Date().toISOString());
-    patchSubagentRun(runId, {
-      status: 'done',
-      resultStatus: 'interrupted',
-      completedAt: new Date().toISOString(),
-    });
+    await stopSubagentRun(runId);
     return { ok: true, runId };
   });
 

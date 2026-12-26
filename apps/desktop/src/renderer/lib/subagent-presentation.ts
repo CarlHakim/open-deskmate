@@ -9,8 +9,8 @@ export function hashForRenderVersion(value: string): string {
 }
 
 export function formatSubagentRunStatus(status: SubagentRunRecord['status'], resultStatus?: SubagentRunRecord['resultStatus']): string {
+  if (resultStatus === 'interrupted') return 'Interrupted';
   if (status === 'done') {
-    if (resultStatus === 'interrupted') return 'Interrupted';
     if (resultStatus === 'error') return 'Failed';
     return 'Completed';
   }
@@ -21,7 +21,7 @@ export function formatSubagentRunStatus(status: SubagentRunRecord['status'], res
 
 export function getSubagentRunStatusClasses(status: SubagentRunRecord['status'], resultStatus?: SubagentRunRecord['resultStatus']): string {
   if (status === 'done' && resultStatus === 'success') return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
-  if ((status === 'done' && resultStatus === 'interrupted') || status === 'accepted') return 'bg-amber-500/10 text-amber-700 dark:text-amber-300';
+  if (resultStatus === 'interrupted' || status === 'accepted') return 'bg-amber-500/10 text-amber-700 dark:text-amber-300';
   if (status === 'error' || (status === 'done' && resultStatus === 'error')) return 'bg-destructive/10 text-destructive';
   return 'bg-sky-500/10 text-sky-700 dark:text-sky-300';
 }
@@ -146,9 +146,21 @@ export function getSubagentRunIndicators(run: SubagentRunRecord): Array<{ label:
     Number.isFinite(latestProgressAt) ? latestProgressAt : 0
   );
   const stale = isActiveSubagentRun(run) && latestActivityAt > 0 && Date.now() - latestActivityAt > 10 * 60_000;
-  const stuck = Boolean(run.supervisor?.stallDetectedAt || run.supervisor?.stalledReason || latestProgress?.type === 'blocked');
+  const stuck = isActiveSubagentRun(run) && run.supervisor?.state === 'likely_stuck';
   const recovering = Boolean((run.recoveryHistory || []).some((entry) => entry.status === 'planned' || entry.status === 'running'));
   const indicators: Array<{ label: string; title: string; className: string }> = [];
+  const warning = 'bg-amber-500/10 text-amber-700 dark:text-amber-300';
+  if (isActiveSubagentRun(run) && run.supervisor?.state === 'blocked') {
+    indicators.push({ label: 'Waiting', title: run.supervisor.stalledReason || 'Waiting for permission', className: warning });
+  }
+  if (isActiveSubagentRun(run) && run.limitReached && run.executionPolicy?.limitAction === 'notify') {
+    indicators.push({ label: 'Limit warning', title: run.limitReached + ' The child can keep working.', className: warning });
+  }
+  if (run.parentTakeover) {
+    indicators.push({ label: run.resultDelivery?.state === 'incorporated' ? 'Parent reviewed' :
+      run.resultDelivery?.error ? 'Review needed' : 'Returned to parent',
+      title: run.resultDelivery?.error || run.parentTakeover.reason, className: warning });
+  }
   if (stale) {
     indicators.push({
       label: 'Stale',
@@ -193,6 +205,8 @@ export function canRequestSubagentRecovery(run: SubagentRunRecord): boolean {
 }
 
 export function getSubagentLatestActivitySummary(run: SubagentRunRecord & { childTaskSummary?: string; childTaskStatus?: string }): string | null {
+  if (run.parentTakeover) return compactSubagentActivitySummary(run.resultDelivery?.error || run.parentTakeover.reason);
+  if (run.resultStatus === 'interrupted' && run.error) return compactSubagentActivitySummary(run.error);
   const finalReport = run.finalReport?.trim();
   if (finalReport) return compactSubagentActivitySummary(finalReport);
   const progressSummary = formatSubagentProgressEvent(run);
@@ -421,7 +435,7 @@ export function getSubagentRunSignature(run: SubagentRunRecord & { childTaskStat
     run.mode,
     run.reuseCount,
     run.status,
-    run.resultStatus,
+    run.resultStatus, run.stoppedBy, run.limitReached, run.parentTakeover?.requestedAt, run.parentTakeover?.reason,
     compactSubagentTextSignature(run.error, 160),
     compactSubagentTextSignature(run.finalReport, 160),
     run.finalReportTruncated,

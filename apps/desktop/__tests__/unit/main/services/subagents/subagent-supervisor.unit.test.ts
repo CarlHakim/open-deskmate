@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { SubagentRunRecord } from '@accomplish/shared';
-const state = vi.hoisted(() => ({ run: {} as SubagentRunRecord, ancestors: {} as Record<string, SubagentRunRecord>, status: 'queued' }));
-vi.mock('@main/store/taskHistory', () => ({ getTask: () => ({ status: state.status, messages: [], activity: [] }) }));
+const state = vi.hoisted(() => ({ run: {} as SubagentRunRecord, ancestors: {} as Record<string, SubagentRunRecord>, status: 'queued', messages: [] as object[], activity: [] as object[] }));
+vi.mock('@main/store/taskHistory', () => ({ getTask: () => ({ status: state.status, messages: state.messages, activity: state.activity }) }));
 vi.mock('@main/store/tokenUsage', () => ({ getTaskCost: () => ({ costUsd: 0, costIncomplete: true }) }));
 vi.mock('@main/store/subagentRegistry', () => ({ getSubagentRun: (id: string) => id === state.run.runId ? state.run : state.ancestors[id], listSubagentRuns: () => [state.run], patchSubagentRun: (_id: string, patch: Partial<SubagentRunRecord>) => (state.run = { ...state.run, ...patch }) }));
 vi.mock('@main/runtime/task-runtime-messaging', () => ({ emitTaskActivityEvent: vi.fn() }));
@@ -10,6 +10,7 @@ vi.mock('@main/services/subagents/subagent-shared-context', () => ({ buildSubage
 import { buildReplacementPrompt, syncSubagentRunSupervisor } from '@main/services/subagents/subagent-supervisor';
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-09-05T12:00:00Z'));
+  state.messages = []; state.activity = [];
   state.status = 'queued';
   state.ancestors = {};
   state.run = { runId: 'one', status: 'accepted', lifecycle: 'queued', createdAt: '2026-09-05T10:00:00Z', updatedAt: '2026-09-05T10:00:00Z', executionPolicy: { runTimeoutMs: 15000 } } as SubagentRunRecord;
@@ -99,4 +100,29 @@ it('excludes queue time from timeout and starts the runtime clock when dispatche
   expect(state.run.supervisor?.state).not.toBe('timed_out');
   vi.advanceTimersByTime(16000);
   expect(syncSubagentRunSupervisor('one')?.supervisor?.state).toBe('timed_out');
+});
+
+it.each([
+  ['bash', true, false, false], ['read', false, true, false], ['edit', false, false, false],
+  ['bash', false, false, true],
+] as const)('checks actual %s input and output before reporting a loop (%s, %s)', (toolName, inputs, outputs, stuck) => {
+  state.status = 'running';
+  Object.assign(state.run, { status: 'running', lifecycle: 'working', startedAt: state.run.createdAt,
+    executionPolicy: { runTimeoutMs: 300000, limitAction: 'notify' } });
+  for (let i = 0; i < 5; i++) {
+    state.messages.push({ id: String(i), toolInput: { command: 'test ' + (inputs ? i : 0) }, content: String(outputs ? i : 0) });
+    state.activity.push({ kind: 'tool_finished', status: 'success', id: String(i), messageId: String(i), toolName,
+      timestamp: new Date(Date.now() - 10 + i).toISOString() });
+  }
+  const supervisor = syncSubagentRunSupervisor('one')?.supervisor;
+  expect(supervisor?.state).not.toBe('timed_out');
+  expect(supervisor?.state === 'likely_stuck').toBe(stuck);
+  if (stuck) expect(supervisor?.stalledReason).toContain('identical input and output');
+});
+
+it('never reports an interrupted or intentionally closed worker as complete', () => {
+  Object.assign(state.run, { status: 'done', resultStatus: 'interrupted' });
+  expect(syncSubagentRunSupervisor('one')?.supervisor?.state).toBe('interrupted');
+  state.run.closedAt = new Date().toISOString();
+  expect(syncSubagentRunSupervisor('one')?.supervisor?.state).toBe('cancelled');
 });

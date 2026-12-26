@@ -680,6 +680,7 @@ interface AccomplishAPI {
   revealBuildWorkspacePath(payload: { agentId: string; relativePath?: string }): Promise<{ ok: boolean; path: string; error?: string }>;
   getBuildWorkspaceFingerprint(payload: { agentId: string; relativePath?: string }): Promise<BuildWorkspaceFingerprint>;
   inspectBuildScope(payload: { agentId: string; relativePath?: string }): Promise<import('@accomplish/shared').BuildScopeInspection>;
+  findBuildInputs(payload: { agentId: string; relativePath: string; names: string[] }): Promise<import('@accomplish/shared').BuildInputMatches>;
   checkBuildInputPaths(payload: { agentId: string; relativePath: string; paths: string[] }): Promise<string[]>;
   saveBuildScope(payload: { agentId: string; relativePath: string; checkpoint: string; scopeId: string; record: import('@accomplish/shared').BuildScopeRecord }): Promise<void>;
   decideBuildReview(payload: { agentId: string; taskId: string; reviewId: string; accept: boolean; feedback?: string }): Promise<Task>;
@@ -839,7 +840,7 @@ interface AccomplishAPI {
   listBuiltinProviderModelOverrides(): Promise<Record<string, ModelConfig[]>>;
   upsertBuiltinProviderModel(payload: { providerId: string; model: ModelConfig }): Promise<ModelConfig>;
   deleteBuiltinProviderModel(payload: { providerId: string; modelId: string }): Promise<{ ok: boolean }>;
-  upsertCustomModelProvider(provider: ProviderConfig): Promise<ProviderConfig>;
+  upsertCustomModelProvider(provider: ProviderConfig & { replaceModels?: boolean }): Promise<ProviderConfig>;
   deleteCustomModelProvider(providerId: string): Promise<{ ok: boolean }>;
   getModelLimitOverrides(): Promise<{ overrides: Record<string, { contextWindowTokens?: number }> }>;
   setModelContextLimitOverride(payload: { fullId: string; contextWindowTokens: number | null }): Promise<{ fullId: string; contextWindowTokens: number | null }>;

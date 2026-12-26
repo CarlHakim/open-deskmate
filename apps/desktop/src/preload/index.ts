@@ -806,6 +806,8 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:workspace:fingerprint', payload),
   inspectBuildScope: (payload: { agentId: string; relativePath?: string }): Promise<import('@accomplish/shared').BuildScopeInspection> =>
     ipcRenderer.invoke('build-mode:workspace:inspect-scope', payload),
+  findBuildInputs: (payload: { agentId: string; relativePath: string; names: string[] }): Promise<import('@accomplish/shared').BuildInputMatches> =>
+    ipcRenderer.invoke('build-mode:workspace:find-inputs', payload),
   checkBuildInputPaths: (payload: { agentId: string; relativePath: string; paths: string[] }): Promise<string[]> =>
     ipcRenderer.invoke('build-mode:workspace:check-inputs', payload),
   saveBuildScope: (payload: { agentId: string; relativePath: string; checkpoint: string; scopeId: string; record: import('@accomplish/shared').BuildScopeRecord }): Promise<void> =>
@@ -1021,7 +1023,7 @@ const accomplishAPI = {
     ipcRenderer.invoke('model-providers:builtin-models:upsert', payload),
   deleteBuiltinProviderModel: (payload: { providerId: string; modelId: string }): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('model-providers:builtin-models:delete', payload),
-  upsertCustomModelProvider: (provider: ProviderConfig): Promise<ProviderConfig> =>
+  upsertCustomModelProvider: (provider: ProviderConfig & { replaceModels?: boolean }): Promise<ProviderConfig> =>
     ipcRenderer.invoke('model-providers:upsert', provider),
   deleteCustomModelProvider: (providerId: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('model-providers:delete', providerId),

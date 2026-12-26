@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import type { ProviderConfig, SubagentRunDetail, Task, TaskMessage } from '@accomplish/shared';
 import { getAccomplish } from '@/lib/accomplish';
+import { settingsModelLabel } from '@/lib/settings-model-label';
 import { useAgentStore } from '@/stores/agentStore';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -305,7 +306,7 @@ export default function SubagentsPage() {
         providerId: String(provider.id),
         modelId: model.fullId,
         baseUrl: provider.baseUrl,
-        displayName: `${PROVIDER_LABELS[String(provider.id).toLowerCase()] || provider.name}: ${model.displayName}`,
+        displayName: `${PROVIDER_LABELS[String(provider.id).toLowerCase()] || provider.name}: ${settingsModelLabel(model)}`,
       } satisfies ModelOption)))
   ), [modelApiKeyStatus, modelProviders]);
 

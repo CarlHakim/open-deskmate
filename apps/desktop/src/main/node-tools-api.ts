@@ -17,6 +17,7 @@ import {
   addSubagentProgress,
   archiveSubagentRun,
   closeSubagentSession,
+  stopSubagentRun,
   diagnoseSubagent,
   getActiveSubagentCount,
   getSubagentRunForUi,
@@ -30,8 +31,7 @@ import {
 } from './services/subagents/subagent-control';
 import { acknowledgeSubagentResults, findSubagentRunByChildTaskId, getSubagentRun, patchSubagentRun } from './store/subagentRegistry';
 import { resolveToolScope, toolScopeSignal } from './runtime/task-tool-scope';
-import { stopAgentEngineTask } from './runtime/agent-engine';
-import { getTask, updateTaskStatus } from './store/taskHistory';
+import { getTask } from './store/taskHistory';
 import { subagentReportPage } from './services/subagents/subagent-report-page';
 import { getAgent, listAgents } from './store/agents';
 import { runRuntimeHooks } from './hooks/hook-runner';
@@ -1023,13 +1023,7 @@ export function createNodeToolsApiServer(): http.Server {
         return;
       }
       try {
-        await stopAgentEngineTask(run.childTaskId, { interruptFirst: true }).catch(() => {});
-        updateTaskStatus(run.childTaskId, 'interrupted', new Date().toISOString());
-        patchSubagentRun(runId, {
-          status: 'done',
-          resultStatus: 'interrupted',
-          completedAt: new Date().toISOString(),
-        });
+        await stopSubagentRun(runId, 'parent');
         await emitAfterNodeToolHook({ toolName, data, output: { ok: true, runId } }).catch(() => {});
         sendJson(res, 200, { ok: true, runId });
       } catch (error) {

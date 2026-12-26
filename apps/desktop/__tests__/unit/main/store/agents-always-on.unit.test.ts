@@ -112,6 +112,16 @@ describe('agent always-on store defaults', () => {
     expect(agent.alwaysOnEnabled).toBe(false);
   });
 
+  it('keeps parent model inheritance per agent through partial edits and lets users turn it off', async () => {
+    const { getAgent, upsertAgent } = await import('@main/store/agents');
+    upsertAgent({ id: 'alternate', name: 'Alternate', subagentUseParentModel: true });
+    upsertAgent({ id: 'alternate', name: 'Renamed' });
+    expect(getAgent('alternate')?.subagentUseParentModel).toBe(true);
+    expect(getAgent('main')?.subagentUseParentModel).toBeFalsy();
+    upsertAgent({ id: 'alternate', name: 'Renamed', subagentUseParentModel: false });
+    expect(getAgent('alternate')?.subagentUseParentModel).toBe(false);
+  });
+
   it('persists the always-on toggle on upsert', async () => {
     const { getAgent, upsertAgent } = await import('@main/store/agents');
 

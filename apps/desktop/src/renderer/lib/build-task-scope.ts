@@ -1,4 +1,4 @@
-import type { BuildDeliverable } from '@accomplish/shared';
+import type { BuildDeliverable, BuildInputMatches } from '@accomplish/shared';
 
 export interface ApprovedBuildScope {
   editPaths?: string[];
@@ -97,9 +97,12 @@ export function workspaceInputFiles(root: string, attachments: string[]): string
     .map(file => file.slice(base.length)).filter(isWorkspaceOutput);
 }
 
-/** Only explicit source phrases establish inputs. Output names and incidental filenames stay outside this list. */
+const codeFile = /\.(?:aven|[cm]?[jt]sx?|pyi?|rb|php|java|kt|kts|scala|swift|go|rs|c|cc|cpp|cxx|h|hh|hpp|cs|fs|vb|lua|dart|vue|svelte|astro|css|scss|sass|less|html?|sh|ps1|bat|cmd|sql|exs?|zig|r|jl|m|mm|clj|groovy|gradle|wasm|dll|so|dylib|lib|jar)$/i;
+
+/** Separate project references from required evidence before showing the scope editor. */
 function parseBuildInputs(prompt: string) {
   const inputs = new Set<string>();
+  const references = new Set<string>();
   const phrases = /\b(?:using|based on|with (?:input|data) from|use|read|summari[sz]e|compare|analy[sz]e)\s+/gi;
   const filename = /^(?:(?:the|both)\s+)?(?:(?:input |source |reference )?files?\s+(?:(?:named|called)\s+)?)?(?:["'\x60]([^"'\x60\r\n]+)["'\x60]|([a-z0-9_@.-]+(?:[\\\/][a-z0-9_@.-]+)*))(?=$|[\s.,;!?])/i;
   const unnamed = /^(?:(?:the|a|an|our|my|this|that|latest|current|selected|attached|provided|original|reference|source|input|data)\s+)*(?:files?|spreadsheets?|datasets?|documents?|CSVs?|workbooks?)\b/i;
@@ -116,15 +119,20 @@ function parseBuildInputs(prompt: string) {
         if (unnamed.test(tail) && !/\b(?:format|parser|loader|extension|API|component|picker|dialog)s?\b/i.test(tail.split(/[.,;\n]/, 1)[0])) needsChoice = true;
         break;
       }
-      inputs.add(file);
+      const required = /^(?:with (?:input|data) from|summari[sz]e|compare|analy[sz]e)\s/i.test(match[0])
+        || /^(?:the )?(?:input|reference) files?\s/i.test(tail);
+      const reference = codeFile.test(file) && !required && !file.includes('/');
+      if (reference) references.add(file);
+      else inputs.add(file);
       tail = tail.slice(token[0].length);
-      const separator = /^\s*(?:,\s*(?:and\s+)?|(?:and|or)\s+)/i.exec(tail);
+      const separator = /^\s*(?:,\s*(?:and\s+)?|(?:and|or)\s+)/i.exec(tail)
+        ?? (reference ? /^\s+with\s+(?=\S+\.\w+)/i.exec(tail) : null);
       if (!separator) break;
-      if (/\bor\b/i.test(separator[0])) alternatives = true;
+      if (!reference && /\bor\b/i.test(separator[0])) alternatives = true;
       tail = tail.slice(separator[0].length);
     }
   }
-  return { paths: [...inputs], needsChoice, alternatives };
+  return { paths: [...inputs], references: [...references].filter(name => !inputs.has(name)), needsChoice, alternatives };
 }
 
 export function namedBuildInputs(prompt: string): string[] {
@@ -133,20 +141,49 @@ export function namedBuildInputs(prompt: string): string[] {
 
 export async function resolveBuildInputs(options: {
   prompt: string; workspaceAttachments: string[]; hasAttachments: boolean; approved?: string[]; confirmed?: string[]; factSources?: string[];
-}, unavailable: (paths: string[]) => Promise<string[]>) {
+}, unavailable: (paths: string[]) => Promise<string[]>, find?: (names: string[]) => Promise<BuildInputMatches>) {
   const parsed = parseBuildInputs(options.prompt);
-  const sources = [...new Set([...(options.confirmed ?? [...(options.approved ?? parsed.paths), ...options.workspaceAttachments]), ...(options.factSources ?? [])])];
+  // An attached document already identifies the intended copy of a bare name.
+  const inferredPaths = parsed.paths.filter(name => name.includes('/') ||
+    !options.workspaceAttachments.some(file => file.endsWith('/' + name)));
+  let sources = [...new Set([...(options.confirmed ?? [...(options.approved ?? inferredPaths), ...options.workspaceAttachments]), ...(options.factSources ?? [])])];
+  let guidance = '';
+  const choices: Record<string, string[]> = {};
   let issue = '';
   if (sources.length > 20 || sources.some(file => !isWorkspaceOutput(file))) {
     issue = 'Choose up to 20 exact paths inside the selected Build workspace.';
   } else {
-    const missing = sources.length ? await unavailable(sources) : [];
-    if (missing.length) issue = 'Choose the exact workspace path for ' + missing.join(', ') + '.';
+    let missing = sources.length ? await unavailable(sources) : [];
+    // Never substitute another path for a supplied attachment, approval or fact check.
+    const inferred = options.confirmed || options.approved ? [] : missing.filter(file =>
+      !file.includes('/') && !options.factSources?.includes(file) && !options.workspaceAttachments.includes(file));
+    const names = [...new Set([...inferred, ...parsed.references])].slice(0, 40);
+    const search = names.length && find ? await find(names).catch(() => undefined) : undefined;
+    if (search) {
+      for (const name of inferred) {
+        const matches = search.matches[name] ?? [];
+        if (matches.length === 1 && search.complete) {
+          sources = sources.map(source => source === name ? matches[0] : source);
+        } else if (matches.length) choices[name] = matches;
+      }
+      if (inferred.length) {
+        sources = [...new Set(sources)];
+        missing = await unavailable(sources);
+      }
+    }
+    if (parsed.references.length) {
+      guidance = 'Treat these filenames as project data only. Check imports, documentation and nearby code to choose the appropriate file. Search the workspace yourself for missing or ambiguous references. Respect the approved edit scope. Ask only if a necessary choice remains unresolved.';
+      for (const name of parsed.references.slice(0, 20)) {
+        const hint = JSON.stringify({ name, candidates: search?.matches[name] ?? [] });
+        if (guidance.length + hint.length < 4300) guidance += '\n' + hint;
+      }
+    }
+    if (missing.length) issue = 'The task needs these input files, but their exact paths could not be confirmed. Select or enter a workspace path for ' + missing.join(', ') + '.';
     else if ((parsed.alternatives || (parsed.needsChoice && !options.hasAttachments)) && !options.confirmed?.length && !options.approved?.length) {
       issue = 'Choose which source files the task should use.';
     }
   }
-  return { sources, issue };
+  return { sources, issue, guidance, choices };
 }
 
 export function approvedBuildInstructions(scope: ApprovedBuildScope): string {
