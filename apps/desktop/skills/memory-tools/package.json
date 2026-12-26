@@ -21,11 +21,12 @@
     "body-parser": "2.4.0",
     "cross-spawn": "7.1.1",
     "fast-uri": "3.1.9",
-    "hono": "4.13.23",
+    "hono": "4.13.26",
     "ip-address": "10.7.4",
     "path-to-regexp": "8.4.2",
     "proxy-addr": "2.0.8",
     "qs": "6.17.1",
+    "semver": "7.8.6",
     "source-map-js": "1.2.2",
     "ws": "8.23.0",
     "zod": "4.6.7"
