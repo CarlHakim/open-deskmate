@@ -24,8 +24,17 @@ updates:
         exclude-patterns: ["postcss"]
         update-types: [minor, patch]
   - package-ecosystem: npm
+    # Only independently installed npm tools belong here. The shared module
+    # marker has no dependencies or lockfile and inherits the root pnpm config.
     directories:
-      - "/apps/desktop/skills/*"
+      - "/apps/desktop/skills/ask-user-question"
+      - "/apps/desktop/skills/build-runtime-tools"
+      - "/apps/desktop/skills/canvas"
+      - "/apps/desktop/skills/dev-browser"
+      - "/apps/desktop/skills/file-permission"
+      - "/apps/desktop/skills/memory-tools"
+      - "/apps/desktop/skills/node-tools"
+      - "/apps/desktop/skills/tool-discovery"
     schedule:
       interval: weekly
     open-pull-requests-limit: 2
