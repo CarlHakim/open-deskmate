@@ -13,6 +13,7 @@ export default defineConfig({
     },
   },
   test: {
+    cache: false,
     globals: true,
     root: __dirname,
     include: ['__tests__/**/*.test.ts', '__tests__/**/*.test.tsx'],

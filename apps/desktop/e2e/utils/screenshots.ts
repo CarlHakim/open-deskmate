@@ -6,6 +6,7 @@ import type { Page } from '@playwright/test';
 import * as fs from 'fs/promises';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
+import { temporaryResults } from '../output';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -53,7 +54,7 @@ export async function captureForAI(
   const sanitizedTestName = sanitizeFilename(testName);
   const sanitizedStateName = sanitizeFilename(stateName);
   const filename = `${sanitizedTestName}-${sanitizedStateName}-${timestamp}.png`;
-  const screenshotDir = join(__dirname, '../test-results/screenshots');
+  const screenshotDir = join(temporaryResults ?? join(__dirname, '../test-results'), 'screenshots');
   const screenshotPath = join(screenshotDir, filename);
 
   try {

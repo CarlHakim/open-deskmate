@@ -2,6 +2,12 @@
 
 Run from the repository root with Node 22.
 
+Use `pnpm sync:main` to fetch tags, fast-forward main and rebuild the preview, including when there are no new commits. Use `pnpm website:refresh` after a manual pull or to refresh just the website. Both install the locked website dependencies and check the new pages against GitHub before replacing the local preview. Plain Git commands do not run the refresh.
+
+For a public Windows release, first verify and push the release tag. Use `pnpm release:github vX.Y.Z <installer-path> <portable-path> --title "OpenDeskMate vX.Y.Z" --notes-file <notes-path> --prerelease` with the actual tag and paths. Omit `--prerelease` for stable releases. This runs GitHub CLI release creation followed by local regeneration and strict verification. For an existing release or a failed post-publication check, run **only** `pnpm release:verify`. It requires the newest published tag and both Windows assets to match the root and desktop versions. Ordinary sync allows unpublished development versions.
+
+For offline previews using a saved release list or for individual build steps, use the commands below. The automated commands above always use live GitHub release data.
+
 ```sh
 npm --prefix docs/_build ci --ignore-scripts
 npm --prefix docs/_build run build
