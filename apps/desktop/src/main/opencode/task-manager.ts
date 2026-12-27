@@ -13,6 +13,7 @@ import { getNpxPath, getBundledNodePaths, getNpmPath, getNodePath } from '../uti
 import { getBrowserProfile } from '../store/appSettings';
 import { spawn, spawnSync } from 'child_process';
 import path from 'path';
+import { resolveTsxCli } from '../utils/tsx-cli';
 import fs from 'fs';
 import os from 'os';
 import { detectTaskNeedsBrowser } from '../services/task-intent';
@@ -140,22 +141,6 @@ function isPlaywrightInstalled(): boolean {
     }
   }
   return false;
-}
-
-function resolveTsxCli(devBrowserDir: string): string | null {
-  const candidates = [
-    path.join(devBrowserDir, 'node_modules', 'tsx', 'dist', 'cli.cjs'),
-    path.join(devBrowserDir, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
-    path.join(devBrowserDir, 'node_modules', 'tsx', 'dist', 'cli.js'),
-  ];
-
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  return null;
 }
 
 /**

@@ -59,6 +59,7 @@ import {
   Lock,
   Mic,
   Monitor,
+  Palette,
   Plug,
   Puzzle,
   RotateCcw,
@@ -78,8 +79,8 @@ import {
   Radio,
   FileSearch,
 } from 'lucide-react';
+import { BsSlack } from 'react-icons/bs';
 import {
-  SiCanva,
   SiDiscord,
   SiDropbox,
   SiFigma,
@@ -103,7 +104,6 @@ import {
   SiNotion,
   SiObsidian,
   SiSignal,
-  SiSlack,
   SiSupabase,
   SiTelegram,
   SiTrello,
@@ -1144,7 +1144,7 @@ function renderMessagingConnectorIcon(connectorId: string): ReactNode {
     case 'telegram':
       return <SiTelegram className={`${iconClass} text-[#26A5E4]`} aria-hidden="true" />;
     case 'slack':
-      return <SiSlack className={`${iconClass} text-[#4A154B] dark:text-fuchsia-400`} aria-hidden="true" />;
+      return <BsSlack className={`${iconClass} text-[#4A154B] dark:text-fuchsia-400`} aria-hidden="true" />;
     case 'matrix':
       return <SiMatrix className={iconClass} aria-hidden="true" />;
     case 'mattermost':
@@ -1189,11 +1189,11 @@ function renderAppConnectorIcon(connectorId: string): ReactNode {
     case 'github':
       return <SiGithub className={iconClass} aria-hidden="true" />;
     case 'slack':
-      return <SiSlack className={`${iconClass} text-[#4A154B] dark:text-fuchsia-400`} aria-hidden="true" />;
+      return <BsSlack className={`${iconClass} text-[#4A154B] dark:text-fuchsia-400`} aria-hidden="true" />;
     case 'dropbox':
       return <SiDropbox className={`${iconClass} text-[#0061FF]`} aria-hidden="true" />;
     case 'canva':
-      return <SiCanva className={`${iconClass} text-[#00C4CC]`} aria-hidden="true" />;
+      return <Palette className={`${iconClass} text-[#00C4CC]`} aria-hidden="true" />;
     case 'onedrive':
       return <Cloud className={`${iconClass} text-[#0078D4]`} aria-hidden="true" />;
     case 'supabase':

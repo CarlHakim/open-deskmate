@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { writeTaskHarnessPlugins } from '../../../../src/main/opencode/task-harness-config';
+import { requireTsxCli } from '../../../../src/main/utils/tsx-cli';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it, vi } from 'vitest';
@@ -553,7 +554,7 @@ async function startRecordingProvider(inputLimit: number, usage: { prompt: numbe
   };
   const skill = path.resolve('skills', 'build-runtime-tools');
   const mcp = runtimeMcp ? { 'build-runtime-tools': { codemode: false, type: 'local', enabled: true,
-    command: [process.execPath, path.join(skill, 'node_modules', 'tsx', 'dist', 'cli.cjs'), path.join(skill, 'src', 'index.ts')],
+    command: [process.execPath, requireTsxCli(skill), path.join(skill, 'src', 'index.ts')],
     environment: { ACCOMPLISH_BUILD_MODE: '1', ACCOMPLISH_AGENT_ID: 'fixture', BUILD_RUNTIME_TOOLS_API_PORT: String(runtimeMcp.port),
       OPENDESKMATE_TOOL_SCOPE: '{env:OPENDESKMATE_TOOL_SCOPE}' } } } : {};
   const enabled = path.join(directory, 'fixture.json');

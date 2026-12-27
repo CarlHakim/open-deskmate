@@ -108,7 +108,7 @@ it.each([
   fireEvent.pointerMove(item, { pointerType: 'mouse' });
   const tooltip = await screen.findByRole('tooltip');
   expect(tooltip).toHaveTextContent(description);
-  expect(tooltip.parentElement).toHaveClass('bg-popover', 'text-popover-foreground', 'leading-relaxed');
+  expect(tooltip).toHaveClass('bg-popover', 'text-popover-foreground', 'leading-relaxed');
 });
 
 it('explains why the alternative action is unavailable while Build is busy', async () => {

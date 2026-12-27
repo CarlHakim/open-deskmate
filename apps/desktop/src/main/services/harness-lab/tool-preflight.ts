@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { app } from 'electron';
 import type { ToolDiscoveryEnableResult, ToolDiscoveryEnabledListResult, ToolDiscoverySearchResult } from '@accomplish/shared';
 import { getBundledNodePaths, getNodePath } from '../../utils/bundled-node';
+import { requireTsxCli } from '../../utils/tsx-cli';
 import { createToolScopeRegistry } from '../../runtime/task-tool-scope';
 import { startToolDiscoveryApiServer } from '../../tool-discovery-api';
 import { getEnabledMcpServerIds, markToolDiscoveryConfigLoaded, resetTaskScopedToolDiscovery, resolveToolDiscoveryRuntimeMetadata } from '../toolsets';
@@ -32,7 +33,7 @@ async function openMcp(name: 'tool-discovery' | 'build-runtime-tools' | 'node-to
   const transport = new StdioClientTransport({
     command: getNodePath(), cwd: dir, stderr: 'ignore',
     env: { ...env, OPENDESKMATE_TOOL_WORDING: mode, TSX_DISABLE_CACHE: '1', PATH: [bundled?.binDir, process.env.PATH].filter(Boolean).join(path.delimiter) },
-    args: [path.join(dir, 'node_modules', 'tsx', 'dist', 'cli.cjs'), path.join(dir, 'src', 'index.ts')],
+    args: [requireTsxCli(dir), path.join(dir, 'src', 'index.ts')],
   });
   try {
     await client.connect(transport, { timeout: 15000 });

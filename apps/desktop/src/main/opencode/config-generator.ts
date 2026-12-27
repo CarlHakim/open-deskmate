@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import path from 'path';
+import { resolveTsxCli } from '../utils/tsx-cli';
 import fs from 'fs';
 import { createHash } from 'node:crypto';
 import type { WorkspaceHarnessBundle } from '../services/harness-lab/workspace-versions';
@@ -71,22 +72,6 @@ export function getSkillsPath(): string {
   }
 }
 
-function resolveTsxCliForSkill(skillPath: string): string | null {
-  const candidates = [
-    path.join(skillPath, 'node_modules', 'tsx', 'dist', 'cli.cjs'),
-    path.join(skillPath, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
-    path.join(skillPath, 'node_modules', 'tsx', 'dist', 'cli.js'),
-  ];
-
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  return null;
-}
-
 function resolveAnyTsxCli(skillsPath: string): string | null {
   // Prefer the skill-local tsx first, but on Windows we must avoid falling back to
   // `npx tsx` because it will use the system Node install (and can flash a console).
@@ -102,7 +87,7 @@ function resolveAnyTsxCli(skillsPath: string): string | null {
 
   for (const id of skillOrder) {
     const dir = path.join(skillsPath, id);
-    const cli = resolveTsxCliForSkill(dir);
+    const cli = resolveTsxCli(dir);
     if (cli) return cli;
   }
 
@@ -120,7 +105,7 @@ Before running node/npx/npm commands, prepend it to PATH:
 
 PATH="\${NODE_BIN_PATH}:\$PATH" npx tsx script.ts
 Windows (cmd.exe):
-set "PATH=%NODE_BIN_PATH%;%PATH%" && set "NODE_EXE=%NODE_BIN_PATH%\\node.exe" && set "TSX_CLI={{SKILLS_PATH}}\\dev-browser\\node_modules\\tsx\\dist\\cli.cjs" && "%NODE_EXE%" "%TSX_CLI%" script.ts
+set "PATH=%NODE_BIN_PATH%;%PATH%" && set "NODE_EXE=%NODE_BIN_PATH%\\node.exe" && set "TSX_CLI={{SKILLS_PATH}}\\dev-browser\\node_modules\\tsx\\dist\\{{TSX_ENTRY}}" && "%NODE_EXE%" "%TSX_CLI%" script.ts
 
 Never assume Node.js is installed system-wide. Always use the bundled version.
 Custom MCP registry path (JSON): {{CUSTOM_MCP_REGISTRY_PATH}}
@@ -158,7 +143,7 @@ scripts, use a single-line node -e to write the file, or use the Write tool.
 Never use bash-style parameter expansion like \${VAR:-default} or %VAR:-default%
 in cmd.exe. Use: if not defined VAR set VAR=default
 If you need tsx on Windows, run it via node and the tsx CLI at
-{{SKILLS_PATH}}\\dev-browser\\node_modules\\tsx\\dist\\cli.cjs (avoid npx for
+{{SKILLS_PATH}}\\dev-browser\\node_modules\\tsx\\dist\\{{TSX_ENTRY}} (avoid npx for
 scripts that must print output).
 Tool commands on Windows must be a single line (no embedded newlines). Chain
 steps with && or use cmd /c so stdout is captured.
@@ -263,7 +248,7 @@ Browser automation that maintains page state across script executions. Write sma
 #   cd {{SKILLS_PATH}}/dev-browser && PATH="\${NODE_BIN_PATH}:\$PATH" npx tsx /tmp/accomplish-\${ACCOMPLISH_TASK_ID:-default}.mts
 #
 # Windows (cmd.exe) - single line:
-#   set "PATH=%NODE_BIN_PATH%;%PATH%" && set "NODE_EXE=%NODE_BIN_PATH%\\node.exe" && set "TSX_CLI={{SKILLS_PATH}}\\dev-browser\\node_modules\\tsx\\dist\\cli.cjs" && set "TASK_ID=%ACCOMPLISH_TASK_ID%" && if not defined TASK_ID set "TASK_ID=default" && set "SCRIPT=%TEMP%\\accomplish-%TASK_ID%.mts" && "%NODE_EXE%" -e "const fs=require('fs'); const p=require('path'); const taskId=process.env.ACCOMPLISH_TASK_ID||'default'; const scriptPath=p.join(process.env.TEMP, 'accomplish-'+taskId+'.mts'); const code='// @ts-nocheck\\nimport { connect } from \"@/client.js\";\\n...'; fs.writeFileSync(scriptPath, code);" && cd "{{SKILLS_PATH}}\\dev-browser" && "%NODE_EXE%" "%TSX_CLI%" "%SCRIPT%"
+#   set "PATH=%NODE_BIN_PATH%;%PATH%" && set "NODE_EXE=%NODE_BIN_PATH%\\node.exe" && set "TSX_CLI={{SKILLS_PATH}}\\dev-browser\\node_modules\\tsx\\dist\\{{TSX_ENTRY}}" && set "TASK_ID=%ACCOMPLISH_TASK_ID%" && if not defined TASK_ID set "TASK_ID=default" && set "SCRIPT=%TEMP%\\accomplish-%TASK_ID%.mts" && "%NODE_EXE%" -e "const fs=require('fs'); const p=require('path'); const taskId=process.env.ACCOMPLISH_TASK_ID||'default'; const scriptPath=p.join(process.env.TEMP, 'accomplish-'+taskId+'.mts'); const code='// @ts-nocheck\\nimport { connect } from \"@/client.js\";\\n...'; fs.writeFileSync(scriptPath, code);" && cd "{{SKILLS_PATH}}\\dev-browser" && "%NODE_EXE%" "%TSX_CLI%" "%SCRIPT%"
 #
 # NOTE: Avoid PowerShell here-strings when running through "powershell -Command".
 # They must start on their own line and are easy to break. Prefer the cmd.exe
@@ -277,7 +262,7 @@ Browser automation that maintains page state across script executions. Write sma
 #   '@ | Set-Content -Path $scriptPath -Encoding UTF8
 #   Set-Location "{{SKILLS_PATH}}\\dev-browser"
 #   $env:PATH = "$env:NODE_BIN_PATH;$env:PATH"
-#   & "$env:NODE_BIN_PATH\\node.exe" "{{SKILLS_PATH}}\\dev-browser\\node_modules\\tsx\\dist\\cli.cjs" $scriptPath
+#   & "$env:NODE_BIN_PATH\\node.exe" "{{SKILLS_PATH}}\\dev-browser\\node_modules\\tsx\\dist\\{{TSX_ENTRY}}" $scriptPath
 #
 # WRONG: Windows cannot use bash heredocs (cat <<'EOF') or /tmp paths.
 #
@@ -336,7 +321,7 @@ cd {{SKILLS_PATH}}/dev-browser && PATH="\${NODE_BIN_PATH}:\$PATH" npx tsx /tmp/a
 
 Windows (cmd.exe):
 \`\`\`bat
-set "PATH=%NODE_BIN_PATH%;%PATH%" && set "NODE_EXE=%NODE_BIN_PATH%\\node.exe" && set "TSX_CLI={{SKILLS_PATH}}\\dev-browser\\node_modules\\tsx\\dist\\cli.cjs" && set "TASK_ID=%ACCOMPLISH_TASK_ID%" && if not defined TASK_ID set "TASK_ID=default" && set "SCRIPT=%TEMP%\\accomplish-%TASK_ID%.mts" && "%NODE_EXE%" -e "const fs=require('fs'); const p=require('path'); const taskId=process.env.ACCOMPLISH_TASK_ID||'default'; const scriptPath=p.join(process.env.TEMP, 'accomplish-'+taskId+'.mts'); const code='// @ts-nocheck\\nimport { connect, waitForPageLoad } from \"@/client.js\";\\n\\nconst taskId = process.env.ACCOMPLISH_TASK_ID || \"default\";\\nconst client = await connect();\\nconst page = await client.page(taskId + \"-main\");\\n\\nawait page.goto(\"https://example.com\");\\nawait waitForPageLoad(page);\\n\\nconsole.log({ title: await page.title(), url: page.url() });\\nawait client.disconnect();\\n'; fs.writeFileSync(scriptPath, code);" && cd "{{SKILLS_PATH}}\\dev-browser" && "%NODE_EXE%" "%TSX_CLI%" "%SCRIPT%"
+set "PATH=%NODE_BIN_PATH%;%PATH%" && set "NODE_EXE=%NODE_BIN_PATH%\\node.exe" && set "TSX_CLI={{SKILLS_PATH}}\\dev-browser\\node_modules\\tsx\\dist\\{{TSX_ENTRY}}" && set "TASK_ID=%ACCOMPLISH_TASK_ID%" && if not defined TASK_ID set "TASK_ID=default" && set "SCRIPT=%TEMP%\\accomplish-%TASK_ID%.mts" && "%NODE_EXE%" -e "const fs=require('fs'); const p=require('path'); const taskId=process.env.ACCOMPLISH_TASK_ID||'default'; const scriptPath=p.join(process.env.TEMP, 'accomplish-'+taskId+'.mts'); const code='// @ts-nocheck\\nimport { connect, waitForPageLoad } from \"@/client.js\";\\n\\nconst taskId = process.env.ACCOMPLISH_TASK_ID || \"default\";\\nconst client = await connect();\\nconst page = await client.page(taskId + \"-main\");\\n\\nawait page.goto(\"https://example.com\");\\nawait waitForPageLoad(page);\\n\\nconsole.log({ title: await page.title(), url: page.url() });\\nawait client.disconnect();\\n'; fs.writeFileSync(scriptPath, code);" && cd "{{SKILLS_PATH}}\\dev-browser" && "%NODE_EXE%" "%TSX_CLI%" "%SCRIPT%"
 \`\`\`
 </example>
 </usage>
@@ -539,8 +524,8 @@ const BUILD_BROWSER_MANUAL = `<skill name="dev-browser">
 For external navigation or fresh search use dev-browser. Check http://127.0.0.1:9224 for wsEndpoint first. Retry in 2–3 seconds if refused. The app manages the server. Never start it yourself.
 Write a temp .mts script starting with // @ts-nocheck. Run from "{{SKILLS_PATH}}/dev-browser" with bundled Node:
 ${process.platform === 'win32'
-  ? 'PowerShell: $env:PATH="$env:NODE_BIN_PATH;$env:PATH"; & "$env:NODE_BIN_PATH\\node.exe" "node_modules\\tsx\\dist\\cli.cjs" "$env:TEMP\\accomplish-${env:ACCOMPLISH_TASK_ID}.mts"\n' +
-    'cmd.exe only: set "PATH=%NODE_BIN_PATH%;%PATH%" && "%NODE_BIN_PATH%\\node.exe" "node_modules\\tsx\\dist\\cli.cjs" "%TEMP%\\accomplish-%ACCOMPLISH_TASK_ID%.mts"'
+  ? 'PowerShell: $env:PATH="$env:NODE_BIN_PATH;$env:PATH"; & "$env:NODE_BIN_PATH\\node.exe" "node_modules\\tsx\\dist\\{{TSX_ENTRY}}" "$env:TEMP\\accomplish-${env:ACCOMPLISH_TASK_ID}.mts"\n' +
+    'cmd.exe only: set "PATH=%NODE_BIN_PATH%;%PATH%" && "%NODE_BIN_PATH%\\node.exe" "node_modules\\tsx\\dist\\{{TSX_ENTRY}}" "%TEMP%\\accomplish-%ACCOMPLISH_TASK_ID%.mts"'
   : 'PATH="${NODE_BIN_PATH}:$PATH" npx tsx "/tmp/accomplish-${ACCOMPLISH_TASK_ID:-default}.mts"'}
 Always prefix page names and screenshot files with the task ID.
 
@@ -1370,7 +1355,7 @@ export async function generateOpenCodeConfig(options?: {
       return [runtime, path.join(skill, 'server.mjs')];
     }
     const entry = path.join(skill, 'src', 'index.ts');
-    const tsx = resolveTsxCliForSkill(skill) || resolveAnyTsxCli(skillsPath);
+    const tsx = resolveTsxCli(skill) || resolveAnyTsxCli(skillsPath);
     return tsx ? [mcpNodeCommand, tsx, entry] : ['npx', 'tsx', entry];
   };
 
@@ -1697,7 +1682,9 @@ export function buildOpenCodeSystemPrompt(params: {
   const template = params.buildMode
     ? [IDENTITY_PROMPT, BUILD_ENVIRONMENT, SAFETY_AND_BEHAVIOR, browser].filter(Boolean).join('\n\n')
     : [IDENTITY_PROMPT, CHAT_ENVIRONMENT, browser, (browser ? '' : '\n') + SAFETY_AND_BEHAVIOR].filter(Boolean).join('\n\n');
+  const browserCli = browser && resolveTsxCli(path.join(params.skillsPath, 'dev-browser'));
   let systemPrompt = template
+    .replaceAll('{{TSX_ENTRY}}', browserCli ? path.basename(browserCli) : 'cli.mjs')
     .replace(/\{\{SKILLS_PATH\}\}/g, params.skillsPath)
     .replace(/\{\{CUSTOM_MCP_REGISTRY_PATH\}\}/g, params.customMcpRegistryPath)
     .replace(/\{\{FILESYSTEM_PERMISSION_RULES\}\}/g, buildFilesystemPermissionRules(permissionSettings, params.buildMode));
