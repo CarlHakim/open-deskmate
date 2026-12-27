@@ -19,6 +19,9 @@ export async function published() {
       if (items.length < 100) break;
     }
   }
+  return selectReleases(list);
+}
+export function selectReleases(list) {
   const versions = list
     .filter((r) => !r.draft && r.published_at && /^v\d+\.\d+\.\d+([-.][\w.-]+)?$/.test(r.tag_name))
     .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at));
@@ -27,12 +30,15 @@ export async function published() {
   return { versions, current };
 }
 function asset(r, key) {
-  return r.assets.find(
+  return (r.assets ?? []).find(
     (a) =>
       a.name === 'OpenDeskmate-' + r.tag_name.slice(1) + '-win-x64-' + key + '.exe' &&
       a.size > 0 &&
       a.browser_download_url === origin + '/releases/download/' + r.tag_name + '/' + a.name
   );
+}
+export function windowsDownloads(release) {
+  return ['installer', 'portable'].map((key) => asset(release, key).browser_download_url);
 }
 const date = (r) =>
   new Date(r.published_at).toLocaleDateString('en-GB', {

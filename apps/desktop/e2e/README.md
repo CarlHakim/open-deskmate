@@ -139,9 +139,15 @@ pnpm test:e2e:ui
 # Run in debug mode
 pnpm test:e2e:debug
 
-# View HTML report
+# Keep a local report for inspection (PowerShell)
+$env:ODM_KEEP_REPORTS = '1'
+pnpm test:e2e
+Remove-Item Env:ODM_KEEP_REPORTS
 pnpm test:e2e:report
 ```
+
+By default the desktop test scripts remove local E2E results, screenshots and
+temporary profiles on exit, including failed runs. CI retains artifacts for upload.
 
 ## Writing Tests
 

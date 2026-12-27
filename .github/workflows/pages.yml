@@ -11,6 +11,11 @@ on:
       - 'apps/desktop/src/renderer/components/layout/messaging-settings.ts'
       - 'packages/shared/src/types/**'
   workflow_dispatch:
+    inputs:
+      expected_tag:
+        description: Verify the newly published Windows release before deployment
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -23,11 +28,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           package-manager-cache: false
@@ -36,6 +41,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - run: npm --prefix docs/_build test
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_WINDOWS_TAG: ${{ inputs.expected_tag }}
       - uses: actions/upload-pages-artifact@v5
         with:
           path: docs/_site

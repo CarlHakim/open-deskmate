@@ -18,6 +18,7 @@ export default defineConfig({
     },
   },
   test: {
+    cache: false,
     name: 'integration',
     globals: true,
     root: __dirname,

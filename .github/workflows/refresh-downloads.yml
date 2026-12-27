@@ -17,4 +17,5 @@ jobs:
       - name: Request the website build on main
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+          NEW_TAG: ${{ github.event.action == 'published' && github.event.release.tag_name || '' }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main -f expected_tag="$NEW_TAG"
