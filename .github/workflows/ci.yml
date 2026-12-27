@@ -55,6 +55,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - run: npm --prefix docs/_build test
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   upgrade:
     needs: scope

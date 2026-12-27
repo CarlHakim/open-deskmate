@@ -3,7 +3,11 @@ import { resolve, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
 import assert from 'node:assert/strict';
-const root = fileURLToPath(new URL('../_site/', import.meta.url));
+import { published } from './releases.mjs';
+import { verifyReleasePages } from './verify-release.mjs';
+const root = process.env.ODM_SITE_STAGE
+  ? resolve(process.env.ODM_SITE_STAGE, 'site')
+  : fileURLToPath(new URL('../_site/', import.meta.url));
 const read = (file) => readFileSync(resolve(root, file), 'utf8');
 const domain = 'https://opendeskmate.com';
 const pages = new Map(),
@@ -61,7 +65,12 @@ for (const [kind, count] of [
     assert(!guide.body.textContent.includes('All apps connectors'), card.href);
   }
 }
-assert.equal(pages.get('/download/').querySelectorAll('a[href$=".exe"]').length, 2);
+const releases = await published();
+verifyReleasePages(pages, releases, process.env.EXPECTED_WINDOWS_TAG);
+if (releases.versions[0] !== releases.current) {
+  console.warn('Missing Windows files for', releases.versions[0].tag_name, 'so downloads use', releases.current.tag_name);
+}
+console.log('Verified homepage, installer, portable and changelog for', releases.current.tag_name);
 const models = pages.get('/integrations/models/');
 const headings = Array.from(models.querySelectorAll('.stackable th'), (th) => th.textContent);
 assert.equal(headings.length, 3);

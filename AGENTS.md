@@ -8,11 +8,14 @@ Openwork is a standalone desktop automation assistant built with Electron. The a
 
 ## Before pushing updates or publishing releases
 
+On main, use `pnpm sync:main` for the synchronisation below. It fetches tags, fast-forwards when possible and regenerates and verifies the local website even if main is unchanged. For manual integration run `pnpm website:refresh` afterwards. Repeat after any subsequent sync or website edits. Resolve verification failures before pushing.
+
 1. Inspect the branch, upstream, worktree and index with `git status -sb` and `git branch -vv`. Include untracked files when identifying local work. Fetch the latest remote history and tags with `git fetch origin --tags`.
 2. Compare the target branch with its remote counterpart. For main, run `git rev-list --left-right --count HEAD...origin/main` and inspect incoming commits and paths. Check for overlap with local edits before integration.
 3. On main, use `git merge --ff-only origin/main` when behind and safe. Preserve staged, unstaged and untracked work and verify it after syncing. If histories diverge or files overlap, safeguard local changes and resolve the differences before proceeding. Never discard work or force-push to main. For feature branches, check their upstream and account for changes on main separately.
 4. Review the intended diff, stage only relevant files and run the applicable checks in CONTRIBUTING.md against the integrated code. Build release artifacts from the verified revision. Fetch again before pushing and repeat integration, affected tests and builds if the remote advanced.
 5. When authorised to push, verify the remote commit and monitor the applicable GitHub checks for that revision. Before publishing, verify that the release tag and downloads match the tested revision.
+6. Only when authorised to publish, push the verified tag and use `pnpm release:github` with the tag, both Windows files and release notes as described in docs/_build/README.md. This rebuilds and checks the local website after publication. For releases made another way or to retry verification, run `pnpm release:verify` without republishing. Confirm the Website deployment and live download links before reporting success.
 
 ## Common Commands
 

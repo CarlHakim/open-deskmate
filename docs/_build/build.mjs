@@ -9,7 +9,7 @@ import { connectorPages } from './connectors.mjs';
 import { published, releasePages } from './releases.mjs';
 
 const docs = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const output = resolve(docs, '_site');
+const output = process.env.ODM_SITE_STAGE ? resolve(process.env.ODM_SITE_STAGE, 'site') : resolve(docs, '_site');
 const read = (f) => readFileSync(resolve(docs, f), 'utf8').replaceAll('\r\n', '\n');
 const write = (name, data) => {
   const file = resolve(output, name);
@@ -21,7 +21,7 @@ const md = new MarkdownIt({ html: false, linkify: false });
 const e = md.utils.escapeHtml;
 const releases = await published();
 const tag = releases.current.tag_name;
-rmSync(output, { recursive: true, force: true });
+if (!process.env.ODM_SITE_STAGE) rmSync(output, { recursive: true, force: true });
 mkdirSync(output);
 for (const file of [
   'CNAME',
@@ -36,7 +36,7 @@ for (const file of [
 }
 const connectorList = (kind) => catalog.filter((item) => item.kind === kind);
 const home = read('index.html')
-  .replaceAll(/v\d+\.\d+\.\d+/g, tag)
+  .replace('<span>Latest</span>', '<span>' + tag + '</span>')
   .replace(/\d+ app integrations/, connectorList('apps').length + ' app integrations')
   .replace(/\d+ messaging connectors/, connectorList('messaging').length + ' messaging connectors')
   .replace(
@@ -50,7 +50,7 @@ const home = read('index.html')
         .join('') +
       '</ul>'
   )
-  .replace('a Windows prerelease', releases.current.prerelease ? 'a Windows prerelease' : 'a Windows release')
+  .replace('the latest Windows build', tag + (releases.current.prerelease ? ', a Windows prerelease' : ', a Windows release'))
   .replace(/(href|src)="\.\//g, '$1="/');
 const start = home.slice(0, home.indexOf('<main id="main">'));
 const end = home.slice(home.indexOf('<footer id="contact">'));
