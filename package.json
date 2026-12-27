@@ -29,9 +29,9 @@
   "packageManager": "pnpm@9.15.0",
   "devDependencies": {
     "next": "^15.5.29",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "rimraf": "^6.1.4"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "rimraf": "^6.1.6"
   },
   "pnpm": {
     "overrides": {
