@@ -41,7 +41,6 @@ function PDF({ bytes }: { bytes: Uint8Array }) {
         engine.GlobalWorkerOptions.workerSrc = script.default;
         const task = engine.getDocument({
           data: bytes.slice(),
-          isEvalSupported: false,
           disableAutoFetch: true,
           disableFontFace: true,
           useSystemFonts: false,
