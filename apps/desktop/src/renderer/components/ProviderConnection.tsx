@@ -1,12 +1,13 @@
 import type { ReactNode } from 'react';
 import { AudioLines, ChevronDown, Plug, Waypoints } from 'lucide-react';
-import { SiClaude, SiGoogle, SiGooglegemini, SiOpenai, SiX } from 'react-icons/si';
+import { BsOpenai } from 'react-icons/bs';
+import { SiClaude, SiGoogle, SiGooglegemini, SiX } from 'react-icons/si';
 
 export function ProviderMark({ id }: { id: string }) {
   const size = 'h-5 w-5 shrink-0';
   switch (id) {
     case 'openai':
-    case 'chatgpt-plan': return <SiOpenai className={size} />;
+    case 'chatgpt-plan': return <BsOpenai className={size} />;
     case 'google-ai-plan': return <SiGooglegemini className={size + ' text-indigo-400'} />;
     case 'google': return <SiGoogle className={size + ' text-blue-400'} />;
     case 'anthropic': return <SiClaude className={size + ' text-orange-400'} />;

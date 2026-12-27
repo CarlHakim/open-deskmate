@@ -10,9 +10,9 @@
     "dev": "npx tsx --watch src/index.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "better-sqlite3": "^11.5.0",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.0.0"
   },
   "overrides": {
