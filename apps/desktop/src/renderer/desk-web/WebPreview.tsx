@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDown,
@@ -676,12 +676,13 @@ function place(content: ReactElement, host?: HTMLElement | null) {
 
 function MoreKeys({ children }: { children: ReactNode }) {
   const keys = useRef<HTMLDetailsElement>(null);
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
+  // The native toggle event is queued. Handle Escape as soon as the menu
+  // opens, before it can reach the shortcut that restores the whole preview.
+  useLayoutEffect(() => {
     const current = keys.current;
-    if (!current || !open) return;
+    if (!current) return;
     const dismiss = (event: Event) => {
-      if (!current.contains(event.target as Node)) current.open = false;
+      if (current.open && !current.contains(event.target as Node)) current.open = false;
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || !current.open) return;
@@ -698,9 +699,9 @@ function MoreKeys({ children }: { children: ReactNode }) {
       document.removeEventListener('pointerdown', dismiss);
       document.removeEventListener('focusin', dismiss);
     };
-  }, [open]);
+  }, []);
   return (
-    <details ref={keys} onToggle={event => setOpen(event.currentTarget.open)}>
+    <details ref={keys}>
       <summary title="More keys" aria-label="More keys">
         <Keyboard />
         <span className="od-pv-short">More keys</span>

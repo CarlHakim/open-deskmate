@@ -603,6 +603,18 @@ async function checkPreviewLayout(page, operation) {
     await key('Expand preview').click();
     await reachable(page.locator('.od-live-preview .od-pv-input input'));
     await page.locator('.od-live-preview .od-pv-caption').waitFor();
+    // Send Escape before the browser delivers the asynchronous details toggle.
+    // It must dismiss only the menu, leaving the expanded preview intact.
+    const dismissed = await more.evaluate(summary => {
+      summary.click();
+      const menu = summary.closest('details');
+      if (!menu.open) return false;
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      summary.dispatchEvent(escape);
+      return escape.defaultPrevented && !menu.open;
+    });
+    assert.ok(dismissed, 'Immediate Escape should close only More keys');
+    await key('Restore preview').waitFor();
     await more.click();
     await key('End').waitFor();
     await page.keyboard.press('Escape');
