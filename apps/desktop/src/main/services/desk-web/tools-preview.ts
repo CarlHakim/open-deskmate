@@ -210,6 +210,10 @@ export async function openPreview(
     });
     const deadline = setTimeout(close, 20000);
     try {
+      // Windows can clamp the initial offscreen window to the monitor's work
+      // area. Restore the selected viewport before the project's first layout.
+      const [initialWidth, initialHeight] = window.getContentSize();
+      if (initialWidth !== width || initialHeight !== height) window.setContentSize(width, height);
       session.setPermissionCheckHandler(() => false);
       session.setPermissionRequestHandler((_wc, _permission, done) => done(false));
       session.on('will-download', (event) => event.preventDefault());

@@ -131,6 +131,9 @@ async function verify() {
       previewTools(context, 'project', target.root, 'agent', op, data);
     await assert.rejects(run('previewOpen', { size: 'phone' }), /does not own/);
     target.pid = server.pid!;
+    // Reproduce Windows limiting the initial window to a 720p display even
+    // when the machine running this test has a larger desktop.
+    app.once('browser-window-created', (_event, window) => window.setContentSize(390, 720));
     const { id } = (await run('previewOpen', { size: 'phone' })) as { id: string };
     const [view] = BrowserWindow.getAllWindows();
     assert.equal(view.isVisible(), false);

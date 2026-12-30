@@ -1,5 +1,5 @@
 const { spawn } = require('node:child_process');
-const { mkdtemp, rm } = require('node:fs/promises');
+const { mkdtemp, realpath, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 
@@ -13,7 +13,10 @@ async function run([tool, ...args]) {
   }
 
   // Never sweep shared temp paths or the checkout. Concurrent runs own separate trees.
-  const dir = await mkdtemp(path.join(tmpdir(), 'odm-test-'));
+  // Windows runners can supply an 8.3 alias for TEMP. Web project access
+  // deliberately rejects aliases, so create fixtures under the full path.
+  const base = process.platform === 'win32' ? await realpath(tmpdir()) : tmpdir();
+  const dir = await mkdtemp(path.join(base, 'odm-test-'));
   try {
     const env = {
       ...process.env, TEMP: dir, TMP: dir, TMPDIR: dir,
