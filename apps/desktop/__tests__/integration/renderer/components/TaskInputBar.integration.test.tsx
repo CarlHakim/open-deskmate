@@ -6,9 +6,10 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, screen, fireEvent, waitFor } from '@testing-library/react';
 import { render } from '../render-with-theme';
 import React from 'react';
+import type { ContextWindowEstimateResponse } from '@accomplish/shared';
 import TaskInputBar, { type TaskInputBarHandle } from '@/components/landing/TaskInputBar';
 import { createMockAccomplish } from '../../../test-utils/mock-accomplish';
 
@@ -25,15 +26,25 @@ const mockAccomplish = createMockAccomplish({
   estimateContextWindow: vi.fn().mockResolvedValue({
     provider: 'anthropic',
     model: 'claude-3-opus',
-    contextLimitTokens: 200000,
-    maxOutputTokens: 4096,
-    promptTokensEst: 10,
-    usedPct: 0.00005,
-    remainingInput: 199990,
-    safeRemainingForReply: 195000,
-    estimated: true,
-    breakdown: { system: 0, tools: 0, retrieved: 0, history: 0, newMessage: 10 },
-  }),
+    estimate: {
+      promptTokensEst: 10,
+      estimated: true,
+      breakdown: { system: 0, tools: 0, retrieved: 0, history: 0, newMessage: 10 },
+    },
+    context: {
+      contextLimitTokens: 200000,
+      maxOutputTokens: 4096,
+      headroomSafetyTokens: 894,
+      promptTokens: 10,
+      usedPct: 0.00005,
+      remainingInput: 199990,
+      safeRemainingForReply: 195000,
+    },
+    droppedMessages: 0,
+    trimmed: false,
+    summaryInserted: false,
+    shouldResetSession: false,
+  } satisfies ContextWindowEstimateResponse),
   getSelectedModel: vi.fn().mockResolvedValue({ provider: 'anthropic', id: 'claude-3-opus' }),
   getOllamaConfig: vi.fn().mockResolvedValue(null),
   getVoiceWakeConfig: vi.fn().mockResolvedValue({
@@ -103,12 +114,14 @@ describe('TaskInputBar Integration', () => {
       await waitFor(() => {
         expect(ref.current).not.toBeNull();
       });
-      ref.current!.setValue('Review my inbox for urgent messages');
+      act(() => ref.current!.setValue('Review my inbox for urgent messages'));
 
       const textarea = screen.getByRole('textbox');
       await waitFor(() => {
         expect(textarea).toHaveValue('Review my inbox for urgent messages');
       });
+      // Wait for the debounced estimate to render before unmounting the input.
+      expect(await screen.findByRole('button', { name: 'Context window details' })).toBeInTheDocument();
     });
 
     it('should render submit button', () => {
