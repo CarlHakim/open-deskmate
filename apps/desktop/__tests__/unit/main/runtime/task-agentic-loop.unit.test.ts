@@ -122,6 +122,7 @@ describe('runAgenticLoop', () => {
       taskId,
       agentId: 'agent-1',
       sessionIdHint: 'session-1',
+      options: { internal: { automationRunId: 'same-webhook' } },
       completion: Promise.resolve(successResult),
       agent: {
         deferredToolDiscoveryEnabled: true,
@@ -141,6 +142,7 @@ describe('runAgenticLoop', () => {
       agentId: 'agent-1',
       options: {
         internal: {
+          automationRunId: 'same-webhook',
           suppressAgenticLoop: true,
           hiddenPrompt: true,
         },

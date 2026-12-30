@@ -18,9 +18,12 @@ vi.mock('@/lib/analytics', () => ({
 
 const unsubscribeStatus = vi.fn();
 const unsubscribeUpdate = vi.fn();
+const unsubscribeFolders = vi.fn();
 const api = createMockAccomplish({
   listTasks: vi.fn<(agentId?: string) => Promise<Task[]>>(),
+  getTask: vi.fn().mockResolvedValue(null),
   listFolders: vi.fn<() => Promise<Folder[]>>(),
+  onFoldersChanged: vi.fn<(_callback: () => void) => () => void>().mockReturnValue(unsubscribeFolders),
   getTaskFolderAssignments: vi.fn().mockResolvedValue({}),
   assignTaskToFolder: vi.fn().mockResolvedValue({}),
   updateFolder: vi.fn().mockResolvedValue({}),
@@ -216,6 +219,7 @@ describe('Sidebar integration', () => {
 
   it.each([
     ['Automations', 'Automations'],
+    ['OpenDeskMate Web', 'OpenDeskMate Web'],
     ['Prompt library', 'Saved Prompts & Recipes'],
   ])('opens %s at the correct settings destination', async (shortcut, destination) => {
     await mount();
@@ -244,6 +248,30 @@ describe('Sidebar integration', () => {
     await mount();
     fireEvent.click(button(/new project/i));
     expect(await screen.findByRole('dialog', { name: 'Create Project' })).toBeVisible();
+  });
+
+  it('refreshes project assignments from Web without opening or rewriting a conversation', async () => {
+    const now = new Date().toISOString();
+    const { unmount } = await mount([task('one', 'Market review')]);
+    const currentTask = task('one', 'Market review', {
+      status: 'running', messages: [{ id: 'm', timestamp: now, type: 'user', content: 'Keep this draft' }],
+    });
+    useTaskStore.setState({ currentTask });
+    api.getTaskFolderAssignments.mockResolvedValueOnce({ one: 'folder' });
+    api.listFolders.mockResolvedValue([{
+      id: 'folder', name: 'Research', isExpanded: true, order: 0, createdAt: now, updatedAt: now,
+    }]);
+    const changed = api.onFoldersChanged.mock.calls[0][0];
+    await act(async () => changed());
+    expect(button('Research')).toBeVisible();
+    expect(useTaskStore.getState().tasks[0].folderId).toBe('folder');
+    await act(async () => changed());
+    expect(useTaskStore.getState().tasks[0].folderId).toBeUndefined();
+    expect(useTaskStore.getState().currentTask).toEqual(currentTask);
+    expect(api.getTask).not.toHaveBeenCalled();
+    expect(api.assignTaskToFolder).not.toHaveBeenCalled();
+    unmount();
+    expect(unsubscribeFolders).toHaveBeenCalledOnce();
   });
 
   it('preserves project expansion and drag-and-drop filing', async () => {

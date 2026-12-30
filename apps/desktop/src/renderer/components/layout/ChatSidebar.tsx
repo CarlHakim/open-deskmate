@@ -11,6 +11,7 @@ import {
   Clock3,
   FileSearch,
   FolderPlus,
+  Globe,
   GitBranch,
   GripVertical,
   Inbox,
@@ -556,6 +557,16 @@ export default function ChatSidebar(props: ChatSidebarProps) {
             >
               <Clock3 className="size-[18px]" />
               {!collapsed && 'Automations'}
+            </button>
+            <button
+              type="button"
+              className={cn(shortcut, collapsed && 'justify-center px-0')}
+              aria-label="OpenDeskMate Web"
+              title="OpenDeskMate Web"
+              onClick={() => props.onSettings('OpenDeskMate Web')}
+            >
+              <Globe className="size-[18px]" />
+              {!collapsed && 'OpenDeskMate Web'}
             </button>
             <button
               type="button"

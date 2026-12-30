@@ -1,0 +1,119 @@
+.odw-pair {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  justify-items: center;
+  align-items: safe center;
+  padding: 22px;
+  overflow: auto;
+  background: radial-gradient(ellipse at 50% 0%, #163832, #0e141d 58%);
+  color: #eaf1fa;
+  font:
+    15px/1.55 system-ui,
+    sans-serif;
+  color-scheme: dark;
+}
+.odw-pair * {
+  box-sizing: border-box;
+}
+.odw-pair section {
+  width: min(100%, 410px);
+  min-width: 0;
+  background: #171e29;
+  border: 1px solid #344353;
+  padding: clamp(20px, 5vw, 36px);
+  border-radius: 22px;
+  box-shadow: 0 24px 80px #060e1544;
+}
+.odw-pair header,
+.odw-pair button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 650;
+}
+.odw-pair header {
+  margin-bottom: 30px;
+}
+.odw-pair small {
+  font-weight: 500;
+  letter-spacing: 0.03em;
+}
+.odw-pair h1 {
+  font-size: clamp(22px, 6vw, 28px);
+  font-weight: 680;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+  margin: 12px 0;
+}
+.odw-pair p,
+.odw-pair footer {
+  color: #afbed1;
+  margin: 0 0 20px;
+  font-size: 14px;
+}
+.odw-pair label {
+  display: block;
+  color: #d9e3f0;
+  font-weight: 550;
+  font-size: 14px;
+  margin: 12px 0;
+}
+.odw-pair input,
+.odw-pair button {
+  width: 100%;
+  border-radius: 10px;
+  padding: 12px 14px;
+  min-height: 44px;
+  font: inherit;
+}
+.odw-pair input {
+  display: block;
+  font-weight: 400;
+  font-size: 16px;
+  background: #0d141e;
+  border: 1px solid #394758;
+  margin-top: 5px;
+  color: white;
+}
+.odw-pair input:focus-visible,
+.odw-pair button:focus-visible {
+  outline: 2px solid #59dfcb;
+  outline-offset: 2px;
+}
+.odw-pair button {
+  justify-content: center;
+  border: none;
+  color: #06322d;
+  background: #5ce1cc;
+  margin-top: 22px;
+  cursor: pointer;
+  font-weight: 650;
+}
+.odw-pair button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.odw-pair strong,
+.odw-pair small,
+.odw-pair form > svg,
+.odw-pair section > div > svg {
+  color: #61e0cb;
+}
+.odw-pair strong {
+  display: block;
+  font:
+    600 32px ui-monospace,
+    monospace;
+  letter-spacing: 0.18em;
+  margin-bottom: 16px;
+}
+.odw-pair footer {
+  font-size: 12px;
+  margin: 20px 0 0;
+}
+.odw-pair [role='alert'] {
+  margin-top: 16px;
+  color: #ffaa9f;
+}

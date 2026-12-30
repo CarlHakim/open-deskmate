@@ -27,6 +27,12 @@ export async function resumeAgentEngineSession(
   agentIdOverride?: string,
   options?: DispatchTaskOptions
 ): Promise<DispatchResult> {
+  // A webhook may follow up as soon as it sees completion. Let the previous
+  // adapter release this ID before resuming, without retrying any task.
+  if (existingTaskId && options?.source === 'gateway') {
+    const cleanup = getTaskManager().getPendingCleanup(existingTaskId);
+    if (cleanup) await cleanup;
+  }
   return resumeTaskSession(sessionId, prompt, existingTaskId, agentIdOverride, options);
 }
 

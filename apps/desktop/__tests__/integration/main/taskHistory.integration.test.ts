@@ -99,6 +99,102 @@ describe('taskHistory Integration', () => {
     process.chdir(originalCwd);
   });
 
+  it('synchronises accepted Web builds, follow-ups and terminal status without replacing desktop edits', async () => {
+    const history = await import('@main/store/taskHistory');
+    const builds = await import('@main/store/buildTaskHistory');
+    const { trackWebBuild, checkBuildSession } = await import('@main/services/desk-web/tasks-history');
+    const { setWebTaskWindow } = await import('@main/services/desk-web/tasks-window');
+    const send = vi.fn();
+    setWebTaskWindow(() => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send } }) as any);
+    const sessionId = 'scope';
+    const task: Task = { ...createMockTask('remote', 'Fix the navigation'), agentId: 'john', buildMode: true,
+      buildBudgetScopeId: sessionId, buildWorkspaceRelativePath: 'site', usageProjectId: 'board', status: 'running',
+      messages: [createMockMessage('user', 'user', 'Fix the navigation')] };
+    history.saveTask(task);
+    trackWebBuild(task);
+    expect(send).toHaveBeenCalledWith('build-mode:history:changed', expect.objectContaining({ sessionId, agentId: 'john', taskId: task.id }));
+    const initial = builds.getBuildTaskSession(sessionId)!;
+    expect(builds.retainedBuildSessions('john')[0]).toMatchObject({
+      titleSourcePrompt: '', messages: [], execution: { goalPrompt: '', runtimeLogs: [] },
+    });
+    expect(builds.retainedBuildSessions('john', task.id)[0].messages.map(m => m.id)).toEqual(['user']);
+    expect(initial.execution).toMatchObject({ workspaceRelativePath: 'site', usageProjectId: 'board' });
+    expect(initial.runs).toHaveLength(1);
+    expect(builds.findBuildSessionForTask(task)?.id).toBe(sessionId);
+    expect(builds.findBuildSessionForTask({ ...task, agentId: 'another' })).toBeNull();
+    builds.renameBuildTaskSession({ sessionId, title: 'Pinned site' });
+    builds.setPinnedBuildTaskSession({ sessionId, pinned: true });
+    builds.updateBuildTaskSession({ sessionId, selectedPresetId: 'preset', goalPrompt: 'Local draft' });
+    history.addTaskMessage(task.id, createMockMessage('a1', 'assistant', 'Navigation updated.'));
+    history.updateTaskStatus(task.id, 'completed', new Date().toISOString());
+    history.updateTaskSessionId(task.id, 'runner-session');
+    await Promise.resolve();
+    const completed = builds.getBuildTaskSession(sessionId)!;
+    expect(completed.runs[0]).toMatchObject({ id: initial.runs[0].id, status: 'completed', sessionId: 'runner-session' });
+    expect(completed.messages.map(m => m.id)).toEqual(['user','a1']);
+    expect(builds.retainedBuildSessions('john')[0].title).toBe('Pinned site');
+    expect(builds.retainedBuildSessions('john', task.id)[0].messages.map(m => m.id)).toEqual(['user','a1']);
+    expect(builds.buildSessionsForWeb('john').get(task.id)).toEqual({ title: 'Pinned site', pinned: true, archived: false });
+    history.addTaskMessage(task.id, createMockMessage('follow', 'user', 'Improve it further'));
+    history.updateTaskStatus(task.id, 'running');
+    trackWebBuild({ ...task, startedAt: new Date().toISOString() });
+    builds.updateBuildTaskSession({ sessionId, messages: initial.messages });
+    builds.updateBuildTaskSession({ sessionId, activeRun: completed.runs[0], messages: initial.messages, lifecycleStatus: 'completed' });
+    const current = builds.getBuildTaskSession(sessionId)!;
+    expect(current.runs).toHaveLength(2);
+    expect(current.lifecycleStatus).toBe('active');
+    expect(current.execution).toMatchObject({ selectedPresetId: 'preset', goalPrompt: 'Local draft', usageProjectId: 'board' });
+    expect(current.messages.map(m => m.id)).toEqual(['user','a1','follow']);
+    expect(() => checkBuildSession({ ...task, buildWorkspaceRelativePath: 'other' })).toThrow('changed');
+    builds.deleteBuildTaskSession({ sessionId });
+    expect(builds.retainedBuildSessions('john')).toHaveLength(0);
+    expect(builds.retainedBuildSessions('john', task.id)).toHaveLength(0);
+    history.updateTaskStatus(task.id, 'interrupted');
+    await Promise.resolve();
+    expect(builds.getBuildTaskSession(sessionId)).toBeNull();
+  });
+
+  it('keeps Web reads isolated and invalidates selected messages and summary rows on update or deletion', async () => {
+    const history = await import('@main/store/taskHistory');
+    const task = { ...createMockTask('chosen'), agentId: 'john', messages: [createMockMessage('one', 'user', 'Hello')] };
+    history.saveTask(task);
+    history.flushPendingTasks();
+    const selected = () => history.getTask(task.id, undefined, 'web');
+    const summary = () => history.webTaskIndex('john').get(task.id);
+    expect(summary()?.messages).toEqual([]);
+    selected()!.messages.splice(0);
+    expect(selected()?.messages).toHaveLength(1);
+    history.addTaskMessage(task.id, createMockMessage('two', 'assistant', 'World'));
+    history.updateTaskStatus(task.id, 'completed', new Date().toISOString());
+    expect(summary()?.status).toBe('completed');
+    expect(selected()?.messages).toHaveLength(2);
+    history.flushPendingTasks();
+    expect(selected()?.messages).toHaveLength(2);
+    expect(summary()?.messages).toEqual([]);
+    history.deleteTask(task.id);
+    expect(summary()).toBeUndefined();
+    expect(selected()).toBeUndefined();
+    history.flushPendingTasks();
+    expect(summary()).toBeUndefined();
+    expect(selected()).toBeUndefined();
+  });
+
+  it('keeps private Build holds in memory without any desktop Build history session', async () => {
+    const history = await import('@main/store/taskHistory');
+    const builds = await import('@main/store/buildTaskHistory');
+    const { trackWebBuild } = await import('@main/services/desk-web/tasks-history');
+    const task: Task = { ...createMockTask('private'), agentId: 'john', buildMode: true, privacyMode: 'incognito',
+      buildBudgetScopeId: 'private-scope', status: 'running' };
+    history.saveTask(task);
+    trackWebBuild(task);
+    history.updateTaskStatus(task.id, 'interrupted', undefined, { status: 'interrupted', error: 'Build paused.' });
+    expect(history.getTask(task.id)?.result?.error).toBe('Build paused.');
+    history.updateTaskStatus(task.id, 'running');
+    expect(history.getTask(task.id)?.result).toBeUndefined();
+    expect(builds.getBuildTaskSession('private-scope')).toBeNull();
+    expect(builds.buildSessionsForWeb('john').size).toBe(0);
+  });
+
   it.each(['EPERM','EACCES','EBUSY'])('retries a locked Windows history rename and saves the newest task status on %s', async code => {
     const { saveTask, getTask, updateTaskStatus, flushPendingTasks } = await import('@main/store/taskHistory');
     const { default: Store } = await import('electron-store');

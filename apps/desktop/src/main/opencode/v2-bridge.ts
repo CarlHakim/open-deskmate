@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import guards from './request-guards';
 import budget from './build-budget-transport';
 import checkpoint from './checkpoint-plugin';
+import { assertWebProjectAccess, checkWebTool, webToolEnabled } from './web-tools';
 
 type Wire = Record<string, any>;
 const name = (tool: string) => tool === 'shell' ? 'bash' : tool;
@@ -21,6 +22,7 @@ export default Plugin.define({
   setup: async (ctx: Wire) => {
     const build = process.env.OPENDESKMATE_BUILD_REQUEST === '1';
     const directory = ctx.location.directory;
+    const web = process.env.OPENDESKMATE_WEB_POLICY ? JSON.parse(process.env.OPENDESKMATE_WEB_POLICY) : undefined;
     const limits = new Map<string, any>();
     const originals = new Map<string, any>();
     const client = { session: {
@@ -38,9 +40,11 @@ export default Plugin.define({
     // v2 starts MCP servers asynchronously. Wait once for the configured
     // local tools before OpenCode takes the first model's tool snapshot.
     const config = JSON.parse(readFileSync(process.env.OPENCODE_CONFIG!, 'utf8'));
+    const effectiveTools = config.agent?.[config.default_agent || 'accomplish']?.tools;
+    const permitted = (id: string) => !web || webToolEnabled(web, id, effectiveTools);
     const local = new Set(Object.keys(config.mcp ?? {}).filter(key => {
       const server = config.mcp[key];
-      return server.enabled !== false && server.type === 'local';
+      return server.enabled !== false && (server.type === 'local' || (web?.root && key === 'project'));
     }));
     let ready: Promise<void> | undefined;
     async function waitForTools() {
@@ -96,10 +100,17 @@ export default Plugin.define({
     }
     await ctx.tool.transform((editor: Wire) => {
       for (const { id } of editor.list()) {
-        if (/^(?:automation_|opencode_|execute$|subagent$|question$)/.test(id)) editor.remove(id);
+        if (!permitted(id) || /^(?:automation_|opencode_|execute$|subagent$|question$)/.test(id)) editor.remove(id);
       }
     });
     await ctx.tool.hook('execute.before', async (event: Wire) => {
+      if (web) {
+        if (!permitted(event.tool)) throw Error('This tool is unavailable to this device.');
+        // The standalone Harness Lab fixture has no device. Real Web runs
+        // always mark their policy live, including retries and continuations.
+        if (web.root && web.live) await assertWebProjectAccess();
+        checkWebTool(web, event.tool, event.input, directory);
+      }
       const input = { sessionID: event.sessionID, callID: event.id, tool: name(event.tool) };
       const options = { args: args(event.input) };
       await checks['tool.execute.before'](input, options);
@@ -124,6 +135,13 @@ export default Plugin.define({
       const sessionID = event.sessionID;
       try {
         await checks['chat.params']({ sessionID });
+        // The v2 host can append its synthetic execute tool after discovery.
+        // Strip it from the per-request catalogue too, including on resumes.
+        if (web) {
+          for (const id of Object.keys(event.tools)) {
+            if (!permitted(id)) delete event.tools[id];
+          }
+        }
         if (!build) return;
         for (const [toolID, tool] of Object.entries(event.tools)) {
           await checks['tool.definition']({ toolID: name(toolID) }, tool as { description: string });

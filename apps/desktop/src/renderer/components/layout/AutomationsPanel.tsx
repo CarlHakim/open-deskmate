@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { CalendarClock, CalendarDays, CheckCircle2, ChevronRight, Clock, Ellipsis, Globe, History, Lock, PauseCircle, Play, RefreshCw, Sparkles, TriangleAlert, User, Webhook } from 'lucide-react';
-import type { ScheduledTask, ScheduleRun } from '@accomplish/shared';
+import { CalendarClock, CalendarDays, ChevronRight, Clock, Ellipsis, Globe, History, LayoutTemplate, Play, RefreshCw, Sparkles, User, Webhook } from 'lucide-react';
+import type { ScheduleConfig, ScheduledTask } from '@accomplish/shared';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { AutomationRunHistory, Outcome, runDate as date, timezone } from './AutomationRunHistory';
+import { useSettingsSectionActive } from './settings-section-activity';
 
 const tabs = [
-  ['Schedules', CalendarClock], ['Webhooks', Webhook], ['Gateway & access', Lock], ['Run history', History],
+  ['Schedules', CalendarClock], ['Webhooks & triggers', Webhook], ['Run history', History], ['Templates', LayoutTemplate],
 ] as const;
-const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 
 export function frequency(cron: string) {
@@ -18,37 +19,42 @@ export function frequency(cron: string) {
   return label + ' at ' + hour.padStart(2,'0') + ':' + minute.padStart(2,'0');
 }
 
-function date(value?: string) {
-  if (!value) return '—';
-  const instant = new Date(value);
-  const today = new Date();
-  const tomorrow = new Date();
-  tomorrow.setDate(today.getDate()+1);
-  const day = instant.toDateString() === today.toDateString() ? 'Today' :
-    instant.toDateString() === tomorrow.toDateString() ? 'Tomorrow' : instant.toLocaleDateString();
-  return day + ', ' + instant.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', hour12:false });
-}
-
-function Outcome({run}: {run?: ScheduleRun}) {
-  if (!run) return <span className="text-muted-foreground">Unknown</span>;
-  const [label, Icon, color] = ({
-    success: ['Success', CheckCircle2, 'text-teal-700 dark:text-teal-300'],
-    error: ['Failed', TriangleAlert, 'text-red-600 dark:text-red-400'],
-    interrupted: ['Interrupted', PauseCircle, 'text-amber-700 dark:text-amber-300'],
-    running: ['Running', Clock, 'text-primary'],
-  } as const)[run.status];
-  return <span className={'inline-flex items-center gap-1 ' + color}><Icon size={14}/>{label}</span>;
-}
+type Template = Pick<ScheduleConfig, 'name' | 'prompt' | 'cron'>;
+const templates: readonly Template[] = [
+  {
+    name: 'Morning briefing',
+    cron: '0 8 * * 1-5',
+    prompt: 'Review my calendar for today. List meetings in local time, flag overlaps and suggest what to prepare. If the calendar is unavailable, tell me. Leave events unchanged.',
+  },
+  {
+    name: 'Inbox digest',
+    cron: '0 16 * * 1-5',
+    prompt: 'Summarise emails received in the last 24 hours. Highlight deadlines and messages that need my reply. Do not send replies or change read status.',
+  },
+  {
+    name: 'Daily project review',
+    cron: '0 17 * * *',
+    prompt: 'Review the last 24 hours of Git commits and the current changes in the working folder. Summarise progress and flag anything that needs review. Do not edit files or run project scripts.',
+  },
+  {
+    name: 'Weekly planning',
+    cron: '0 9 * * 1',
+    prompt: 'Review open tasks and deadlines in my task list for the coming week. Suggest three priorities and flag any blockers. Keep the task list unchanged.',
+  },
+];
 
 interface Props {
   expanded: boolean;
   onExpand: (expanded: boolean) => void;
   schedules: ScheduledTask[];
   agent: string;
+  activeAgentId: string;
+  agents: ReadonlyArray<{id: string; name: string}>;
+  onTemplate: (template: Template) => boolean;
+  templateDisabled?: boolean;
   folder?: string | null;
   editing: string | null;
   webhooks: ReactNode;
-  gateway: ReactNode;
   advanced: ReactNode;
   preview: ReactNode;
   description: ReactNode;
@@ -62,6 +68,7 @@ interface Props {
 }
 
 export function AutomationsPanel(p: Props) {
+  const active = useSettingsSectionActive();
   const [tab, setTab] = useState('Schedules');
   const { expanded, onExpand: setExpanded } = p;
   const [filter, setFilter] = useState('All statuses');
@@ -69,21 +76,18 @@ export function AutomationsPanel(p: Props) {
   const top = useRef<HTMLDivElement>(null);
   const refresh = useRef(p.onRefresh);
   refresh.current = p.onRefresh;
-  const history = tab === 'Run history';
-  const records = p.schedules.flatMap(schedule => (schedule.runs ?? []).map(run => ({schedule,run})))
-    .sort((a,b) => b.run.startedAt.localeCompare(a.run.startedAt));
-  const running = records.some(({run}) => run.status === 'running');
+  const running = p.schedules.some(schedule => schedule.runs?.some(run => run.status === 'running'));
   useEffect(() => {
-    if (tab !== 'Schedules' && tab !== 'Run history') return;
+    if (!active || tab !== 'Schedules') return;
     const timer = setInterval(() => {
       if (!document.hidden) void refresh.current(true);
     }, running ? 3000 : 30000);
     return () => clearInterval(timer);
-  }, [tab, running]);
+  }, [tab, running, active]);
 
   function revealForm() {
     setExpanded(true);
-    requestAnimationFrame(() => top.current?.scrollIntoView({block:'nearest'}));
+    requestAnimationFrame(() => top.current?.scrollIntoView?.({block:'nearest'}));
   }
   async function act(id: string, operation: () => Promise<void>) {
     setPending(id);
@@ -97,13 +101,41 @@ export function AutomationsPanel(p: Props) {
   return <div className="min-w-0 space-y-4 text-sm">
     <nav aria-label="Automation views" className="flex flex-wrap gap-x-4 border-b border-border">
       {tabs.map(([name,Icon]) => <button key={name} type="button" aria-pressed={tab === name}
-        onClick={() => setTab(name)}
+        onClick={() => {
+          if (name === 'Schedules' && tab !== name) void refresh.current(true);
+          setTab(name);
+        }}
         className={'flex items-center gap-1.5 border-b-2 px-1 py-2 text-xs font-medium hover:text-primary ' +
           (tab === name ? 'border-primary text-primary' : 'border-transparent text-muted-foreground')}>
         <Icon size={15}/>{name}</button>)}
     </nav>
-    <div hidden={tab !== 'Webhooks'}>{p.webhooks}</div>
-    <div hidden={tab !== 'Gateway & access'}>{p.gateway}</div>
+    <div hidden={tab !== 'Webhooks & triggers'}>{p.webhooks}</div>
+    {tab === 'Run history' && (
+      <AutomationRunHistory key={p.activeAgentId} activeAgentId={p.activeAgentId} agents={p.agents} />
+    )}
+    {tab === 'Templates' && <div className="space-y-3">
+      <h3 className="font-semibold">Automation templates</h3>
+      <p className="text-xs text-muted-foreground">
+        Choose a starting point for {p.agent}. Review the prompt, time and any connections it needs before selecting Add schedule.
+      </p>
+      <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
+        {templates.map(template => (
+          <article key={template.name} className="flex flex-col items-start gap-2 rounded-xl border border-border bg-card p-4">
+            <h4 className="font-medium">{template.name}</h4>
+            <span className="inline-flex items-center gap-1.5 text-xs text-primary">
+              <CalendarClock size={14}/>{frequency(template.cron)}
+            </span>
+            <p className="mb-1 flex-1 text-xs leading-relaxed text-muted-foreground">{template.prompt}</p>
+            <Button size="sm" variant="outline" aria-label={'Use template for ' + template.name}
+              disabled={p.templateDisabled} onClick={() => {
+                if (!p.onTemplate(template)) return;
+                setTab('Schedules');
+                revealForm();
+              }}>Use template <ChevronRight/></Button>
+          </article>
+        ))}
+      </div>
+    </div>}
     <div hidden={tab !== 'Schedules'}>
       <div ref={top} className="space-y-3 rounded-xl border border-primary/60 bg-primary/[0.03] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -120,24 +152,16 @@ export function AutomationsPanel(p: Props) {
         <div hidden={!showAdvanced}><div className="space-y-3 border-t border-border pt-3">{p.advanced}</div></div>
       </div>
     </div>
-    {(history || tab === 'Schedules') && <>
+    {tab === 'Schedules' && <>
       {p.error && <p role="alert" className="text-xs text-destructive">{p.error}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="mr-auto font-semibold">{history ? 'Run history' : 'Your schedules'} <span className="rounded-full bg-muted px-2 py-0.5 text-xs">{history ? records.length : p.schedules.length}</span></h3>
-        {!history && <select aria-label="Filter schedules" value={filter} onChange={event => setFilter(event.target.value)}
+        <h3 className="mr-auto font-semibold">Your schedules <span className="rounded-full bg-muted px-2 py-0.5 text-xs">{p.schedules.length}</span></h3>
+        <select aria-label="Filter schedules" value={filter} onChange={event => setFilter(event.target.value)}
           className="rounded-md border border-input bg-background px-2 py-1.5 text-xs">
-          {['All statuses','Enabled','Paused','Failed'].map(name => <option key={name}>{name}</option>)}</select>}
+          {['All statuses','Enabled','Paused','Failed'].map(name => <option key={name}>{name}</option>)}</select>
         {refreshButton}
       </div>
-      {history ? <div className="divide-y divide-border rounded-xl border border-border">
-        {!records.length && <p className="p-4 text-muted-foreground">No recorded runs yet. New scheduled and manual runs will appear here.</p>}
-        {records.map(({schedule,run}) => <div key={run.id} className="space-y-1 p-3 text-xs">
-          <div className="flex items-center justify-between gap-2"><strong className="break-all">{schedule.name}</strong><Outcome run={run}/></div>
-          <p className="text-muted-foreground">{run.trigger === 'manual' ? 'Manual' : 'Scheduled'} · {date(run.startedAt)}
-            {run.finishedAt && ' · Finished ' + date(run.finishedAt)}</p>
-          {run.error && <p className="break-words text-destructive">{run.error}</p>}
-        </div>)}
-      </div> : <div className="overflow-x-auto rounded-xl border border-border">
+      <div className="overflow-x-auto rounded-xl border border-border">
         {!visible.length ? <p className="p-4 text-muted-foreground">{p.loading ? 'Loading schedules…' : p.schedules.length ? 'No matching schedules.' : 'No schedules yet. Describe a task above or open Advanced setup.'}</p> :
         <table className="w-full text-left text-xs">
           <thead className="bg-muted/40 text-muted-foreground"><tr>{['Schedule','Next run','Last run','Enabled',''].map(name =>
@@ -186,8 +210,8 @@ export function AutomationsPanel(p: Props) {
             </tbody>;
           })}
         </table>}
-      </div>}
-      <p className="flex items-center gap-2 text-xs text-muted-foreground"><Clock size={13}/>Run times shown in {timezone}.{history && ' Up to 50 runs per saved schedule.'}</p>
+      </div>
+      <p className="flex items-center gap-2 text-xs text-muted-foreground"><Clock size={13}/>Run times shown in {timezone}.</p>
     </>}
   </div>;
 }

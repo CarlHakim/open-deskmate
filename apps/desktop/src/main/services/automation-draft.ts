@@ -63,7 +63,7 @@ function parseHourMinute(text: string): { hour: number; minute: number; found: b
   };
 }
 
-function createLocalDraft(request: AutomationDraftRequest): AutomationDraftResult {
+export function createLocalDraft(request: AutomationDraftRequest): AutomationDraftResult {
   const text = normalizeText(request.text, 2000);
   const lower = text.toLowerCase();
   const warnings: string[] = [];

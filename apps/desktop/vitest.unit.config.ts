@@ -9,6 +9,9 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
+      // Resolve the shared artwork to Windows paths in the Web renderer tests.
+      '/assets/agent-characters': path.resolve(__dirname, 'public/assets/agent-characters'),
+      '/assets/chat-backgrounds': path.resolve(__dirname, 'public/assets/chat-backgrounds'),
       '@': path.resolve(__dirname, 'src/renderer'),
       '@main': path.resolve(__dirname, 'src/main'),
       '@renderer': path.resolve(__dirname, 'src/renderer'),

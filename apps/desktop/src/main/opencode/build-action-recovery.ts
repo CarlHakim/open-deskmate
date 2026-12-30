@@ -501,8 +501,8 @@ function fileSnapshot(root: string, filePath: unknown, allowed?: string[]): { fi
 
 // Shell commands and UI tests have their own recovery protocols. Remaining
 // mutations use the same persistent effect review when the result is uncertain.
-export function isGeneralBuildAction(tool: string, input: unknown): boolean {
-  return !isRecoveryShellTool(tool) && !isObservationTool(tool, input) && !isBuildUiTest(tool);
+export function isGeneralBuildAction(tool: string, input: unknown, scopedProject = !!process.env.OPENDESKMATE_WEB_PROJECT_URL): boolean {
+  return !isRecoveryShellTool(tool) && !isObservationTool(tool, input, scopedProject) && !isBuildUiTest(tool);
 }
 
 function nativeEditProof(workspace: string | undefined, tool: string, input: unknown, allowed?: string[]) {
@@ -602,7 +602,10 @@ export function buildActionRecovery(directory: string | undefined, workspace: st
         if (cause) return hold('This action already failed and its effects were inspected. Use the inspection result and choose a different action. Verify the remaining work.', [cause]);
       }
     }
-    if (active && !observationTool(tool, input) && !(uiTest && readOnlyUiTest(input)) && !(shell && isRecoveryDiagnosticCommand(input))) {
+    // Let the agent inspect a problem. A listing or static scan cannot stand
+    // in for reading the affected file or rerunning a required project test.
+    const projectRead = process.env.OPENDESKMATE_WEB_PROJECT_URL && tool.startsWith('project_') && isObservationTool(tool, input, true);
+    if (active && !projectRead && !observationTool(tool, input) && !(uiTest && readOnlyUiTest(input)) && !(shell && isRecoveryDiagnosticCommand(input))) {
       if (tool === 'edit' && typeof args.oldString === 'string' && args.oldString && typeof args.newString === 'string' && args.oldString !== args.newString && !args.replaceAll) {
         const file = fileSnapshot(workspace, args.filePath, approved());
         const read = file && reads.get(session + '\0' + file.file);

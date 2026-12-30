@@ -626,6 +626,8 @@ const accomplishAPI = {
     ipcRenderer.invoke('nodes:camera:status', { nodeId }),
 
   // Gateway (remote WebChat)
+  webAdmin: (input:import('@shared/types/desk-web').WebAdminRequest) =>
+    ipcRenderer.invoke('desk-web:admin',input),
   getGatewayConfig: (): Promise<unknown> =>
     ipcRenderer.invoke('gateway:get'),
   setGatewayConfig: (config: unknown): Promise<unknown> =>
@@ -913,6 +915,11 @@ const accomplishAPI = {
     ipcRenderer.invoke('build-mode:presets:delete', payload),
   setActiveBuildPreset: (payload: { agentId: string; presetId?: string | null }): Promise<{ activePresetId?: string }> =>
     ipcRenderer.invoke('build-mode:presets:set-active', payload),
+  onBuildHistoryChange: (callback: (change: import('@accomplish/shared').BuildHistoryChange) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, change: import('@accomplish/shared').BuildHistoryChange) => callback(change);
+    ipcRenderer.on('build-mode:history:changed', listener);
+    return () => ipcRenderer.removeListener('build-mode:history:changed', listener);
+  },
   listBuildTaskHistorySessions: (payload: BuildTaskHistoryListInput): Promise<BuildTaskSessionListResult> =>
     ipcRenderer.invoke('build-mode:history:list', payload),
   getBuildTaskHistorySession: (payload: { sessionId: string }): Promise<BuildTaskSession | null> =>
@@ -1111,6 +1118,8 @@ const accomplishAPI = {
   // Automations
   listSchedules: (): Promise<unknown[]> =>
     ipcRenderer.invoke('schedules:list'),
+  listAutomationRuns: (): Promise<import('@accomplish/shared').AutomationRun[]> =>
+    ipcRenderer.invoke('automation:runs'),
   upsertSchedule: (config: unknown, scheduleId?: string): Promise<unknown> =>
     ipcRenderer.invoke('schedules:upsert', config, scheduleId),
   deleteSchedule: (scheduleId: string): Promise<void> =>
@@ -1212,6 +1221,11 @@ const accomplishAPI = {
     ipcRenderer.invoke('log:event', payload),
 
   // Folder operations (synced with webchat)
+  onFoldersChanged: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('folder:changed', listener);
+    return () => ipcRenderer.removeListener('folder:changed', listener);
+  },
   listFolders: (): Promise<unknown[]> =>
     ipcRenderer.invoke('folder:list'),
   createFolder: (config: { name: string; icon?: string; color?: string; usageProjectId?: string | null; assigneeIds?: string[] | null }): Promise<unknown> =>

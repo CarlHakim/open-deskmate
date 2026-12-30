@@ -19,6 +19,7 @@ import { getLaunchAtLogin, getRunInBackground } from './store/appSettings';
 import { initBackground, setQuitting } from './background';
 import { initScheduler } from './services/scheduler';
 import { startWebhookServer } from './services/webhook-server';
+import { setWebTaskWindow } from './services/desk-web/tasks-window';
 import { protectLegacyMessagingSecrets } from './store/gatewayConnectorExtensions';
 import { startMessagingSchedules, stopMessagingSchedules } from './services/messaging-schedules';
 import { startGatewayConnectorRuntimes, stopGatewayConnectorRuntimes } from './services/gateway-connector-runtimes';
@@ -1020,7 +1021,8 @@ if (!gotTheLock) {
     nodeToolsApiServer = startNodeToolsApiServer();
     buildRuntimeToolsApiServer = startBuildRuntimeToolsApiServer();
     toolDiscoveryApiServer = startToolDiscoveryApiServer();
-    webhookServer = startWebhookServer();
+    setWebTaskWindow(() => mainWindow);
+    webhookServer = startWebhookServer(isolatedTestProfile ? 0 : undefined);
     try { protectLegacyMessagingSecrets(); } catch { console.warn('Check messaging credential storage before using connectors.'); }
     startConnectorBridgeRuntime();
     try { startMessagingSchedules(); } catch { console.warn('Scheduled messages could not be loaded.'); }

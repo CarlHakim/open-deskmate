@@ -4,6 +4,7 @@ import { credentialVersion } from './app-connector-activity';
 import type { AppConnectorExtensionId } from '@accomplish/shared';
 import { listAppConnectorExtensionDefinitions, resolveAppConnectorExtensionConfig, getAppConnectorRuntimeKey } from '../store/appConnectorExtensions';
 import { getGatewayConfig } from '../store/gatewayConfig';
+import { gatewayPort } from './gateway-listener';
 import {
   deleteAppConnectorSecret,
   getAppConnectorOAuthClientSecret,
@@ -92,7 +93,7 @@ const FLOW_TTL_MS = 10 * 60 * 1000;
 const FLOW_HISTORY_TTL_MS = 60 * 60 * 1000;
 const APP_PROTOCOL_REDIRECT_URI = 'accomplish://callback';
 const OAUTH_HTTP_CALLBACK_PATH = '/api/opendeskmate/callback';
-const LOOPBACK_REDIRECT_URI = `http://127.0.0.1:18888${OAUTH_HTTP_CALLBACK_PATH}`;
+const loopbackRedirectUri = () => `http://127.0.0.1:${gatewayPort()}${OAUTH_HTTP_CALLBACK_PATH}`;
 
 const GOOGLE_CONNECTOR_IDS = new Set<AppConnectorExtensionId>([
   'google-slides',
@@ -364,7 +365,7 @@ async function resolveOAuthRedirectUri(
     return APP_PROTOCOL_REDIRECT_URI;
   }
   if (redirectMode === 'loopback') {
-    return LOOPBACK_REDIRECT_URI;
+    return loopbackRedirectUri();
   }
 
   const publicBaseUrl = await resolvePublicOAuthBaseUrl(metadata);
@@ -380,7 +381,7 @@ async function resolveOAuthRedirectUri(
   if (publicBaseUrl) {
     return buildHttpCallbackRedirectUri(publicBaseUrl);
   }
-  return LOOPBACK_REDIRECT_URI;
+  return loopbackRedirectUri();
 }
 
 function extractCallbackParam(parsedUrl: URL, key: string): string {

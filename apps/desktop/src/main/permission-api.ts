@@ -11,6 +11,7 @@ import fs from 'fs';
 import { BrowserWindow } from 'electron';
 import type { PermissionRequest, FileOperation } from '@accomplish/shared';
 import { enqueueWebPermissionRequest } from './services/webhook-permissions';
+import { webChanged } from './services/desk-web/events';
 import path from 'path';
 import { getWorkspaceRoot } from './store/appSettings';
 import { getTask } from './store/taskHistory';
@@ -82,6 +83,7 @@ export function resolvePermission(requestId: string, allowed: boolean): boolean 
   pendingPermissions.delete(requestId);
   filePermissionMeta.delete(requestId);
   pendingPermissionRequests.delete(requestId);
+  webChanged();
   return true;
 }
 
@@ -354,12 +356,13 @@ export function startPermissionApiServer(port = PERMISSION_API_PORT): http.Serve
       targetPath: policyInput.targetPath,
     });
     pendingPermissionRequests.set(requestId, permissionRequest);
+    webChanged();
 
     // Send to every renderer. The active route can change between the model
     // asking for permission and the UI drawing the prompt.
     broadcastPermissionRequest(permissionRequest);
     try {
-      enqueueWebPermissionRequest(permissionRequest);
+      if (getTask(taskId)?.privacyMode !== 'incognito') enqueueWebPermissionRequest(permissionRequest);
     } catch (err) {
       console.warn('[Permission API] Failed to enqueue web permission request:', err);
     }
@@ -373,6 +376,7 @@ export function startPermissionApiServer(port = PERMISSION_API_PORT): http.Serve
           pendingPermissions.delete(requestId);
           filePermissionMeta.delete(requestId);
           pendingPermissionRequests.delete(requestId);
+          webChanged();
           reject(new Error('Permission request timed out'));
         }, PERMISSION_TIMEOUT_MS);
 

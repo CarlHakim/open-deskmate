@@ -1,0 +1,78 @@
+.od-composer-foot {
+  container: compose / inline-size;
+}
+.od-composer-foot .od-token {
+  order: 1;
+}
+.od-composer-foot .od-all-actions {
+  color: var(--action);
+  min-width: 32px;
+  white-space: nowrap;
+}
+.od-composer-foot .od-starter,
+.od-all-actions span {
+  display: none;
+}
+@container compose (min-width: 480px) {
+  .od-all-actions span {
+    display: inline;
+  }
+}
+@container compose (min-width: 780px) {
+  .od-composer-foot .od-starter {
+    display: inline-flex;
+    background: var(--panel);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+}
+.od-prompt-tabs {
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface);
+  border-radius: 12px;
+}
+.od-prompt-tabs button {
+  flex: 1 1 auto;
+  min-height: 36px;
+  padding: 3px 6px;
+}
+.od-sheet pre.od-prompt-preview {
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: 13px;
+  margin: 6px 0 0;
+  padding: 0;
+}
+.od-slash {
+  margin-bottom: 5px;
+  display: grid;
+  max-height: min(174px, 18dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--panel);
+  padding: 3px;
+}
+.od-slash button {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  overflow-wrap: anywhere;
+  gap: 10px;
+  min-height: 40px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  color: var(--fg);
+  font-size: 13px;
+}
+.od-slash button span {
+  color: var(--action);
+  min-width: 80px;
+  font-weight: 600;
+}
+.od-slash button:hover,
+.od-slash button[aria-selected='true'] {
+  background: var(--tint);
+}

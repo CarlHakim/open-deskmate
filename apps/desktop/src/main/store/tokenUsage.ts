@@ -5,6 +5,8 @@ import { computeCostUsd, getPricingForModel } from '../services/context/model-re
 export type TokenTurnLog = {
   id: string;
   taskId: string;
+  /** One automation can take multiple turns. A later webhook can reuse its task. */
+  automationRunId?: string;
   createdAt: string;
   provider: ProviderType;
   model: string;
@@ -33,6 +35,34 @@ const tokenUsageStore = new Store<TokenUsageSchema>({
 });
 
 const MAX_TURNS = 2000;
+
+export function automationUsage(runIds: Set<string>) {
+  const totals = new Map<string, { totalTokens: number; estimatedTokens: boolean }>();
+  if (!runIds.size) return totals;
+  try {
+    // Each log entry already contains the latest cumulative usage for its turn,
+    // including cached input. Do not sum streaming updates or add cache hits again.
+    for (const { automationRunId: id, usage } of tokenUsageStore.get('turns') ?? []) {
+      if (!id || !runIds.has(id) || !usage || !Number.isFinite(usage.totalTokens) || usage.totalTokens < 0) continue;
+      const previous = totals.get(id);
+      totals.set(id, {
+        totalTokens: (previous?.totalTokens ?? 0) + usage.totalTokens,
+        estimatedTokens: !!previous?.estimatedTokens || usage.estimated,
+      });
+    }
+  } catch {
+    // A usage read failure should never turn a completed task into a failure.
+    console.warn('[Automations] Token totals unavailable.');
+  }
+  return totals;
+}
+
+// Log entries are newest first. Historical tasks should display the recorded
+// model even if the owner has since selected another default for that agent.
+export function getRecordedTaskModel(taskId:string):string|undefined {
+  const record=tokenUsageStore.get('turns').find(t=>t.taskId===taskId);
+  return record?.model;
+}
 export function getTaskCost(taskId: string): { costUsd: number; costIncomplete: boolean } {
   const turns = (tokenUsageStore.get('turns') ?? []).filter(turn => turn.taskId === taskId);
   return {

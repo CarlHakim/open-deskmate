@@ -202,6 +202,14 @@ export default function Sidebar() {
     loadFolders();
   }, [loadFolders, activeAgentId]);
 
+  // Web sends an invalidation only. Reload the active agent's folder list,
+  // assignment map and compact conversation rows without opening any chat.
+  useEffect(() => accomplish.onFoldersChanged?.(() => {
+    void Promise.all([loadFolders(), loadTasks()]).catch(() => {
+      console.warn('Could not refresh conversation folders.');
+    });
+  }), [accomplish, loadFolders, loadTasks]);
+
   useEffect(() => {
     void loadUsageProjects(true);
   }, [loadUsageProjects]);

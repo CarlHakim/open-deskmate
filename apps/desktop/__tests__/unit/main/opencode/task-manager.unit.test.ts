@@ -214,6 +214,25 @@ describe('Task Manager Module', () => {
   });
 
   describe('TaskManager Class', () => {
+    it('retains the Web policy through initial launch and automatic Build recovery', async () => {
+      const { getWebRun, webConfig } = await import('@main/services/desk-web/tasks-policy');
+      const manager = new TaskManager(), callbacks = createMockCallbacks();
+      const launch = vi.spyOn(MockOpenCodeAdapter.prototype, 'startTask');
+      const ctx = { grants: ['build', 'files'], deviceId: 'phone', active: () => true, require: vi.fn(),
+        project: () => ({ root: '/project', agentId: 'john' }) } as import('@main/services/desk-web/context').WebContext;
+      await manager.startTask('web', webConfig(ctx, { prompt: 'Check the page', buildMode: true,
+        privacyMode: 'incognito', agentId: 'john', workingDirectory: '/project', requiresBrowser: true }, 'project'), callbacks);
+      await vi.waitFor(() => expect(createdAdapters[0].getSessionId()).toBeTruthy());
+      const sessionId = createdAdapters[0].getSessionId()!;
+      createdAdapters[0].simulateComplete({ status: 'interrupted', buildCheckRepair: true, buildRepairKey: 'types',
+        sessionId, error: 'Missing passing typecheck.' });
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+      for (const [run] of launch.mock.calls) {
+        expect(run.requiresBrowser).toBe(false);
+        expect(getWebRun(run)?.tools).toEqual({ root: '/project', edit: false });
+      }
+      await manager.interruptTask('web');
+    });
     it('continues distinct problems in the same session and limits repeated endings with the same unresolved problem', async () => {
       const manager = new TaskManager({maxConcurrentTasks:1}), callbacks = createMockCallbacks();
       const queuedCallbacks = createMockCallbacks();
@@ -382,6 +401,25 @@ describe('Task Manager Module', () => {
     });
 
     describe('startTask()', () => {
+      it('exposes the cleanup of a completed turn without waiting for or admitting duplicate running work', async () => {
+        const manager = new TaskManager();
+        const callbacks = createMockCallbacks();
+        await manager.startTask('hook', { prompt: 'First request' }, callbacks);
+        await vi.waitFor(() => expect(createdAdapters[0].getSessionId()).toBeTruthy());
+        expect(manager.getPendingCleanup('hook')).toBeUndefined();
+        await expect(manager.startTask('hook', { prompt: 'Duplicate' }, callbacks)).rejects.toThrow(/already running/);
+        createdAdapters[0].simulateComplete({ status: 'success' });
+        await vi.waitFor(() => expect(callbacks.onComplete).toHaveBeenCalledOnce());
+        const cleanup = manager.getPendingCleanup('hook');
+        expect(cleanup).toBeDefined();
+        await cleanup;
+        expect(manager.hasActiveTask('hook')).toBe(false);
+        await manager.startTask('hook', { prompt: 'Follow-up' }, callbacks);
+        expect(manager.getPendingCleanup('hook')).toBeUndefined();
+        expect(manager.hasActiveTask('hook')).toBe(true);
+        manager.dispose();
+      });
+
       it('should start a single task successfully', async () => {
         // Arrange
         const manager = new TaskManager();

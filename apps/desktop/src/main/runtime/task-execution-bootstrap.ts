@@ -35,6 +35,7 @@ export function createTaskCompletionController<T>(): {
 
 export function initializeTaskTurnTracking(params: {
   taskId: string;
+  automationRunId?: string;
   activeTurnByTaskId: Map<string, ActiveTurnRecord>;
   turnId: string;
   prepared: {
@@ -68,6 +69,7 @@ export function initializeTaskTurnTracking(params: {
   addTurnLog({
     id: params.turnId,
     taskId: params.taskId,
+    ...(params.automationRunId && { automationRunId: params.automationRunId }),
     createdAt: new Date().toISOString(),
     provider: params.prepared.provider,
     model: params.prepared.model,

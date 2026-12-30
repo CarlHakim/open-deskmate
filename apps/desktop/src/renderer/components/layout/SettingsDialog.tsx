@@ -26,6 +26,7 @@ import {
   type RefObject,
 } from 'react';
 import { getAccomplish } from '@/lib/accomplish';
+import { WebDevicesPanel } from './WebDevicesPanel';
 import { analytics } from '@/lib/analytics';
 import {
   Dialog,
@@ -178,6 +179,8 @@ import { CHAT_BACKGROUNDS, DEFAULT_CHAT_BACKGROUND_ID } from '@/lib/chat-backgro
 import { VoicePanel } from './VoicePanel';
 import { SkillActions, SkillsPanel } from './SkillsPanel';
 import { AutomationsPanel, frequency } from './AutomationsPanel';
+import { GatewaySettingsPanel, WebhookEndpoints } from './GatewaySettingsPanel';
+import { SettingsSectionActive } from './settings-section-activity';
 import { AgentWorkspace, type AgentTab } from './AgentWorkspace';
 import AgentAvatarPicker, { AgentAvatarIcon } from './AgentAvatarPicker';
 import { DeferredSearchAuditDialog } from './DeferredDialogs';
@@ -387,7 +390,9 @@ const SETTINGS_SECTION_SEARCH_KEYWORDS: Record<string, string[]> = {
   'Saved Prompts & Recipes': ['saved prompts', 'recipes', 'categories', 'prompt library'],
   Skills: ['skills', 'skill curator', 'save as skill', 'dependencies', 'learning'],
   Plugins: ['plugins', 'connectors', 'tool plugins', 'managed plugins'],
-  Automations: ['scheduled tasks', 'schedules', 'always on', 'heartbeat', 'draft schedule'],
+  Automations: ['scheduled tasks', 'schedules', 'always on', 'heartbeat', 'draft schedule', 'webhooks', 'triggers', 'run history', 'templates', 'cron'],
+  'OpenDeskMate Web': ['WebChat', 'web access', 'remote access', 'phone', 'tablet', 'browser', 'QR code', 'pair a device', 'paired devices', 'access history', 'device permissions'],
+  'Gateway & Security': ['network', 'port', 'bind address', 'Tailscale', 'Serve', 'Funnel', 'auth', 'API token', 'password', 'security log', 'routing', 'sessions', 'RPC', 'diagnostics', 'connector discovery'],
   'Messaging Connector Extensions': ['telegram', 'discord', 'slack', 'messaging', 'connector', 'delivery', 'bot token'],
   'App Connector Extensions': ['apps', 'google drive', 'notion', 'github', 'connector'],
   'Voice Wake + Talk Mode': ['voice', 'microphone', 'wake word', 'talk mode'],
@@ -465,6 +470,18 @@ const SETTINGS_SECTION_VISUALS: Record<string, SettingsSectionVisual> = {
     accentClass: 'bg-amber-500',
     headerClass: 'bg-amber-500/10',
     iconClass: 'border-amber-500/25 bg-amber-500/10 text-amber-500',
+  },
+  'OpenDeskMate Web': {
+    Icon: Globe,
+    accentClass: 'bg-teal-500',
+    headerClass: 'bg-teal-500/10',
+    iconClass: 'border-teal-500/25 bg-teal-500/10 text-teal-500',
+  },
+  'Gateway & Security': {
+    Icon: Shield,
+    accentClass: 'bg-sky-500',
+    headerClass: 'bg-sky-500/10',
+    iconClass: 'border-sky-500/25 bg-sky-500/10 text-sky-500',
   },
   'Messaging Connector Extensions': {
     Icon: MessagesSquare,
@@ -1307,7 +1324,11 @@ function SettingsSectionContent({ active, heading, load, children }: {
     }
   }, [active, heading, load]);
   // Keep visited forms mounted so switching categories preserves edits.
-  return active || visited ? <div className="px-4 py-4">{children}</div> : null;
+  return active || visited ? (
+    <SettingsSectionActive.Provider value={active}>
+      <div className="px-4 py-4">{children}</div>
+    </SettingsSectionActive.Provider>
+  ) : null;
 }
 
 function SettingsPanel({ render }: { render: () => ReactNode }) {
@@ -1526,7 +1547,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [mobileNodesMaxLivePreviews, setMobileNodesMaxLivePreviewsState] = useState(3);
   const [mobileNodesDisplayName, setMobileNodesDisplayNameState] = useState('');
   const [webhookBindMode, setWebhookBindModeState] = useState<'localhost' | 'all'>('localhost');
-  const [webhookBindNeedsRestart, setWebhookBindNeedsRestart] = useState(false);
   const [startupSaving, setStartupSaving] = useState(false);
   const [browserProfile, setBrowserProfileState] = useState('default');
   const [browserProfileSaving, setBrowserProfileSaving] = useState(false);
@@ -1878,6 +1898,13 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const settingsContentScrollRef = useRef<HTMLDivElement | null>(null);
   const settingsScrollRafRef = useRef<number | null>(null);
   const settingsMenuStateTimeoutRef = useRef<number | null>(null);
+
+  const openSettingsPage = (heading: 'OpenDeskMate Web' | 'Gateway & Security') => {
+    setSettingsSectionQuery('');
+    setSettingsNavigationMode('category');
+    setSelectedSettingsSectionId(getSettingsSectionKey(heading));
+    if (settingsContentScrollRef.current) settingsContentScrollRef.current.scrollTop = 0;
+  };
 
   const markSettingsMenuSectionActive = useCallback((sectionId: string) => {
     if (activeSettingsSectionIdRef.current === sectionId) return;
@@ -2309,6 +2336,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   const [gatewayTokenSaving, setGatewayTokenSaving] = useState(false);
   const [gatewayPasswordSaving, setGatewayPasswordSaving] = useState(false);
   const [gatewayStatusLoading, setGatewayStatusLoading] = useState(false);
+  const [gatewayConfigReady, setGatewayConfigReady] = useState(false);
   const [gatewayError, setGatewayError] = useState<string | null>(null);
   const [gatewayCopied, setGatewayCopied] = useState<string | null>(null);
   const [gatewayBindings, setGatewayBindings] = useState<GatewayRouteBinding[]>([]);
@@ -2675,7 +2703,6 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         );
         setMobileNodesDisplayNameState(settings?.mobileNodesDisplayName || '');
         setWebhookBindModeState(settings?.webhookBindMode === 'all' ? 'all' : 'localhost');
-        setWebhookBindNeedsRestart(false);
         const nextBrowserProfile = settings?.browserProfile || 'default';
         setBrowserProfileState(nextBrowserProfile);
         if (browserProfileInputRef.current) {
@@ -2953,14 +2980,14 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
           | null
           | undefined;
         const config = (info?.config as GatewayConfig) || null;
+        setGatewayConfigReady(Boolean(config));
         setGatewayStatus((info?.status as GatewayRuntimeStatus) || null);
         if (config) {
-          setGatewayAuthMode(config.authMode);
-          setGatewayAllowTailscale(config.allowTailscale);
-          setGatewayTailscaleMode(config.tailscaleMode);
-          setGatewayTailscaleResetOnExit(Boolean(config.tailscaleResetOnExit));
-          setGatewayRecordConnectorDiscovery(config.recordConnectorDiscovery !== false);
-          gatewayConfigRef.current.recordConnectorDiscovery = config.recordConnectorDiscovery !== false;
+          setGatewayAuthModeInstant(config.authMode);
+          setGatewayAllowTailscaleInstant(config.allowTailscale);
+          setGatewayTailscaleModeInstant(config.tailscaleMode);
+          setGatewayTailscaleResetOnExitInstant(Boolean(config.tailscaleResetOnExit));
+          setGatewayRecordConnectorDiscoveryInstant(config.recordConnectorDiscovery !== false);
           setGatewayRpcAuthMode(config.authMode);
         }
         const status = info?.status as GatewayRuntimeStatus | undefined;
@@ -3096,12 +3123,15 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       }
     };
     type Requests = Record<string, Array<() => Promise<unknown>>>;
+    const fetchGatewayOverview = async () => refreshGatewayOverview();
     const summaries: Requests = {
       'Model & API settings': [fetchKeys, fetchSelectedModel, fetchModelProviders, fetchAppSettings],
       'API usage estimate': [fetchUsagePricing],
       Skills: [fetchSkills, fetchUserSkills],
       Plugins: [fetchPlugins],
-      Automations: [fetchAutomations, fetchGateway, fetchAppSettings],
+      Automations: [fetchAutomations],
+      'OpenDeskMate Web': [fetchGatewayOverview],
+      'Gateway & Security': [fetchAppSettings],
       'Messaging Connector Extensions': [refreshGatewayConnectorExtensions],
       'App Connector Extensions': [refreshAppConnectorExtensions],
       'Voice Wake + Talk Mode': [fetchVoiceWake],
@@ -3123,7 +3153,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       'API usage estimate': [fetchUsageDetails, fetchModelProviders, fetchAgents],
       Skills: [fetchUserSkillsDeps, fetchSkillCuratorHistory, fetchAgents],
       Plugins: [fetchVersion],
-      Automations: [fetchAgents],
+      Automations: [fetchAgents, fetchGatewayOverview],
+      'Gateway & Security': [fetchGateway, fetchAgents],
       'Messaging Connector Extensions': [fetchGateway, fetchAgents],
       'App Connector Extensions': [fetchAgents, async () => setAutomationInfo(await accomplish.getAutomationInfo())],
       'Voice Wake + Talk Mode': [fetchPlatform],
@@ -5644,13 +5675,12 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     const accomplish = getAccomplish();
     const nextMode = mode === 'all' ? 'all' : 'localhost';
     setWebhookBindModeState(nextMode);
-    setWebhookBindNeedsRestart(true);
     try {
       await accomplish.setWebhookBindMode(nextMode);
     } catch (err) {
       console.error('Failed to save webhook bind mode:', err);
       setWebhookBindModeState(webhookBindMode);
-      setNodePairingError('Unable to save webhook bind setting.');
+      setGatewayError('Unable to save the gateway bind address.');
     }
   };
 
@@ -7573,6 +7603,22 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     draftText: automationDraftTextRef.current?.value ?? automationDraftText,
   });
 
+  const handleScheduleTemplate = (template: Pick<ScheduleConfig, 'name' | 'cron' | 'prompt'>) => {
+    const form = readScheduleFormValues();
+    const replacing = editingScheduleId || form.name.trim() || form.prompt.trim() || form.draftText.trim()
+      || form.cron !== '0 9 * * 1-5' || form.sessionId.trim() || scheduleReuseSession || automationDraftResult;
+    if (replacing && !window.confirm('Replace this schedule draft with the template? Your saved schedules will stay unchanged.')) return false;
+    setEditingScheduleId(null);
+    setScheduleReuseSession(false);
+    setAutomationDraftResult(null);
+    setScheduleError(null);
+    syncScheduleFormValues({
+      name: template.name, prompt: template.prompt, cron: template.cron,
+      workingDirectory: form.workingDirectory, timezone: form.timezone, sessionId: '', draftText: '',
+    });
+    return true;
+  };
+
   const handleDraftAutomationFromText = async () => {
     const formValues = readScheduleFormValues();
     const text = formValues.draftText.trim();
@@ -8429,6 +8475,34 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     };
   }, [open, mobileNodesEnabled]);
 
+  // Checking Web connectivity must not overwrite a partially edited gateway form.
+  const refreshGatewayOverview = async () => {
+    setGatewayStatusLoading(true);
+    try {
+      const info = await getAccomplish().getGatewayConfig();
+      setGatewayStatus(info?.status ?? null);
+      return true;
+    } catch {
+      setGatewayStatus(null);
+      setGatewayError('Unable to check the gateway status.');
+      return false;
+    } finally {
+      setGatewayStatusLoading(false);
+    }
+  };
+
+  const saveGatewayPort = async (port: number) => {
+    if (gatewayAutoSaveTimerRef.current) {
+      clearTimeout(gatewayAutoSaveTimerRef.current);
+      gatewayAutoSaveTimerRef.current = null;
+    }
+    try {
+      await getAccomplish().setGatewayConfig({ ...gatewayConfigRef.current, port });
+    } finally {
+      await refreshGatewayStatus();
+    }
+  };
+
   const refreshGatewayStatus = async () => {
     const accomplish = getAccomplish();
     setGatewayStatusLoading(true);
@@ -8436,6 +8510,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     try {
       const info = await accomplish.getGatewayConfig();
       const config = info.config as GatewayConfig;
+      setGatewayConfigReady(Boolean(config));
       setGatewayStatus((info.status as GatewayRuntimeStatus) || null);
       if (config) {
         setGatewayAuthModeInstant(config.authMode);
@@ -8485,9 +8560,8 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
       gatewayLastSavedRef.current = nextKey;
       await refreshGatewayStatus();
     } catch (err) {
-      if (!silent) {
-        setGatewayError(err instanceof Error ? err.message : 'Unable to save gateway settings.');
-      }
+      await refreshGatewayStatus();
+      setGatewayError(err instanceof Error ? err.message : 'Unable to save gateway settings.');
     } finally {
       if (!silent) {
         setGatewaySaving(false);
@@ -8921,33 +8995,12 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
     gatewayStatus?.localUrl || automationInfo?.localUrl || automationInfo?.webhookUrl || 'http://127.0.0.1:18888';
   const localWebhookUrl = automationInfo?.localUrl || automationInfo?.webhookUrl || '';
   const lanWebhookUrls = automationInfo?.lanUrls ?? [];
-  const publicWebhookUrl = automationInfo?.publicUrl ?? null;
-  const publicOAuthBaseUrl = publicWebhookUrl || gatewayStatus?.tailscaleUrl || null;
+  const publicWebhookUrl = gatewayStatus ? gatewayStatus.tailscaleUrl : automationInfo?.publicUrl ?? null;
+  const publicOAuthBaseUrl = publicWebhookUrl;
   const oauthCallbackPath = '/api/opendeskmate/callback';
   const oauthPublicCallbackUrl = publicOAuthBaseUrl
     ? `${publicOAuthBaseUrl.replace(/\/+$/, '')}${oauthCallbackPath}`
     : '';
-
-  const handleCopyWebhook = async () => {
-    const url = automationInfo?.localUrl || automationInfo?.webhookUrl;
-    if (!url) return;
-    try {
-      await navigator.clipboard.writeText(url);
-    } catch (err) {
-      console.warn('Failed to copy webhook URL', err);
-    }
-  };
-
-  const handleOpenWebchat = async () => {
-    const url = automationInfo?.localUrl || automationInfo?.webhookUrl;
-    if (!url) return;
-    const accomplish = getAccomplish();
-    try {
-      await accomplish.openExternal(url);
-    } catch (err) {
-      console.warn('Failed to open webchat', err);
-    }
-  };
 
   const runDoctorChecks = async () => {
     const accomplish = getAccomplish();
@@ -9405,10 +9458,12 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
         const enabledCount = pluginRegistryState?.plugins?.filter((plugin) => plugin.valid && plugin.enabled).length ?? 0;
         return `${enabledCount}/${totalCount} enabled • ${pluginRegistryState?.roots?.managed ? 'managed root ready' : 'managed root unavailable'}`;
       }
-      case 'Automations': {
-        const bindLabel = webhookBindMode === 'all' ? 'all interfaces' : 'localhost only';
-        return `${schedules.length} schedule${schedules.length === 1 ? '' : 's'} • ${gatewayAuthMode} auth • ${bindLabel}`;
-      }
+      case 'Automations':
+        return `${schedules.length} schedule${schedules.length === 1 ? '' : 's'} • Webhooks and run history`;
+      case 'OpenDeskMate Web':
+        return 'Browser links, paired devices and access history';
+      case 'Gateway & Security':
+        return 'Network, authentication and security log';
       case 'Messaging Connector Extensions': {
         const secretCount = gatewayConnectorExtensions.filter((entry) => entry.secretSet).length;
         return `${gatewayConnectorEnabledCount}/${gatewayConnectorExtensions.length} enabled • ${secretCount} credential${secretCount === 1 ? '' : 's'} set`;
@@ -9480,6 +9535,9 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
   };
 
   const basicSettingsSectionHeadings = new Set([
+    'Automations',
+    'OpenDeskMate Web',
+    'Gateway & Security',
     'Model & API settings',
     'Agents',
     'Execution Profiles',
@@ -11776,7 +11834,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
           <section>
             <h2 className="mb-4 text-base font-medium text-foreground">
               Automations
-              <InfoTip text="Use webhooks, remote WebChat, and schedules. LAN/public access may require binding to 0.0.0.0 or Tailscale. For public access, install Tailscale and enable Funnel." />
+              <InfoTip text="Schedule work, start tasks from other apps and review past runs." />
             </h2>
             <SettingsPanel render={() => (
             <AutomationsPanel
@@ -11784,830 +11842,12 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               agent={activeAgent?.name || activeAgentId || 'main'} folder={scheduleFallbackWorkspace}
               editing={editingScheduleId} onRefresh={refreshSchedules} onEdit={handleEditSchedule}
               onRun={handleRunScheduleNow} onDelete={handleDeleteSchedule} onToggle={handleToggleSchedule}
-              webhooks={<div className="rounded-xl border border-border bg-card p-4">
-              <div>
-                <div className="font-medium text-foreground">
-                  Webhook endpoints
-                  <InfoTip text="Use these URLs to trigger tasks or open WebChat. Local works only on this computer. LAN requires binding to 0.0.0.0 and a restart. Public shows when Tailscale Serve/Funnel is enabled." />
-                </div>
-                <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
-                  Trigger tasks from other apps by POSTing JSON to the webhook. LAN access requires binding to all
-                  interfaces.
-                </p>
-                <div className="mt-3 space-y-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs text-muted-foreground">
-                      Local
-                      <InfoTip text="Only works on this machine. Use for local automations or testing." />
-                    </span>
-                    <code className="rounded-md bg-muted px-2 py-1 text-xs text-foreground">
-                      {localWebhookUrl || 'Loading...'}
-                    </code>
-                    <ButtonTip text="Copy the local webhook URL.">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={handleCopyWebhook}
-                        disabled={!localWebhookUrl}
-                      >
-                        Copy
-                      </Button>
-                    </ButtonTip>
-                    <ButtonTip text="Open the local WebChat URL in a browser.">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={handleOpenWebchat}
-                        disabled={!localWebhookUrl}
-                      >
-                        Open
-                      </Button>
-                    </ButtonTip>
-                  </div>
-                  {lanWebhookUrls.length > 0 ? (
-                    lanWebhookUrls.map((url) => (
-                      <div key={url} className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs text-muted-foreground">
-                          LAN
-                          <InfoTip text="Use this on phones or devices on the same Wi‑Fi. Requires bind mode = All interfaces and app restart." />
-                        </span>
-                        <code className="rounded-md bg-muted px-2 py-1 text-xs text-foreground">{url}</code>
-                        <ButtonTip text="Copy the LAN URL.">
-                          <Button size="sm" variant="outline" onClick={() => handleCopyGatewayValue(url)}>
-                            Copy
-                          </Button>
-                        </ButtonTip>
-                        <ButtonTip text="Open the LAN URL in a browser.">
-                          <Button size="sm" variant="outline" onClick={() => handleOpenGatewayUrl(url)}>
-                            Open
-                          </Button>
-                        </ButtonTip>
-                      </div>
-                    ))
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      LAN URLs appear when bind mode is set to “All interfaces (0.0.0.0)”.
-                    </p>
-                  )}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs text-muted-foreground">
-                      Public
-                      <InfoTip text="Provided by Tailscale Serve/Funnel. Use for remote access outside your LAN. Requires Tailscale installed and logged in." />
-                    </span>
-                    <code className="rounded-md bg-muted px-2 py-1 text-xs text-foreground">
-                      {publicWebhookUrl || 'Not exposed'}
-                    </code>
-                    <ButtonTip text="Copy the public URL (Tailscale).">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleCopyGatewayValue(publicWebhookUrl)}
-                        disabled={!publicWebhookUrl}
-                      >
-                        Copy
-                      </Button>
-                    </ButtonTip>
-                    <ButtonTip text="Open the public URL in a browser.">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleOpenGatewayUrl(publicWebhookUrl)}
-                        disabled={!publicWebhookUrl}
-                      >
-                        Open
-                      </Button>
-                    </ButtonTip>
-                  </div>
-                </div>
-                <div className="mt-4 flex flex-wrap items-center gap-3">
-                  <label className="text-xs text-muted-foreground">
-                    Bind address
-                    <InfoTip text="Localhost = only this computer. All interfaces = accessible from your LAN/public reverse proxy. Changing requires restart." />
-                  </label>
-                  <select
-                    value={webhookBindMode}
-                    onChange={(event) => handleWebhookBindModeChange(event.target.value as 'localhost' | 'all')}
-                    className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  >
-                    <option value="localhost">Localhost only (127.0.0.1)</option>
-                    <option value="all">All interfaces (0.0.0.0)</option>
-                  </select>
-                  {webhookBindNeedsRestart && (
-                    <span className="text-xs text-amber-500">Restart app to apply bind changes.</span>
-                  )}
-                </div>
-              </div>
-              </div>}
-              gateway={<div className="space-y-5 rounded-xl border border-border bg-card p-4">
-              <div className="space-y-4">
-                <div>
-                  <div className="font-medium text-foreground">
-                    Remote WebChat (Tailscale)
-                    <InfoTip text="Steps: install + sign in to Tailscale on this computer, choose Serve (tailnet only) or Funnel (public), set auth, click Save, then use the generated URL." />
-                  </div>
-                  <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
-                    Expose the local WebChat and webhook endpoints over Tailscale Serve (tailnet-only) or Funnel (public).
-                  </p>
-                </div>
-
-                <div className="grid gap-3 md:grid-cols-2">
-                  <div className="grid gap-1">
-                    <label className="text-xs text-muted-foreground">
-                      Tailscale mode
-                      <InfoTip text="Serve = private tailnet URL. Funnel = public URL. Off disables exposure." />
-                    </label>
-                    <select
-                      value={gatewayTailscaleMode}
-                      onChange={(e) => {
-                        const mode = e.target.value as 'off' | 'serve' | 'funnel';
-                        setGatewayTailscaleModeInstant(mode);
-                        if (mode === 'funnel') {
-                          setGatewayAuthModeInstant('password');
-                          setGatewayAllowTailscaleInstant(false);
-                        }
-                        if (mode !== 'serve') {
-                          setGatewayAllowTailscaleInstant(false);
-                        }
-                        scheduleGatewayAutoSave();
-                      }}
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    >
-                      <option value="off">Tailscale: Off</option>
-                      <option value="serve">Tailscale: Serve (tailnet)</option>
-                      <option value="funnel">Tailscale: Funnel (public)</option>
-                    </select>
-                  </div>
-                  <div className="grid gap-1">
-                    <label className="text-xs text-muted-foreground">
-                      Auth mode
-                      <InfoTip text="Choose how remote users authenticate. Funnel requires Password." />
-                    </label>
-                    <select
-                      value={gatewayAuthMode}
-                      onChange={(e) => {
-                        setGatewayAuthModeInstant(e.target.value as 'none' | 'token' | 'password');
-                        scheduleGatewayAutoSave();
-                      }}
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      disabled={gatewayTailscaleMode === 'funnel'}
-                    >
-                      <option value="none">Auth: None</option>
-                      <option value="token">Auth: Token</option>
-                      <option value="password">Auth: Password</option>
-                    </select>
-                  </div>
-                </div>
-
-                  <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
-                  <div>
-                    <div className="text-sm font-medium text-foreground">
-                      Allow Tailscale identity
-                      <InfoTip text="When Serve is enabled, requests with tailnet identity headers can bypass token auth. Not needed for public Funnel." />
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      When Serve is enabled, allow tailnet identity headers to bypass token auth.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => {
-                      if (allowTailscaleToggleDisabled) return;
-                      setGatewayAllowTailscaleInstant(!gatewayConfigRef.current.allowTailscale);
-                      scheduleGatewayAutoSave();
-                    }}
-                    disabled={allowTailscaleToggleDisabled}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                      gatewayAllowTailscale ? 'bg-primary' : 'bg-muted'
-                    } ${allowTailscaleToggleDisabled ? 'opacity-60 cursor-not-allowed' : ''}`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                        gatewayAllowTailscale ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
-                  <div>
-                    <div className="text-sm font-medium text-foreground">
-                      Reset exposure on exit
-                      <InfoTip text="If enabled, Open Deskmate will disable Serve/Funnel when it quits. Use this if you only want temporary exposure." />
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      Reset Tailscale Serve/Funnel when Open Deskmate exits.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => {
-                      setGatewayTailscaleResetOnExitInstant(!gatewayConfigRef.current.tailscaleResetOnExit);
-                      scheduleGatewayAutoSave();
-                    }}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                      gatewayTailscaleResetOnExit ? 'bg-primary' : 'bg-muted'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                        gatewayTailscaleResetOnExit ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
-                  <div>
-                    <div className="text-sm font-medium text-foreground">
-                      Record connector observed IDs
-                      <InfoTip text="Global switch for collecting account/user/group/channel IDs from connector traffic into Last seen IDs. Disable to stop new discovery entries." />
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      Controls connector discovery recording globally.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => {
-                      setGatewayRecordConnectorDiscoveryInstant(!gatewayConfigRef.current.recordConnectorDiscovery);
-                      scheduleGatewayAutoSave();
-                    }}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
-                      gatewayRecordConnectorDiscovery ? 'bg-primary' : 'bg-muted'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
-                        gatewayRecordConnectorDiscovery ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {gatewayAuthMode === 'token' && (
-                  <div className="space-y-2">
-                    <label className="text-xs text-muted-foreground">
-                      Access token
-                      <InfoTip text="Token users must provide in the Authorization header (Bearer). Optional but recommended for LAN/public." />
-                    </label>
-                    <input
-                      type="password"
-                      key={`gateway-token-${gatewayTokenSet ? 'set' : 'unset'}-${gatewayAuthMode}`}
-                      ref={gatewayTokenInputRef}
-                      defaultValue={gatewayTokenInput}
-                      onBlur={(e) => setGatewayTokenInput(e.target.value)}
-                      placeholder="Gateway access token"
-                      className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ButtonTip text="Store token securely on this machine.">
-                        <Button onClick={handleSaveGatewayToken} disabled={gatewayTokenSaving}>
-                          {gatewayTokenSaving ? 'Saving...' : 'Save token'}
-                        </Button>
-                      </ButtonTip>
-                      <ButtonTip text="Generate a strong random token.">
-                        <Button variant="outline" onClick={handleGenerateGatewayToken} disabled={gatewayTokenSaving}>
-                          {gatewayCopied === 'token' ? 'Copied' : 'Generate'}
-                        </Button>
-                      </ButtonTip>
-                      <ButtonTip text="Copy the token currently entered in the field.">
-                        <Button variant="outline" onClick={() => void handleCopyGatewayToken()} disabled={gatewayTokenSaving}>
-                          {gatewayCopied === 'token-copy' ? 'Copied' : 'Copy token'}
-                        </Button>
-                      </ButtonTip>
-                      <ButtonTip text="Remove the stored token.">
-                        <Button variant="outline" onClick={handleClearGatewayToken} disabled={gatewayTokenSaving || !gatewayTokenSet}>
-                          Clear
-                        </Button>
-                      </ButtonTip>
-                      <p className="text-xs text-muted-foreground">
-                        {gatewayTokenSet ? 'Token stored securely.' : 'No token stored yet.'}
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                {gatewayAuthMode === 'password' && (
-                  <div className="space-y-2">
-                    <label className="text-xs text-muted-foreground">
-                      Access password
-                      <InfoTip text="Password users must provide via Basic auth. Required for Funnel (public)." />
-                    </label>
-                    <input
-                      type="password"
-                      key={`gateway-password-${gatewayPasswordSet ? 'set' : 'unset'}-${gatewayAuthMode}`}
-                      ref={gatewayPasswordInputRef}
-                      defaultValue={gatewayPasswordInput}
-                      onBlur={(e) => setGatewayPasswordInput(e.target.value)}
-                      placeholder="Gateway password"
-                      className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ButtonTip text="Store password securely on this machine.">
-                        <Button onClick={handleSaveGatewayPassword} disabled={gatewayPasswordSaving}>
-                          {gatewayPasswordSaving ? 'Saving...' : 'Save password'}
-                        </Button>
-                      </ButtonTip>
-                      <ButtonTip text="Generate a strong random password.">
-                        <Button variant="outline" onClick={handleGenerateGatewayPassword} disabled={gatewayPasswordSaving}>
-                          {gatewayCopied === 'password' ? 'Copied' : 'Generate'}
-                        </Button>
-                      </ButtonTip>
-                      <ButtonTip text="Remove the stored password.">
-                        <Button variant="outline" onClick={handleClearGatewayPassword} disabled={gatewayPasswordSaving || !gatewayPasswordSet}>
-                          Clear
-                        </Button>
-                      </ButtonTip>
-                      <p className="text-xs text-muted-foreground">
-                        {gatewayPasswordSet ? 'Password stored securely.' : 'No password stored yet.'}
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex items-center gap-2">
-                  <ButtonTip text="Apply Tailscale/auth settings.">
-                    <Button onClick={() => handleSaveGatewayConfig(false)} disabled={gatewaySaving}>
-                      {gatewaySaving ? 'Saving...' : 'Save remote settings'}
-                    </Button>
-                  </ButtonTip>
-                  <ButtonTip text="Refresh gateway status and URLs.">
-                    <Button variant="outline" onClick={refreshGatewayStatus} disabled={gatewayStatusLoading}>
-                      {gatewayStatusLoading ? 'Refreshing...' : 'Refresh'}
-                    </Button>
-                  </ButtonTip>
-                </div>
-
-                <div className="rounded-xl border border-border/60 p-3 space-y-2">
-                  <div className="text-sm font-medium text-foreground">
-                    Gateway URLs
-                    <InfoTip text="Local URL works on this computer. Tailscale URL appears when Serve/Funnel is enabled. Use these to open WebChat or send tasks remotely." />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-muted-foreground">Local</span>
-                    <code className="rounded-md bg-muted px-2 py-1 text-xs text-foreground">
-                      {localGatewayUrl}
-                    </code>
-                    <ButtonTip text="Copy the local gateway URL.">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleCopyGatewayValue(localGatewayUrl, 'local')}
-                      >
-                        {gatewayCopied === 'local' ? 'Copied' : 'Copy'}
-                      </Button>
-                    </ButtonTip>
-                    <ButtonTip text="Open the local gateway URL in a browser.">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleOpenGatewayUrl(localGatewayUrl)}
-                      >
-                        Open
-                      </Button>
-                    </ButtonTip>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-muted-foreground">Tailscale</span>
-                    <code className="rounded-md bg-muted px-2 py-1 text-xs text-foreground">
-                      {gatewayStatus?.tailscaleUrl || 'Not available'}
-                    </code>
-                    <ButtonTip text="Copy the Tailscale URL.">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleCopyGatewayValue(gatewayStatus?.tailscaleUrl, 'tailscale')}
-                        disabled={!gatewayStatus?.tailscaleUrl}
-                      >
-                        {gatewayCopied === 'tailscale' ? 'Copied' : 'Copy'}
-                      </Button>
-                    </ButtonTip>
-                    <ButtonTip text="Open the Tailscale URL in a browser.">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleOpenGatewayUrl(gatewayStatus?.tailscaleUrl)}
-                        disabled={!gatewayStatus?.tailscaleUrl}
-                      >
-                        Open
-                      </Button>
-                    </ButtonTip>
-                  </div>
-                  {gatewayStatus?.tailscaleError && (
-                    <p className="text-xs text-destructive">{gatewayStatus.tailscaleError}</p>
-                  )}
-                </div>
-
-                {gatewayError && <p className="text-xs text-destructive">{gatewayError}</p>}
-              </div>
-
-              <div className="border-t border-border pt-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="font-medium text-foreground">
-                      Dynamic route bindings
-                      <InfoTip text="Route channel/account/peer traffic to specific agents before dispatch. This is session-key-centric routing." />
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      Match by channel and optional account/peer/guild/team hints.
-                    </p>
-                  </div>
-                  <Button variant="outline" size="sm" onClick={() => void refreshGatewayBindings()} disabled={gatewayBindingsLoading}>
-                    {gatewayBindingsLoading ? 'Refreshing...' : 'Refresh'}
-                  </Button>
-                </div>
-
-                <div className="grid gap-3 md:grid-cols-2">
-                  <div className="grid min-w-0 gap-1">
-                    <label className="text-xs text-muted-foreground">Channel</label>
-                    <input
-                      type="text"
-                      ref={gatewayBindingChannelInputRef}
-                      defaultValue={gatewayBindingChannel}
-                      onBlur={(e) => setGatewayBindingChannel(e.target.value)}
-                      placeholder="discord / telegram / webhook"
-                      className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div className="grid min-w-0 gap-1">
-                    <label className="text-xs text-muted-foreground">Agent</label>
-                    <select
-                      value={gatewayBindingAgentId}
-                      onChange={(e) => setGatewayBindingAgentId(e.target.value)}
-                      className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    >
-                      {[...agents].map((agent) => (
-                        <option key={agent.id} value={agent.id}>
-                          {agent.name} ({agent.id})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="grid min-w-0 gap-1">
-                    <label className="text-xs text-muted-foreground">Account ID (optional)</label>
-                    <input
-                      type="text"
-                      ref={gatewayBindingAccountIdInputRef}
-                      defaultValue={gatewayBindingAccountId}
-                      onBlur={(e) => setGatewayBindingAccountId(e.target.value)}
-                      placeholder="Platform account/bot id"
-                      className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div className="grid min-w-0 gap-1">
-                    <label className="text-xs text-muted-foreground">Peer kind + peer id (optional)</label>
-                    <div className="flex min-w-0 gap-2">
-                      <select
-                        value={gatewayBindingPeerKind}
-                        onChange={(e) => setGatewayBindingPeerKind(e.target.value as GatewayPeerKind)}
-                        className="w-28 shrink-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      >
-                        <option value="dm">dm</option>
-                        <option value="group">group</option>
-                        <option value="channel">channel</option>
-                      </select>
-                      <input
-                        type="text"
-                        ref={gatewayBindingPeerIdInputRef}
-                        defaultValue={gatewayBindingPeerId}
-                        onBlur={(e) => setGatewayBindingPeerId(e.target.value)}
-                        placeholder="peer id"
-                        className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      />
-                    </div>
-                  </div>
-                  <div className="grid min-w-0 gap-1">
-                    <label className="text-xs text-muted-foreground">Guild ID (optional)</label>
-                    <input
-                      type="text"
-                      ref={gatewayBindingGuildIdInputRef}
-                      defaultValue={gatewayBindingGuildId}
-                      onBlur={(e) => setGatewayBindingGuildId(e.target.value)}
-                      className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div className="grid min-w-0 gap-1">
-                    <label className="text-xs text-muted-foreground">Team ID (optional)</label>
-                    <input
-                      type="text"
-                      ref={gatewayBindingTeamIdInputRef}
-                      defaultValue={gatewayBindingTeamId}
-                      onBlur={(e) => setGatewayBindingTeamId(e.target.value)}
-                      className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button onClick={() => void handleSaveGatewayBinding()} disabled={gatewayBindingsSaving}>
-                    {gatewayBindingsSaving
-                      ? 'Saving...'
-                      : gatewayBindingEditorId
-                        ? 'Update binding'
-                        : 'Add binding'}
-                  </Button>
-                  <Button variant="outline" onClick={resetGatewayBindingEditor} disabled={gatewayBindingsSaving}>
-                    Clear editor
-                  </Button>
-                </div>
-
-                {gatewayBindingsError && <p className="text-xs text-destructive">{gatewayBindingsError}</p>}
-
-                <div className="space-y-2 max-h-56 overflow-auto">
-                  {gatewayBindingsLoading ? (
-                    <p className="text-xs text-muted-foreground">Loading bindings...</p>
-                  ) : gatewayBindings.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">No custom bindings yet.</p>
-                  ) : (
-                    gatewayBindings.map((binding) => (
-                      <div key={binding.id} className="rounded-xl border border-border/60 p-3 space-y-2">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="text-sm font-medium text-foreground">
-                              {binding.id}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              channel={binding.match.channel} | agent={binding.agentId}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              {[
-                                binding.match.accountId ? `account=${binding.match.accountId}` : null,
-                                binding.match.peer ? `peer=${binding.match.peer.kind}:${binding.match.peer.id}` : null,
-                                binding.match.guildId ? `guild=${binding.match.guildId}` : null,
-                                binding.match.teamId ? `team=${binding.match.teamId}` : null,
-                              ].filter(Boolean).join(' | ') || 'No optional match constraints'}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <Button size="sm" variant="outline" onClick={() => handleEditGatewayBinding(binding)}>
-                              Edit
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="destructive"
-                              onClick={() => void handleDeleteGatewayBinding(binding.id)}
-                              disabled={gatewayBindingsSaving}
-                            >
-                              Delete
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              <div className="border-t border-border pt-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="font-medium text-foreground">
-                      Session registry
-                      <InfoTip text="Inspect active session-key mappings across clients and channels." />
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      Useful for debugging cross-client continuity.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <select
-                      value={gatewaySessionFilterAgentId}
-                      onChange={(e) => setGatewaySessionFilterAgentId(e.target.value)}
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    >
-                      <option value="">All agents</option>
-                      {agents.map((agent) => (
-                        <option key={agent.id} value={agent.id}>
-                          {agent.name} ({agent.id})
-                        </option>
-                      ))}
-                    </select>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void refreshGatewaySessions()}
-                      disabled={gatewaySessionsLoading}
-                    >
-                      {gatewaySessionsLoading ? 'Refreshing...' : 'Refresh'}
-                    </Button>
-                  </div>
-                </div>
-
-                {gatewaySessionsError && <p className="text-xs text-destructive">{gatewaySessionsError}</p>}
-
-                <div className="space-y-2 max-h-56 overflow-auto">
-                  {gatewaySessionsLoading ? (
-                    <p className="text-xs text-muted-foreground">Loading sessions...</p>
-                  ) : gatewaySessions.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">No gateway sessions found.</p>
-                  ) : (
-                    gatewaySessions.map((session) => (
-                      <div key={session.key} className="rounded-xl border border-border/60 p-3">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0 space-y-1">
-                            <div className="text-xs text-foreground break-all">
-                              <span className="font-medium">key:</span> {session.key}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              agent={session.agentId} | task={session.taskId || 'n/a'} | session={session.sessionId || 'n/a'}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              route={session.channel || 'n/a'} / {session.accountId || 'n/a'} / {session.peerKind || 'n/a'}:{session.peerId || 'n/a'}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              updated={formatIsoDateTime(session.updatedAt)}
-                            </div>
-                          </div>
-                          <Button
-                            size="sm"
-                            variant="destructive"
-                            onClick={() => void handleDeleteGatewaySession(session.key)}
-                            disabled={gatewaySessionDeletingKey === session.key}
-                          >
-                            {gatewaySessionDeletingKey === session.key ? 'Deleting...' : 'Delete'}
-                          </Button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              <div className="border-t border-border pt-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="font-medium text-foreground">
-                      Agent runs
-                      <InfoTip text="Track gateway-dispatched run lifecycles and outcomes." />
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      Includes accepted/running/done/error run records.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <select
-                      value={gatewayRunFilterAgentId}
-                      onChange={(e) => setGatewayRunFilterAgentId(e.target.value)}
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    >
-                      <option value="">All agents</option>
-                      {agents.map((agent) => (
-                        <option key={agent.id} value={agent.id}>
-                          {agent.name} ({agent.id})
-                        </option>
-                      ))}
-                    </select>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void refreshGatewayRuns()}
-                      disabled={gatewayRunsLoading}
-                    >
-                      {gatewayRunsLoading ? 'Refreshing...' : 'Refresh'}
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    ref={gatewayRunLookupIdInputRef}
-                    defaultValue={gatewayRunLookupId}
-                    onBlur={(e) => setGatewayRunLookupId(e.target.value)}
-                    placeholder="Lookup run by runId"
-                    className="min-w-[240px] flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                  />
-                  <Button size="sm" variant="outline" onClick={() => void handleLookupGatewayRun()} disabled={gatewayRunLookupLoading}>
-                    {gatewayRunLookupLoading ? 'Loading...' : 'Lookup'}
-                  </Button>
-                </div>
-
-                {gatewayRunLookup && (
-                  <div className="rounded-xl border border-border/60 p-3 text-xs text-muted-foreground">
-                    <div className="font-medium text-foreground">{gatewayRunLookup.runId}</div>
-                    <div>status={gatewayRunLookup.status} | result={gatewayRunLookup.resultStatus || 'n/a'}</div>
-                    <div>agent={gatewayRunLookup.agentId} | task={gatewayRunLookup.taskId}</div>
-                    <div>session={gatewayRunLookup.sessionKey} | matchedBy={gatewayRunLookup.matchedBy}</div>
-                    <div>updated={formatIsoDateTime(gatewayRunLookup.updatedAt)}</div>
-                    {gatewayRunLookup.error && <div className="text-destructive">error={gatewayRunLookup.error}</div>}
-                  </div>
-                )}
-
-                {gatewayRunsError && <p className="text-xs text-destructive">{gatewayRunsError}</p>}
-
-                <div className="space-y-2 max-h-56 overflow-auto">
-                  {gatewayRunsLoading ? (
-                    <p className="text-xs text-muted-foreground">Loading runs...</p>
-                  ) : gatewayRuns.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">No runs recorded yet.</p>
-                  ) : (
-                    gatewayRuns.map((run) => (
-                      <div key={run.runId} className="rounded-xl border border-border/60 p-3 text-xs">
-                        <div className="font-medium text-foreground break-all">{run.runId}</div>
-                        <div className="text-muted-foreground">
-                          status={run.status} | result={run.resultStatus || 'n/a'} | task={run.taskId}
-                        </div>
-                        <div className="text-muted-foreground">
-                          agent={run.agentId} | matchedBy={run.matchedBy}
-                        </div>
-                        <div className="text-muted-foreground">
-                          updated={formatIsoDateTime(run.updatedAt)}
-                        </div>
-                        {run.error && <div className="text-destructive">error={run.error}</div>}
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              <div className="border-t border-border pt-5 space-y-4">
-                <div>
-                  <div className="font-medium text-foreground">
-                    Gateway RPC console
-                    <InfoTip text="Send JSON-RPC calls to /gateway/rpc to test protocol methods from the UI." />
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Quick methods: agents.list, sessions.list, chat.send, agent.spawn, agent.wait.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={() => applyGatewayRpcPreset('agents.list', {})}>agents.list</Button>
-                  <Button size="sm" variant="outline" onClick={() => applyGatewayRpcPreset('sessions.list', {})}>sessions.list</Button>
-                  <Button size="sm" variant="outline" onClick={() => applyGatewayRpcPreset('chat.send', { message: 'Hello from Settings', channel: 'webhook' })}>chat.send</Button>
-                  <Button size="sm" variant="outline" onClick={() => applyGatewayRpcPreset('agent.spawn', { prompt: 'Say hello', channel: 'webhook' })}>agent.spawn</Button>
-                  <Button size="sm" variant="outline" onClick={() => applyGatewayRpcPreset('agent.wait', { runId: 'replace-me' })}>agent.wait</Button>
-                </div>
-
-                <div className="grid gap-3 md:grid-cols-2">
-                  <div className="grid gap-1">
-                    <label className="text-xs text-muted-foreground">Method</label>
-                    <input
-                      type="text"
-                      ref={gatewayRpcMethodInputRef}
-                      defaultValue={gatewayRpcMethod}
-                      onBlur={(e) => setGatewayRpcMethod(e.target.value)}
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div className="grid gap-1">
-                    <label className="text-xs text-muted-foreground">Auth</label>
-                    <select
-                      value={gatewayRpcAuthMode}
-                      onChange={(e) => setGatewayRpcAuthMode(e.target.value as 'none' | 'token' | 'password')}
-                      className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    >
-                      <option value="none">none</option>
-                      <option value="token">token</option>
-                      <option value="password">password</option>
-                    </select>
-                  </div>
-                  {gatewayRpcAuthMode === 'token' && (
-                    <div className="grid gap-1 md:col-span-2">
-                      <label className="text-xs text-muted-foreground">Token (optional if token field above is filled)</label>
-                      <input
-                        type="password"
-                        ref={gatewayRpcTokenInputRef}
-                        defaultValue={gatewayRpcToken}
-                        onBlur={(e) => setGatewayRpcToken(e.target.value)}
-                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      />
-                    </div>
-                  )}
-                  {gatewayRpcAuthMode === 'password' && (
-                    <div className="grid gap-1 md:col-span-2">
-                      <label className="text-xs text-muted-foreground">Password (optional if password field above is filled)</label>
-                      <input
-                        type="password"
-                        ref={gatewayRpcPasswordInputRef}
-                        defaultValue={gatewayRpcPassword}
-                        onBlur={(e) => setGatewayRpcPassword(e.target.value)}
-                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                      />
-                    </div>
-                  )}
-                  <div className="grid gap-1 md:col-span-2">
-                    <label className="text-xs text-muted-foreground">Params (JSON object)</label>
-                    <textarea
-                      ref={gatewayRpcParamsInputRef}
-                      defaultValue={gatewayRpcParams}
-                      onBlur={(e) => setGatewayRpcParams(e.target.value)}
-                      className="min-h-[120px] rounded-md border border-input bg-background px-3 py-2 text-sm font-mono"
-                      spellCheck={false}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <Button onClick={() => void handleRunGatewayRpc()} disabled={gatewayRpcLoading}>
-                    {gatewayRpcLoading ? 'Running...' : 'Run RPC'}
-                  </Button>
-                </div>
-                {gatewayRpcError && <p className="text-xs text-destructive">{gatewayRpcError}</p>}
-                {gatewayRpcResponse && (
-                  <pre className="max-h-64 overflow-auto rounded-xl border border-border/60 bg-muted/40 p-3 text-xs">
-                    {gatewayRpcResponse}
-                  </pre>
-                )}
-              </div>
-              </div>}
+              agents={agents} activeAgentId={activeAgentId || defaultAgentId || 'main'}
+              onTemplate={handleScheduleTemplate}
+              templateDisabled={savingSchedule || automationDraftLoading || automationDraftSaving}
+              webhooks={<WebhookEndpoints local={localWebhookUrl} lan={lanWebhookUrls} remote={publicWebhookUrl}
+                status={gatewayStatus} onOpen={handleOpenGatewayUrl}
+                onConfigure={() => openSettingsPage('Gateway & Security')} />}
               description={<div className="flex flex-wrap items-center gap-2">
                 <textarea ref={automationDraftTextRef} defaultValue={automationDraftText}
                   aria-label="Describe your schedule" rows={2} maxLength={2000}
@@ -12801,6 +12041,771 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
 
           <section>
             <h2 className="mb-4 text-base font-medium text-foreground">
+              OpenDeskMate Web
+              <InfoTip text="Open the browser interface, pair a device, review its permissions or check recent activity." />
+            </h2>
+            <SettingsPanel render={() => (
+              <WebDevicesPanel localUrl={gatewayStatus?.localUrl ?? ''} remoteUrl={gatewayStatus?.tailscaleUrl}
+                gatewayStatus={gatewayStatus} onRefreshGateway={async () => {
+                  if (!(await refreshGatewayOverview())) throw new Error('Unable to check the gateway status.');
+                }}
+                onOpen={handleOpenGatewayUrl} onOpenGateway={() => openSettingsPage('Gateway & Security')} />
+            )} />
+          </section>
+
+          <section>
+            <h2 className="mb-4 text-base font-medium text-foreground">
+              Gateway &amp; Security
+              <InfoTip text="Manage network access for Web, webhooks and API clients. Review connections and access decisions." />
+            </h2>
+            <SettingsPanel render={() => (
+              <GatewaySettingsPanel
+                status={gatewayStatus} error={gatewayError} loading={gatewayStatusLoading}
+                configReady={gatewayConfigReady}
+                onRefresh={refreshGatewayStatus} onSavePort={saveGatewayPort}
+                onOpenWeb={() => openSettingsPage('OpenDeskMate Web')}
+                network={
+                    <div className="mt-4 flex flex-wrap items-center gap-3">
+                      <div className="text-xs text-muted-foreground">
+                        <label htmlFor="gateway-bind-address">Bind address</label>
+                        <InfoTip text="Localhost = only this computer. All interfaces = accessible from your LAN/public reverse proxy. Changing requires restart." />
+                      </div>
+                      <select
+                        id="gateway-bind-address"
+                        value={webhookBindMode}
+                        onChange={(event) => handleWebhookBindModeChange(event.target.value as 'localhost' | 'all')}
+                        className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                      >
+                        <option value="localhost">Localhost only (127.0.0.1)</option>
+                        <option value="all">All interfaces (0.0.0.0)</option>
+                      </select>
+                      {gatewayStatus?.bindHost && gatewayStatus.bindHost !== (webhookBindMode === 'all' ? '0.0.0.0' : '127.0.0.1') && (
+                        <span className="text-xs text-amber-500">Restart app to apply bind changes.</span>
+                      )}
+                    </div>
+                }
+                access={
+                  <div className="space-y-4">
+                    <div>
+                      <div className="font-medium text-foreground">
+                        Remote access and API authentication
+                        <InfoTip text="Sign in to Tailscale on this PC. Choose Serve for your private network or Funnel for public access. Device pairing is managed in OpenDeskMate Web." />
+                      </div>
+                      <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed">
+                        These settings apply to the gateway and API clients. Paired browsers also need permission in OpenDeskMate Web.
+                      </p>
+                    </div>
+
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <div className="grid gap-1">
+                        <div className="text-xs text-muted-foreground">
+                          <label htmlFor="gateway-tailscale-mode">Tailscale mode</label>
+                          <InfoTip text="Serve = private tailnet URL. Funnel = public URL. Off disables exposure." />
+                        </div>
+                        <select
+                          id="gateway-tailscale-mode"
+                          value={gatewayTailscaleMode}
+                          onChange={(e) => {
+                            const mode = e.target.value as 'off' | 'serve' | 'funnel';
+                            setGatewayTailscaleModeInstant(mode);
+                            if (mode === 'funnel') {
+                              setGatewayAuthModeInstant('password');
+                              setGatewayAllowTailscaleInstant(false);
+                            }
+                            if (mode !== 'serve') {
+                              setGatewayAllowTailscaleInstant(false);
+                            }
+                            scheduleGatewayAutoSave();
+                          }}
+                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        >
+                          <option value="off">Tailscale: Off</option>
+                          <option value="serve">Tailscale: Serve (tailnet)</option>
+                          <option value="funnel">Tailscale: Funnel (public)</option>
+                        </select>
+                      </div>
+                      <div className="grid gap-1">
+                        <div className="text-xs text-muted-foreground">
+                          <label htmlFor="gateway-auth-mode">Auth mode</label>
+                          <InfoTip text="Choose how remote users authenticate. Funnel requires Password." />
+                        </div>
+                        <select
+                          id="gateway-auth-mode"
+                          value={gatewayAuthMode}
+                          onChange={(e) => {
+                            setGatewayAuthModeInstant(e.target.value as 'none' | 'token' | 'password');
+                            scheduleGatewayAutoSave();
+                          }}
+                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                          disabled={gatewayTailscaleMode === 'funnel'}
+                        >
+                          <option value="none">Auth: None</option>
+                          <option value="token">Auth: Token</option>
+                          <option value="password">Auth: Password</option>
+                        </select>
+                      </div>
+                    </div>
+
+                      <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
+                      <div>
+                        <div className="text-sm font-medium text-foreground">
+                          Allow Tailscale identity
+                          <InfoTip text="When Serve is enabled, requests with tailnet identity headers can bypass token auth. Not needed for public Funnel." />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          When Serve is enabled, allow tailnet identity headers to bypass token auth.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => {
+                          if (allowTailscaleToggleDisabled) return;
+                          setGatewayAllowTailscaleInstant(!gatewayConfigRef.current.allowTailscale);
+                          scheduleGatewayAutoSave();
+                        }}
+                        disabled={allowTailscaleToggleDisabled}
+                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
+                          gatewayAllowTailscale ? 'bg-primary' : 'bg-muted'
+                        } ${allowTailscaleToggleDisabled ? 'opacity-60 cursor-not-allowed' : ''}`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
+                            gatewayAllowTailscale ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
+                      <div>
+                        <div className="text-sm font-medium text-foreground">
+                          Reset exposure on exit
+                          <InfoTip text="If enabled, Open Deskmate will disable Serve/Funnel when it quits. Use this if you only want temporary exposure." />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Reset Tailscale Serve/Funnel when Open Deskmate exits.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setGatewayTailscaleResetOnExitInstant(!gatewayConfigRef.current.tailscaleResetOnExit);
+                          scheduleGatewayAutoSave();
+                        }}
+                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
+                          gatewayTailscaleResetOnExit ? 'bg-primary' : 'bg-muted'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
+                            gatewayTailscaleResetOnExit ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between rounded-xl border border-border/60 p-3">
+                      <div>
+                        <div className="text-sm font-medium text-foreground">
+                          Record connector observed IDs
+                          <InfoTip text="Global switch for collecting account/user/group/channel IDs from connector traffic into Last seen IDs. Disable to stop new discovery entries." />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Controls connector discovery recording globally.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setGatewayRecordConnectorDiscoveryInstant(!gatewayConfigRef.current.recordConnectorDiscovery);
+                          scheduleGatewayAutoSave();
+                        }}
+                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 ease-accomplish ${
+                          gatewayRecordConnectorDiscovery ? 'bg-primary' : 'bg-muted'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ease-accomplish ${
+                            gatewayRecordConnectorDiscovery ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {gatewayAuthMode === 'token' && (
+                      <div className="space-y-2">
+                        <label className="text-xs text-muted-foreground">
+                          Access token
+                          <InfoTip text="Token users must provide in the Authorization header (Bearer). Optional but recommended for LAN/public." />
+                        </label>
+                        <input
+                          type="password"
+                          key={`gateway-token-${gatewayTokenSet ? 'set' : 'unset'}-${gatewayAuthMode}`}
+                          ref={gatewayTokenInputRef}
+                          defaultValue={gatewayTokenInput}
+                          onBlur={(e) => setGatewayTokenInput(e.target.value)}
+                          placeholder="Gateway access token"
+                          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <ButtonTip text="Store token securely on this machine.">
+                            <Button onClick={handleSaveGatewayToken} disabled={gatewayTokenSaving}>
+                              {gatewayTokenSaving ? 'Saving...' : 'Save token'}
+                            </Button>
+                          </ButtonTip>
+                          <ButtonTip text="Generate a strong random token.">
+                            <Button variant="outline" onClick={handleGenerateGatewayToken} disabled={gatewayTokenSaving}>
+                              {gatewayCopied === 'token' ? 'Copied' : 'Generate'}
+                            </Button>
+                          </ButtonTip>
+                          <ButtonTip text="Copy the token currently entered in the field.">
+                            <Button variant="outline" onClick={() => void handleCopyGatewayToken()} disabled={gatewayTokenSaving}>
+                              {gatewayCopied === 'token-copy' ? 'Copied' : 'Copy token'}
+                            </Button>
+                          </ButtonTip>
+                          <ButtonTip text="Remove the stored token.">
+                            <Button variant="outline" onClick={handleClearGatewayToken} disabled={gatewayTokenSaving || !gatewayTokenSet}>
+                              Clear
+                            </Button>
+                          </ButtonTip>
+                          <p className="text-xs text-muted-foreground">
+                            {gatewayTokenSet ? 'Token stored securely.' : 'No token stored yet.'}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {gatewayAuthMode === 'password' && (
+                      <div className="space-y-2">
+                        <label className="text-xs text-muted-foreground">
+                          Access password
+                          <InfoTip text="Password users must provide via Basic auth. Required for Funnel (public)." />
+                        </label>
+                        <input
+                          type="password"
+                          key={`gateway-password-${gatewayPasswordSet ? 'set' : 'unset'}-${gatewayAuthMode}`}
+                          ref={gatewayPasswordInputRef}
+                          defaultValue={gatewayPasswordInput}
+                          onBlur={(e) => setGatewayPasswordInput(e.target.value)}
+                          placeholder="Gateway password"
+                          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <ButtonTip text="Store password securely on this machine.">
+                            <Button onClick={handleSaveGatewayPassword} disabled={gatewayPasswordSaving}>
+                              {gatewayPasswordSaving ? 'Saving...' : 'Save password'}
+                            </Button>
+                          </ButtonTip>
+                          <ButtonTip text="Generate a strong random password.">
+                            <Button variant="outline" onClick={handleGenerateGatewayPassword} disabled={gatewayPasswordSaving}>
+                              {gatewayCopied === 'password' ? 'Copied' : 'Generate'}
+                            </Button>
+                          </ButtonTip>
+                          <ButtonTip text="Remove the stored password.">
+                            <Button variant="outline" onClick={handleClearGatewayPassword} disabled={gatewayPasswordSaving || !gatewayPasswordSet}>
+                              Clear
+                            </Button>
+                          </ButtonTip>
+                          <p className="text-xs text-muted-foreground">
+                            {gatewayPasswordSet ? 'Password stored securely.' : 'No password stored yet.'}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      <ButtonTip text="Apply Tailscale/auth settings.">
+                        <Button onClick={() => handleSaveGatewayConfig(false)} disabled={gatewaySaving}>
+                          {gatewaySaving ? 'Saving...' : 'Save remote settings'}
+                        </Button>
+                      </ButtonTip>
+                      <ButtonTip text="Refresh gateway status and URLs.">
+                        <Button variant="outline" onClick={refreshGatewayStatus} disabled={gatewayStatusLoading}>
+                          {gatewayStatusLoading ? 'Refreshing...' : 'Refresh'}
+                        </Button>
+                      </ButtonTip>
+                    </div>
+
+                    <div className="rounded-xl border border-border/60 p-3 space-y-2">
+                      <div className="text-sm font-medium text-foreground">
+                        Gateway URLs
+                        <InfoTip text="Local URL works on this computer. Tailscale URL appears when Serve/Funnel is enabled. Use these to open WebChat or send tasks remotely." />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="text-muted-foreground">Local</span>
+                        <code className="break-all rounded-md bg-muted px-2 py-1 text-xs text-foreground">
+                          {localGatewayUrl}
+                        </code>
+                        <ButtonTip text="Copy the local gateway URL.">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleCopyGatewayValue(localGatewayUrl, 'local')}
+                          >
+                            {gatewayCopied === 'local' ? 'Copied' : 'Copy'}
+                          </Button>
+                        </ButtonTip>
+                        <ButtonTip text="Open the local gateway URL in a browser.">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleOpenGatewayUrl(localGatewayUrl)}
+                          >
+                            Open
+                          </Button>
+                        </ButtonTip>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="text-muted-foreground">Tailscale</span>
+                        <code className="break-all rounded-md bg-muted px-2 py-1 text-xs text-foreground">
+                          {gatewayStatus?.tailscaleUrl || 'Not available'}
+                        </code>
+                        <ButtonTip text="Copy the Tailscale URL.">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleCopyGatewayValue(gatewayStatus?.tailscaleUrl, 'tailscale')}
+                            disabled={!gatewayStatus?.tailscaleUrl}
+                          >
+                            {gatewayCopied === 'tailscale' ? 'Copied' : 'Copy'}
+                          </Button>
+                        </ButtonTip>
+                        <ButtonTip text="Open the Tailscale URL in a browser.">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleOpenGatewayUrl(gatewayStatus?.tailscaleUrl)}
+                            disabled={!gatewayStatus?.tailscaleUrl}
+                          >
+                            Open
+                          </Button>
+                        </ButtonTip>
+                      </div>
+                      {gatewayStatus?.tailscaleError && (
+                        <p className="text-xs text-destructive">{gatewayStatus.tailscaleError}</p>
+                      )}
+                    </div>
+
+
+                  </div>
+                }
+                routes={
+                  <div className="border-t border-border pt-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="font-medium text-foreground">
+                          Dynamic route bindings
+                          <InfoTip text="Route channel/account/peer traffic to specific agents before dispatch. This is session-key-centric routing." />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Match by channel and optional account/peer/guild/team hints.
+                        </p>
+                      </div>
+                      <Button variant="outline" size="sm" onClick={() => void refreshGatewayBindings()} disabled={gatewayBindingsLoading}>
+                        {gatewayBindingsLoading ? 'Refreshing...' : 'Refresh'}
+                      </Button>
+                    </div>
+
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <div className="grid min-w-0 gap-1">
+                        <label className="text-xs text-muted-foreground">Channel</label>
+                        <input
+                          type="text"
+                          ref={gatewayBindingChannelInputRef}
+                          defaultValue={gatewayBindingChannel}
+                          onBlur={(e) => setGatewayBindingChannel(e.target.value)}
+                          placeholder="discord / telegram / webhook"
+                          className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div className="grid min-w-0 gap-1">
+                        <label className="text-xs text-muted-foreground">Agent</label>
+                        <select
+                          value={gatewayBindingAgentId}
+                          onChange={(e) => setGatewayBindingAgentId(e.target.value)}
+                          className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        >
+                          {[...agents].map((agent) => (
+                            <option key={agent.id} value={agent.id}>
+                              {agent.name} ({agent.id})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="grid min-w-0 gap-1">
+                        <label className="text-xs text-muted-foreground">Account ID (optional)</label>
+                        <input
+                          type="text"
+                          ref={gatewayBindingAccountIdInputRef}
+                          defaultValue={gatewayBindingAccountId}
+                          onBlur={(e) => setGatewayBindingAccountId(e.target.value)}
+                          placeholder="Platform account/bot id"
+                          className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div className="grid min-w-0 gap-1">
+                        <label className="text-xs text-muted-foreground">Peer kind + peer id (optional)</label>
+                        <div className="flex min-w-0 gap-2">
+                          <select
+                            value={gatewayBindingPeerKind}
+                            onChange={(e) => setGatewayBindingPeerKind(e.target.value as GatewayPeerKind)}
+                            className="w-28 shrink-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                          >
+                            <option value="dm">dm</option>
+                            <option value="group">group</option>
+                            <option value="channel">channel</option>
+                          </select>
+                          <input
+                            type="text"
+                            ref={gatewayBindingPeerIdInputRef}
+                            defaultValue={gatewayBindingPeerId}
+                            onBlur={(e) => setGatewayBindingPeerId(e.target.value)}
+                            placeholder="peer id"
+                            className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid min-w-0 gap-1">
+                        <label className="text-xs text-muted-foreground">Guild ID (optional)</label>
+                        <input
+                          type="text"
+                          ref={gatewayBindingGuildIdInputRef}
+                          defaultValue={gatewayBindingGuildId}
+                          onBlur={(e) => setGatewayBindingGuildId(e.target.value)}
+                          className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div className="grid min-w-0 gap-1">
+                        <label className="text-xs text-muted-foreground">Team ID (optional)</label>
+                        <input
+                          type="text"
+                          ref={gatewayBindingTeamIdInputRef}
+                          defaultValue={gatewayBindingTeamId}
+                          onBlur={(e) => setGatewayBindingTeamId(e.target.value)}
+                          className="w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button onClick={() => void handleSaveGatewayBinding()} disabled={gatewayBindingsSaving}>
+                        {gatewayBindingsSaving
+                          ? 'Saving...'
+                          : gatewayBindingEditorId
+                            ? 'Update binding'
+                            : 'Add binding'}
+                      </Button>
+                      <Button variant="outline" onClick={resetGatewayBindingEditor} disabled={gatewayBindingsSaving}>
+                        Clear editor
+                      </Button>
+                    </div>
+
+                    {gatewayBindingsError && <p className="text-xs text-destructive">{gatewayBindingsError}</p>}
+
+                    <div className="space-y-2 max-h-56 overflow-auto">
+                      {gatewayBindingsLoading ? (
+                        <p className="text-xs text-muted-foreground">Loading bindings...</p>
+                      ) : gatewayBindings.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">No custom bindings yet.</p>
+                      ) : (
+                        gatewayBindings.map((binding) => (
+                          <div key={binding.id} className="rounded-xl border border-border/60 p-3 space-y-2">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-foreground">
+                                  {binding.id}
+                                </div>
+                                <div className="text-xs text-muted-foreground">
+                                  channel={binding.match.channel} | agent={binding.agentId}
+                                </div>
+                                <div className="text-xs text-muted-foreground">
+                                  {[
+                                    binding.match.accountId ? `account=${binding.match.accountId}` : null,
+                                    binding.match.peer ? `peer=${binding.match.peer.kind}:${binding.match.peer.id}` : null,
+                                    binding.match.guildId ? `guild=${binding.match.guildId}` : null,
+                                    binding.match.teamId ? `team=${binding.match.teamId}` : null,
+                                  ].filter(Boolean).join(' | ') || 'No optional match constraints'}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <Button size="sm" variant="outline" onClick={() => handleEditGatewayBinding(binding)}>
+                                  Edit
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="destructive"
+                                  onClick={() => void handleDeleteGatewayBinding(binding.id)}
+                                  disabled={gatewayBindingsSaving}
+                                >
+                                  Delete
+                                </Button>
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                }
+                sessions={
+                  <div className="border-t border-border pt-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="font-medium text-foreground">
+                          Session registry
+                          <InfoTip text="Inspect active session-key mappings across clients and channels." />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Useful for debugging cross-client continuity.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={gatewaySessionFilterAgentId}
+                          onChange={(e) => setGatewaySessionFilterAgentId(e.target.value)}
+                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        >
+                          <option value="">All agents</option>
+                          {agents.map((agent) => (
+                            <option key={agent.id} value={agent.id}>
+                              {agent.name} ({agent.id})
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void refreshGatewaySessions()}
+                          disabled={gatewaySessionsLoading}
+                        >
+                          {gatewaySessionsLoading ? 'Refreshing...' : 'Refresh'}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {gatewaySessionsError && <p className="text-xs text-destructive">{gatewaySessionsError}</p>}
+
+                    <div className="space-y-2 max-h-56 overflow-auto">
+                      {gatewaySessionsLoading ? (
+                        <p className="text-xs text-muted-foreground">Loading sessions...</p>
+                      ) : gatewaySessions.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">No gateway sessions found.</p>
+                      ) : (
+                        gatewaySessions.map((session) => (
+                          <div key={session.key} className="rounded-xl border border-border/60 p-3">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-1">
+                                <div className="text-xs text-foreground break-all">
+                                  <span className="font-medium">key:</span> {session.key}
+                                </div>
+                                <div className="text-xs text-muted-foreground">
+                                  agent={session.agentId} | task={session.taskId || 'n/a'} | session={session.sessionId || 'n/a'}
+                                </div>
+                                <div className="text-xs text-muted-foreground">
+                                  route={session.channel || 'n/a'} / {session.accountId || 'n/a'} / {session.peerKind || 'n/a'}:{session.peerId || 'n/a'}
+                                </div>
+                                <div className="text-xs text-muted-foreground">
+                                  updated={formatIsoDateTime(session.updatedAt)}
+                                </div>
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                onClick={() => void handleDeleteGatewaySession(session.key)}
+                                disabled={gatewaySessionDeletingKey === session.key}
+                              >
+                                {gatewaySessionDeletingKey === session.key ? 'Deleting...' : 'Delete'}
+                              </Button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                }
+                runs={
+                  <div className="border-t border-border pt-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="font-medium text-foreground">
+                          Agent runs
+                          <InfoTip text="Track gateway-dispatched run lifecycles and outcomes." />
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Includes accepted/running/done/error run records.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={gatewayRunFilterAgentId}
+                          onChange={(e) => setGatewayRunFilterAgentId(e.target.value)}
+                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        >
+                          <option value="">All agents</option>
+                          {agents.map((agent) => (
+                            <option key={agent.id} value={agent.id}>
+                              {agent.name} ({agent.id})
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void refreshGatewayRuns()}
+                          disabled={gatewayRunsLoading}
+                        >
+                          {gatewayRunsLoading ? 'Refreshing...' : 'Refresh'}
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        ref={gatewayRunLookupIdInputRef}
+                        defaultValue={gatewayRunLookupId}
+                        onBlur={(e) => setGatewayRunLookupId(e.target.value)}
+                        placeholder="Lookup run by runId"
+                        className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
+                      />
+                      <Button size="sm" variant="outline" onClick={() => void handleLookupGatewayRun()} disabled={gatewayRunLookupLoading}>
+                        {gatewayRunLookupLoading ? 'Loading...' : 'Lookup'}
+                      </Button>
+                    </div>
+
+                    {gatewayRunLookup && (
+                      <div className="rounded-xl border border-border/60 p-3 text-xs text-muted-foreground">
+                        <div className="font-medium text-foreground">{gatewayRunLookup.runId}</div>
+                        <div>status={gatewayRunLookup.status} | result={gatewayRunLookup.resultStatus || 'n/a'}</div>
+                        <div>agent={gatewayRunLookup.agentId} | task={gatewayRunLookup.taskId}</div>
+                        <div>session={gatewayRunLookup.sessionKey} | matchedBy={gatewayRunLookup.matchedBy}</div>
+                        <div>updated={formatIsoDateTime(gatewayRunLookup.updatedAt)}</div>
+                        {gatewayRunLookup.error && <div className="text-destructive">error={gatewayRunLookup.error}</div>}
+                      </div>
+                    )}
+
+                    {gatewayRunsError && <p className="text-xs text-destructive">{gatewayRunsError}</p>}
+
+                    <div className="space-y-2 max-h-56 overflow-auto">
+                      {gatewayRunsLoading ? (
+                        <p className="text-xs text-muted-foreground">Loading runs...</p>
+                      ) : gatewayRuns.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">No runs recorded yet.</p>
+                      ) : (
+                        gatewayRuns.map((run) => (
+                          <div key={run.runId} className="rounded-xl border border-border/60 p-3 text-xs">
+                            <div className="font-medium text-foreground break-all">{run.runId}</div>
+                            <div className="text-muted-foreground">
+                              status={run.status} | result={run.resultStatus || 'n/a'} | task={run.taskId}
+                            </div>
+                            <div className="text-muted-foreground">
+                              agent={run.agentId} | matchedBy={run.matchedBy}
+                            </div>
+                            <div className="text-muted-foreground">
+                              updated={formatIsoDateTime(run.updatedAt)}
+                            </div>
+                            {run.error && <div className="text-destructive">error={run.error}</div>}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                }
+                consolePanel={
+                  <div className="border-t border-border pt-5 space-y-4">
+                    <div>
+                      <div className="font-medium text-foreground">
+                        Gateway RPC console
+                        <InfoTip text="Send JSON-RPC calls to /gateway/rpc to test protocol methods from the UI." />
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Quick methods: agents.list, sessions.list, chat.send, agent.spawn, agent.wait.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" variant="outline" onClick={() => applyGatewayRpcPreset('agents.list', {})}>agents.list</Button>
+                      <Button size="sm" variant="outline" onClick={() => applyGatewayRpcPreset('sessions.list', {})}>sessions.list</Button>
+                      <Button size="sm" variant="outline" onClick={() => applyGatewayRpcPreset('chat.send', { message: 'Hello from Settings', channel: 'webhook' })}>chat.send</Button>
+                      <Button size="sm" variant="outline" onClick={() => applyGatewayRpcPreset('agent.spawn', { prompt: 'Say hello', channel: 'webhook' })}>agent.spawn</Button>
+                      <Button size="sm" variant="outline" onClick={() => applyGatewayRpcPreset('agent.wait', { runId: 'replace-me' })}>agent.wait</Button>
+                    </div>
+
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <div className="grid gap-1">
+                        <label className="text-xs text-muted-foreground">Method</label>
+                        <input
+                          type="text"
+                          ref={gatewayRpcMethodInputRef}
+                          defaultValue={gatewayRpcMethod}
+                          onBlur={(e) => setGatewayRpcMethod(e.target.value)}
+                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div className="grid gap-1">
+                        <label className="text-xs text-muted-foreground">Auth</label>
+                        <select
+                          value={gatewayRpcAuthMode}
+                          onChange={(e) => setGatewayRpcAuthMode(e.target.value as 'none' | 'token' | 'password')}
+                          className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        >
+                          <option value="none">none</option>
+                          <option value="token">token</option>
+                          <option value="password">password</option>
+                        </select>
+                      </div>
+                      {gatewayRpcAuthMode === 'token' && (
+                        <div className="grid gap-1 md:col-span-2">
+                          <label className="text-xs text-muted-foreground">Token (optional if token field above is filled)</label>
+                          <input
+                            type="password"
+                            ref={gatewayRpcTokenInputRef}
+                            defaultValue={gatewayRpcToken}
+                            onBlur={(e) => setGatewayRpcToken(e.target.value)}
+                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                          />
+                        </div>
+                      )}
+                      {gatewayRpcAuthMode === 'password' && (
+                        <div className="grid gap-1 md:col-span-2">
+                          <label className="text-xs text-muted-foreground">Password (optional if password field above is filled)</label>
+                          <input
+                            type="password"
+                            ref={gatewayRpcPasswordInputRef}
+                            defaultValue={gatewayRpcPassword}
+                            onBlur={(e) => setGatewayRpcPassword(e.target.value)}
+                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
+                          />
+                        </div>
+                      )}
+                      <div className="grid gap-1 md:col-span-2">
+                        <label className="text-xs text-muted-foreground">Params (JSON object)</label>
+                        <textarea
+                          ref={gatewayRpcParamsInputRef}
+                          defaultValue={gatewayRpcParams}
+                          onBlur={(e) => setGatewayRpcParams(e.target.value)}
+                          className="min-h-[120px] rounded-md border border-input bg-background px-3 py-2 text-sm font-mono"
+                          spellCheck={false}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <Button onClick={() => void handleRunGatewayRpc()} disabled={gatewayRpcLoading}>
+                        {gatewayRpcLoading ? 'Running...' : 'Run RPC'}
+                      </Button>
+                    </div>
+                    {gatewayRpcError && <p className="text-xs text-destructive">{gatewayRpcError}</p>}
+                    {gatewayRpcResponse && (
+                      <pre className="max-h-64 overflow-auto rounded-xl border border-border/60 bg-muted/40 p-3 text-xs">
+                        {gatewayRpcResponse}
+                      </pre>
+                    )}
+                  </div>
+                }
+              />
+            )} />
+          </section>
+
+          <section>
+            <h2 className="mb-4 text-base font-medium text-foreground">
               Messaging Connector Extensions
               <InfoTip text="Connect messaging accounts, route incoming messages and choose what each agent can do." />
             </h2>
@@ -12823,6 +12828,7 @@ export default function SettingsDialog({ open, onOpenChange, onApiKeySaved, init
               <AppConnectorSettingsPanel entries={appConnectorExtensions} statuses={appConnectorRuntimeStatusById}
                 icon={renderAppConnectorIcon} loading={appConnectorLoading} error={appConnectorError}
                 defaultAgentId={defaultAgentId} agents={agents} publicCallback={oauthPublicCallbackUrl}
+                localCallback={localGatewayUrl + oauthCallbackPath}
                 refresh={refreshAppConnectorExtensions} />
             )} />
           </section>

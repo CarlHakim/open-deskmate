@@ -141,6 +141,15 @@ async function runCommandCheck(kind: BuildQualityCheckKind, command: string | nu
   });
 }
 
+function savePreviewScreenshot(runId: string, png: Buffer) {
+  if (png.length < 33 || !png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return null;
+  const dir = path.join(app.getPath('userData'), 'build-review-screenshots');
+  fs.mkdirSync(dir, { recursive: true });
+  const screenshotPath = path.join(dir, `${runId}.png`);
+  fs.writeFileSync(screenshotPath, png);
+  return { path: screenshotPath, sha256: createHash('sha256').update(png).digest('hex') };
+}
+
 async function capturePreviewScreenshot(previewUrl: string, runId: string, signal?: AbortSignal): Promise<{ path: string; sha256: string } | null> {
   let window: BrowserWindow | null = null;
   let deadline: NodeJS.Timeout | undefined;
@@ -171,13 +180,7 @@ async function capturePreviewScreenshot(previewUrl: string, runId: string, signa
       }),
     ]);
     if (image.isEmpty() || image.getSize().width < 1 || image.getSize().height < 1) return null;
-    const png = image.toPNG();
-    if (png.length < 33 || !png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return null;
-    const dir = path.join(app.getPath('userData'), 'build-review-screenshots');
-    fs.mkdirSync(dir, { recursive: true });
-    const screenshotPath = path.join(dir, `${runId}.png`);
-    fs.writeFileSync(screenshotPath, png);
-    return { path: screenshotPath, sha256: createHash('sha256').update(png).digest('hex') };
+    return savePreviewScreenshot(runId, image.toPNG());
   } catch {
     return null;
   } finally {
@@ -189,9 +192,31 @@ async function capturePreviewScreenshot(previewUrl: string, runId: string, signa
   }
 }
 
-async function runPreviewCheck(previewUrl: string | undefined, runId: string, signal?: AbortSignal): Promise<BuildQualityCheckResult> {
+type IsolatedCapture = () => Promise<{ status: number; png: Buffer }>;
+async function runPreviewCheck(previewUrl: string | undefined, runId: string, signal?: AbortSignal, isolated?: IsolatedCapture): Promise<BuildQualityCheckResult> {
   const startedAt = new Date().toISOString();
   const startedMs = Date.now();
+  if (isolated) {
+    try {
+      const { status, png } = await isolated();
+      signal?.throwIfAborted();
+      if (status < 200 || status >= 300) throw Error(`The project returned HTTP ${status}.`);
+      const artifact = savePreviewScreenshot(runId, png);
+      if (!artifact) throw Error('Could not capture the verified project.');
+      return {
+        kind: 'preview', label: labelFor('preview'), status: 'success', startedAt,
+        completedAt: new Date().toISOString(), durationMs: Date.now() - startedMs,
+        summary: `The isolated preview returned HTTP ${status}. Screenshot captured.`,
+        artifactPath: artifact.path, artifactSha256: artifact.sha256, artifactLabel: 'Preview screenshot',
+      };
+    } catch (error) {
+      return {
+        kind: 'preview', label: labelFor('preview'), status: 'failed', startedAt,
+        completedAt: new Date().toISOString(), durationMs: Date.now() - startedMs,
+        summary: error instanceof Error ? error.message : 'The isolated preview could not be verified.',
+      };
+    }
+  }
   if (!previewUrl) {
     return {
       kind: 'preview',
@@ -242,7 +267,7 @@ async function runPreviewCheck(previewUrl: string | undefined, runId: string, si
   }
 }
 
-export async function runBuildQualityChecks(request: BuildQualityCheckRunRequest, options?: { expectedRoot: string; signal?: AbortSignal }): Promise<BuildQualityCheckRun> {
+export async function runBuildQualityChecks(request: BuildQualityCheckRunRequest, options?: { expectedRoot: string; signal?: AbortSignal; isolatedPreview?: IsolatedCapture }): Promise<BuildQualityCheckRun> {
   const agentId = String(request.agentId || '').trim();
   if (!agentId) throw new Error('agentId is required');
   const workspaceRelativePath = String(request.workspaceRelativePath || '.').trim() || '.';
@@ -306,7 +331,7 @@ export async function runBuildQualityChecks(request: BuildQualityCheckRunRequest
       continue;
     }
     if (kind === 'preview') {
-      run.checks.push(await runPreviewCheck(snapshot.runtime.previewUrl, run.id, options?.signal));
+      run.checks.push(await runPreviewCheck(snapshot.runtime.previewUrl, run.id, options?.signal, options?.isolatedPreview));
       continue;
     }
     run.checks.push(await runCommandCheck(kind, commands[kind], workspaceRoot, options?.signal));

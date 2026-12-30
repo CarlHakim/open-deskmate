@@ -4,7 +4,10 @@ export const parentRecovery = 'Do not restart this assignment in another child. 
 import type { OpenCodeToolUseMessage } from '@accomplish/shared';
 
 /** Reads and host checks can be attempted again without replaying a delivery or edit. */
-export function isObservationTool(name: string, input?: unknown): boolean {
+export function isObservationTool(name: string, input?: unknown, scopedProject = false): boolean {
+  // An unrelated desktop MCP server may also call itself "project". Only the
+  // authenticated Web project service is known to have no side effects.
+  if (scopedProject && /^project_(?:list|search|check|git_status)$/.test(name)) return true;
   const action = firstPartyAction(name);
   if (action === 'messaging_list_accounts' || action === 'messaging_discover') return true;
   if (action === 'messaging_execute' && record(input) && filled(input.action)) {

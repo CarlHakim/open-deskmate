@@ -82,6 +82,30 @@ class DevProcessManager {
     return this.toSnapshot(session);
   }
 
+  /** A printed URL alone is not proof of process ownership. The Web preview
+   * also checks the Windows listener against this live child process. */
+  getPreviewTarget(agentId: string) {
+    const session = this.sessions.get(normalizeAgentKey(agentId));
+    const child = session?.process;
+    if (!session || !child?.pid || !this.isAlive(child) || !session.runtime.port
+      || session.killRequested || session.runtime.status !== 'running') return undefined;
+    return { child, pid: child.pid, root: session.workspaceRoot, port: session.runtime.port };
+  }
+
+  /** Desktop logs span workspace switches. Keep browser reads within the
+   * active project, even when a single agent has worked on several projects. */
+  getProjectLogs(agentId: string, root: string): string[] {
+    const session = this.sessions.get(normalizeAgentKey(agentId));
+    if (!session || path.relative(root, session.workspaceRoot) || !session.runtime.startedAt) return [];
+    const start = session.runtime.startedAt;
+    const lines: string[] = [];
+    for (const row of session.logs) {
+      if (row.stream === 'system' && row.line.startsWith('Workspace switched to ')) lines.length = 0;
+      else if (row.at >= start) lines.push(row.line.slice(0, 2000));
+    }
+    return lines.slice(-250);
+  }
+
   private resolveStartEntries(
     session: BuildSession,
     mode: 'dev' | 'run',

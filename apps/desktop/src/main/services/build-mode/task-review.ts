@@ -9,7 +9,7 @@ import { inspectEditBoundary, prepareEditBoundary } from './scope-drift';
 const pending = new Set<string>();
 
 export async function decideBuildReview(agentId: string, taskId: string, reviewId: string,
-  accept: boolean, feedback: string): Promise<Task> {
+  accept: boolean, feedback: string, reauthorize?: () => void): Promise<Task> {
   const task = getTask(taskId, agentId);
   const prior = task?.result;
   const review = prior?.buildReview;
@@ -38,6 +38,7 @@ export async function decideBuildReview(agentId: string, taskId: string, reviewI
         }
       }
     }
+    reauthorize?.();
     const live = getTask(taskId, agentId);
     if (live?.status !== 'interrupted' || live.result?.buildReview?.id !== reviewId || live.result.buildReview.status !== 'pending'
         || (accept && buildAnswerDigest(live.messages) !== review.answerDigest)) {

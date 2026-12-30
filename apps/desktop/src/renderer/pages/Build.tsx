@@ -6996,6 +6996,28 @@ export default function BuildPage() {
     return () => cancelAnimationFrame(frame);
   }, [assistantMessages, scrollAssistantMessagesToBottom]);
 
+  useEffect(() => accomplish.onBuildHistoryChange?.(change => {
+    if (change.agentId !== activeAgentId) return;
+    void refreshHistorySessions();
+    // Keep the selected workspace, draft, attachments and open files intact.
+    // Only attach a remote turn when this view already has its session open.
+    if (!change.taskId || !change.runId || change.sessionId !== activeHistorySessionId ||
+      change.workspace !== (workspaceRelativePath || '.') || submittingBuildPromptRef.current) return;
+    activeRunSummaryIdRef.current = change.runId;
+    setActiveHistoryRunTaskId(change.taskId);
+    const scope = answerScopeRef.current;
+    void accomplish.getTask(change.taskId, activeAgentId).then(task => {
+      if (!task || scope !== answerScopeRef.current || activeRunSummaryIdRef.current !== change.runId) return;
+      setJourneyTask(task);
+      setAiMessages(existing => mergeIncomingWithLocalBuildGoalMessages(existing, task.messages || []));
+      if (task.sessionId) setActiveHistorySessionToken(task.sessionId);
+      if (!TERMINAL_TASK_STATES.has(task.status)) {
+        setAiTaskId(task.id);
+        setAiBusy(true);
+      }
+    }).catch(() => { /* The existing history reload and active-task poll can retry. */ });
+  }), [accomplish, activeAgentId, activeHistorySessionId, workspaceRelativePath, refreshHistorySessions]);
+
   useBuildTaskActivity(aiTaskId || activeHistoryRunTaskId, activeAgentId, (task) => {
     const taskId = task?.id || aiTaskId || activeHistoryRunTaskId;
     if (!taskId) return;

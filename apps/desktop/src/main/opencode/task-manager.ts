@@ -7,6 +7,7 @@
  */
 
 import { app } from 'electron';
+import { getWebRun } from '../services/desk-web/tasks-policy';
 import { OpenCodeAdapter, isOpenCodeCliInstalled, OpenCodeCliNotFoundError } from './adapter';
 import { getSkillsPath } from './config-generator';
 import { getNpxPath, getBundledNodePaths, getNpmPath, getNodePath } from '../utils/bundled-node';
@@ -433,6 +434,7 @@ export interface TaskCallbacks {
  * Internal representation of a managed task
  */
 interface ManagedTask {
+  pendingCleanup?: Promise<void>;
   verification?: AbortController;
   stopRequested?: boolean;
   taskId: string;
@@ -544,7 +546,7 @@ export class TaskManager {
     config: TaskConfig,
     callbacks: TaskCallbacks
   ): Promise<Task> {
-    const needsBrowser = detectTaskNeedsBrowser(config);
+    const needsBrowser = !getWebRun(config)?.tools && detectTaskNeedsBrowser(config);
     const runtimeConfig: TaskConfig = {
       ...config,
       requiresBrowser: needsBrowser,
@@ -593,11 +595,17 @@ export class TaskManager {
 
     const completionCleanupDelayMs = 150;
     const scheduleCleanup = () => {
-      setTimeout(() => {
-        if (this.activeTasks.get(taskId) !== managedTask) return;
-        this.cleanupTask(taskId);
-        this.processQueue();
-      }, completionCleanupDelayMs);
+      managedTask.pendingCleanup ??= new Promise<void>((resolve) => {
+        setTimeout(() => {
+          try {
+            if (this.activeTasks.get(taskId) !== managedTask) return;
+            this.cleanupTask(taskId);
+            this.processQueue();
+          } finally {
+            resolve();
+          }
+        }, completionCleanupDelayMs);
+      });
     };
 
     const finish = (result: TaskResult) => {
@@ -785,6 +793,7 @@ export class TaskManager {
     // This allows the UI to navigate immediately while setup happens
     (async () => {
       try {
+        getWebRun(runtimeConfig)?.check();
         if (runtimeConfig.recoveryHold) {
           await new Promise<void>(resolve => setImmediate(resolve));
           const hold = runtimeConfig.recoveryHold;
@@ -995,6 +1004,11 @@ export class TaskManager {
    */
   hasActiveTask(taskId: string): boolean {
     return this.activeTasks.has(taskId);
+  }
+
+  /** Only a finished turn can have a cleanup pending. Never wait for running work here. */
+  getPendingCleanup(taskId: string): Promise<void> | undefined {
+    return this.activeTasks.get(taskId)?.pendingCleanup;
   }
 
   /**

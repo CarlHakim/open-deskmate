@@ -3,7 +3,7 @@
 <p align="center"><strong>An open-source AI workspace for Windows</strong><br>
 Chat with your files, build and preview apps, and manage the work your agents take on.</p>
 <p align="center">
-  <a href="https://github.com/CarlHakim/open-deskmate/releases/tag/v0.7.0"><strong>Download for Windows x64</strong></a> ·
+  <a href="https://opendeskmate.com/download/"><strong>Download for Windows x64</strong></a> ·
   <a href="https://opendeskmate.com/">Website</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#build-from-source">Build from source</a> ·
@@ -14,7 +14,9 @@ Chat with your files, build and preview apps, and manage the work your agents ta
 
 OpenDeskMate runs on your PC. You choose the model, the folders an agent works in and the actions it can take. The Windows app bundles [OpenCode](./docs/opencode-runtime.md) and its tool runtime.
 
-**Windows prerelease v0.7.0** includes the redesigned Chat sidebar and Build workspace, 20 rich answer features, per-task token controls, conversation continuity for messaging and an optional Harness Lab. Screenshots use sample data. Check [GitHub Releases](https://github.com/CarlHakim/open-deskmate/releases) for available builds.
+**[OpenDeskMate Web](./docs/plans/opendeskmate-web-guide.md)** lets you use Chat Mode and Build Mode from a paired computer, tablet or phone while your Windows PC is awake and running OpenDeskMate. To try the optional preview, open **Settings → OpenDeskMate Web** on the PC and select **Enable preview**. Choose each device's permissions and Build projects when pairing it.
+
+Windows builds are currently prereleases. See [GitHub Releases](https://github.com/CarlHakim/open-deskmate/releases) for release notes, installers and portable downloads. Screenshots use sample data.
 
 ## Quick start
 

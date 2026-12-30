@@ -5,6 +5,7 @@ import fs from 'fs';
 import { createHash } from 'node:crypto';
 import type { WorkspaceHarnessBundle } from '../services/harness-lab/workspace-versions';
 import { projectTaskHarness, writeTaskHarnessPlugins } from './task-harness-config';
+import { projectServerConfig, webAgentTools } from './web-tool-config';
 import { PERMISSION_API_PORT } from '../permission-api';
 import { NODE_TOOLS_API_PORT } from '../node-tools-api';
 import { BUILD_RUNTIME_TOOLS_API_PORT } from '../build-runtime-tools-api';
@@ -564,6 +565,8 @@ interface McpServerConfig {
   url?: string;
   enabled?: boolean;
   environment?: Record<string, string>;
+  headers?: Record<string, string>;
+  oauth?: boolean;
   timeout?: number;
 }
 
@@ -1187,6 +1190,9 @@ function normalizeOpenAICompatibleBaseUrl(providerId: string, baseUrl: string): 
  * from ~/.config/opencode/opencode.json
  */
 export async function generateOpenCodeConfig(options?: {
+  restrictedWeb?: boolean;
+  webProject?: 'read' | 'edit';
+  webInspect?: boolean;
   bindTaskTools?: boolean;
   allowUserQuestions?: boolean;
   workspaceHarness?: WorkspaceHarnessBundle;
@@ -1257,8 +1263,17 @@ export async function generateOpenCodeConfig(options?: {
   );
   const messagingOnly = deferredToolDiscoveryEnabled && hasEnabledToolset(toolDiscoveryRuntime, 'messaging_safe')
     && !hasEnabledToolset(toolDiscoveryRuntime, 'desktop_full');
+  const globalPermissionSettings = getPermissionPolicySettings();
+  const effectivePermissionSettings = mergePermissionPolicySettings(
+    globalPermissionSettings,
+    agentContext.agent.permissionProfile
+  );
+  const webTools = options?.restrictedWeb
+    ? webAgentTools(options.webProject, !!enableUserQuestions, effectivePermissionSettings,
+        localOllamaMode ? ollamaToolMode : undefined, !!options.webInspect && !!options.buildMode)
+    : undefined;
   let connectedApps = '';
-  if (options?.bindTaskTools && !options.privateDirectory && (!localOllamaMode || localOllamaBuiltInMcpMode)
+  if (options?.bindTaskTools && !options.privateDirectory && !options.restrictedWeb && (!localOllamaMode || localOllamaBuiltInMcpMode)
     && (!deferredToolDiscoveryEnabled || formalToolsetIds.includes('desktop_full') || enabledMcpServerIds.has('node-tools'))) {
     try {
       const { connectorPrompt } = await import('../services/app-connector-awareness');
@@ -1266,7 +1281,7 @@ export async function generateOpenCodeConfig(options?: {
     } catch { /* Optional connections do not prevent local work when their store is unavailable. */ }
   }
   let connectedMessaging = '';
-  if (options?.bindTaskTools && !options.privateDirectory && (!localOllamaMode || localOllamaBuiltInMcpMode)
+  if (options?.bindTaskTools && !options.privateDirectory && !options.restrictedWeb && (!localOllamaMode || localOllamaBuiltInMcpMode)
     && (!deferredToolDiscoveryEnabled || formalToolsetIds.includes('desktop_full') || formalToolsetIds.includes('messaging_safe') || enabledMcpServerIds.has('node-tools'))) {
     try {
       const { listGatewayConnectorExtensionConfigs } = await import('../store/gatewayConnectorExtensions');
@@ -1282,26 +1297,24 @@ export async function generateOpenCodeConfig(options?: {
   const systemPromptAppend = [
     connectedMessaging,
     connectedApps,
-    !messagingOnly && agentContext.agent.subagentsEnabled && (!deferredToolDiscoveryEnabled || enabledMcpServerIds.has('node-tools'))
+    !options?.restrictedWeb && !messagingOnly && agentContext.agent.subagentsEnabled && (!deferredToolDiscoveryEnabled || enabledMcpServerIds.has('node-tools'))
       ? 'In Build Mode own the implementation, integration and final verification yourself. Never hand off the whole project or restart a failed assignment under a new name. Delegate only independent read-only questions or bounded changes with specific ownedPaths. When a child cannot continue, inspect its partial results and finish the remaining approved work yourself after confirming it has stopped. Respect user stops, limits and permissions. Handle simple tasks directly. For separable work, use subagent_spawn with an assignment that names its shape, specialist role, required tools, relevant parent attachments and sibling evidence. Give each child a verifiable output. All helpers share the parent Build allowance. Continue in the parent when the tool returns direct.'
       : undefined,
-    buildRuntimeToolsPromptEnabled ? BUILD_RUNTIME_TOOLS_PROMPT : undefined,
-    enableUserQuestions
+    buildRuntimeToolsPromptEnabled && !options?.restrictedWeb ? BUILD_RUNTIME_TOOLS_PROMPT : undefined,
+    enableUserQuestions && (!webTools || webTools['ask-user-question_ask'])
       ? 'When a material decision requires the user, use ask-user-question_ask with two to four options. Their selected option or custom reply returns to this task. Follow normal file and tool permissions for approvals.'
       : undefined,
-    formalToolsetSummary,
-    deferredToolDiscoverySummary && options?.systemPromptAppend?.includes(deferredToolDiscoverySummary)
+    options?.restrictedWeb ? undefined : formalToolsetSummary,
+    options?.restrictedWeb || deferredToolDiscoverySummary && options?.systemPromptAppend?.includes(deferredToolDiscoverySummary)
       ? undefined : deferredToolDiscoverySummary,
     options?.systemPromptAppend,
     harness.prompt,
+    webTools ? 'Tools permitted on this Web turn: ' +
+      (Object.entries(webTools).filter(([, enabled]) => enabled).map(([name]) => name).join(', ') || 'none') +
+      '. Use only tools available in the current request. Never infer permissions from previous turns.' : undefined,
   ].filter((part): part is string => Boolean(part && part.trim())).join('\n\n');
   const includeBrowserSkill = options?.includeBrowserSkill !== false && (
     !deferredToolDiscoveryEnabled || hasEnabledToolset(toolDiscoveryRuntime, 'research', 'desktop_full')
-  );
-  const globalPermissionSettings = getPermissionPolicySettings();
-  const effectivePermissionSettings = mergePermissionPolicySettings(
-    globalPermissionSettings,
-    agentContext.agent.permissionProfile
   );
   const workspaceRoot = agentContext.workspaceRoot || '';
   const agentId = normalizeAgentIdForStore(options?.agentId ?? 'main');
@@ -1319,7 +1332,9 @@ export async function generateOpenCodeConfig(options?: {
 
   const skillsPath = getSkillsPath();
   const customMcpRegistryPath = getCustomMcpRegistryPath();
-  const systemPrompt = useCompactLocalOllamaPrompt
+  const systemPrompt = webTools
+    ? [IDENTITY_PROMPT, SAFETY_AND_BEHAVIOR, systemPromptAppend].join('\n\n')
+    : useCompactLocalOllamaPrompt
     ? buildCompactLocalOllamaPrompt(agentContext, {
         toolMode: ollamaToolMode,
         systemPromptAppend,
@@ -1568,7 +1583,12 @@ export async function generateOpenCodeConfig(options?: {
   }
 
   if (options?.privateDirectory) delete mergedMcp['memory-tools'];
-  if (enableUserQuestions) {
+  if (options?.restrictedWeb) {
+    for (const id of Object.keys(mergedMcp)) delete mergedMcp[id];
+    if (webTools?.project_list || webTools?.project_search || webTools?.project_check || webTools?.project_git_status)
+      mergedMcp.project = { ...projectServerConfig };
+  }
+  if (enableUserQuestions && (!webTools || webTools['ask-user-question_ask'])) {
     mergedMcp['ask-user-question'] = {
       type: 'local',
       command: serverCommand('ask-user-question'),
@@ -1596,13 +1616,16 @@ export async function generateOpenCodeConfig(options?: {
   const deferredAgentTools = deferredToolDiscoveryEnabled
     ? buildDeferredAgentTools(toolDiscoveryRuntime)
     : undefined;
-  const agentTools = mergeAgentTools(ollamaAgentTools, deferredAgentTools,
+  const agentTools = webTools ?? mergeAgentTools(ollamaAgentTools, deferredAgentTools,
     enableUserQuestions && (ollamaAgentTools || deferredAgentTools)
       ? { 'ask-user-question_ask': true, question: false } : undefined);
 
   // Keep the desktop's scoped MCP tools directly callable under OpenCode v2.
   for (const server of Object.values(mergedMcp)) server.codemode = false;
   const config: OpenCodeConfig = {
+    // Avoid project-supplied formatters and language servers starting as a
+    // side effect of otherwise allowed read/edit calls on a limited device.
+    ...(options?.restrictedWeb && { formatter: false, lsp: false }),
     ...(selectedModel && !localOllamaMode ? { disabled_providers: ['ollama'] } : {}),
     plugin: writeTaskHarnessPlugins(configDir, !!options?.buildMode),
     ...(options?.buildMode ? { compaction: { auto: true, prune: true } } : {}),

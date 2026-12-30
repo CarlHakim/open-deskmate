@@ -33,6 +33,8 @@ import path from 'path';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'child_process';
 import { detectTaskComplexity, detectTaskNeedsBrowser, getRuntimeSpeedMode } from '../services/task-intent';
 import { resolveSelectedModelForTask } from '../services/agent-context';
+import { getWebRun } from '../services/desk-web/tasks-policy';
+import { startWebProjectServer } from './web-project-server';
 import { resolveBuildHarnessForTask, observeAppVisit } from '../services/harness-lab/task-version';
 import { issueToolScope } from '../runtime/task-tool-scope';
 import type {
@@ -210,10 +212,13 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
   private currentConfigPath: string | null = null;
   private workspaceConfigPath?: string;
   private toolScope?: ReturnType<typeof issueToolScope>;
+  private webProject?: Awaited<ReturnType<typeof startWebProjectServer>>;
   private toolScopeGeneration = 0;
 
   private revokeToolScope(): void {
     this.toolScopeGeneration++;
+    this.webProject?.close();
+    this.webProject = undefined;
     this.toolScope?.revoke();
     this.toolScope = undefined;
   }
@@ -343,7 +348,11 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
     console.log('[OpenCode CLI] Generating OpenCode config with MCP settings and agent...');
     const workspaceHarness = await resolveBuildHarnessForTask(taskId, config);
     const allowUserQuestions = config.allowUserQuestions === true && !config.parentTaskId && !config.hiddenFromHistory;
+    const web = getWebRun(config);
     const configPath = await generateOpenCodeConfig({
+      restrictedWeb: !!web?.tools,
+      webProject: web?.tools?.root ? (web.tools.edit ? 'edit' : 'read') : undefined,
+      webInspect: web?.tools?.inspect,
       bindTaskTools: true,
       allowUserQuestions,
       workspaceHarness,
@@ -375,6 +384,13 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
 
     // Build environment with API keys
     const env = subscription?.env ?? baseEnv;
+    delete env.OPENDESKMATE_WEB_PROJECT_URL;
+    delete env.OPENDESKMATE_WEB_PROJECT_KEY;
+    if (web?.tools) {
+      env.OPENDESKMATE_WEB_POLICY = JSON.stringify({ ...web.tools, live: true });
+      env.OPENCODE_DISABLE_EXTERNAL_SKILLS = 'true';
+    }
+    else delete env.OPENDESKMATE_WEB_POLICY;
     this.runnerDatabase = env.OPENCODE_DB || (env.XDG_DATA_HOME ? path.join(env.XDG_DATA_HOME, 'opencode', 'opencode.db') : undefined);
     env.OPENCODE_DISABLE_PROJECT_CONFIG = 'true';
     env.OPENCODE_DISABLE_AUTOUPDATE = 'true';
@@ -442,6 +458,20 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
       forcePtyOnWindows || (!forceNoPtyOnWindows && !isNativeWindowsOpenCodeExe);
 
     assertStarting();
+    web?.check();
+    if (web?.tools?.root) {
+      const project = await startWebProjectServer(web);
+      try {
+        assertStarting();
+        web.check();
+      } catch (error) {
+        project.close();
+        throw error;
+      }
+      this.webProject = project;
+      env.OPENDESKMATE_WEB_PROJECT_URL = project.url;
+      env.OPENDESKMATE_WEB_PROJECT_KEY = project.key;
+    }
     if (process.platform === 'win32') {
       const stringEnv = Object.fromEntries(
         Object.entries(env).filter(([, v]) => typeof v === 'string')
@@ -1541,7 +1571,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         const createdAt = exportedMessage.info.time?.created;
         if (createdAt !== undefined && createdAt < this.currentTaskStartedAtMs) continue;
         const parts = Array.isArray(exportedMessage.parts) ? exportedMessage.parts : [];
-        if (parts.some(part => part.type === 'tool' && !isObservationTool(part.tool ?? '', part.state?.input))) this.exportedAction = true;
+        const scopedProject = !!getWebRun(this.currentConfig)?.tools?.root;
+        if (parts.some(part => part.type === 'tool' && !isObservationTool(part.tool ?? '', part.state?.input, scopedProject))) this.exportedAction = true;
         const finish = [...parts].reverse().find((part) => part.type === 'step-finish');
         if (finish?.reason !== 'stop' && finish?.reason !== 'end_turn') {
           continue;
@@ -1988,7 +2019,8 @@ export class OpenCodeAdapter extends EventEmitter<OpenCodeAdapterEvents> {
         }
       } catch { /* Missing proof cannot establish that an edit was held before execution. */ }
     }
-    if (isError && this.currentConfig?.buildMode && !heldBeforeWrite && isGeneralBuildAction(toolName, input)) {
+    if (isError && this.currentConfig?.buildMode && !heldBeforeWrite &&
+        isGeneralBuildAction(toolName, input, !!getWebRun(this.currentConfig)?.tools?.root)) {
       try {
         const decision = recordFailedBuildAction(this.buildSteeringDirectory, this.currentConfig.workingDirectory,
           this.currentSessionId ?? '', invocationId ?? '', toolName, input);

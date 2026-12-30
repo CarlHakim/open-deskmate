@@ -237,6 +237,7 @@ export type TaskWindowInfo = {
 import type { HarnessLabCommand, HarnessLabScope, HarnessLabView } from '@accomplish/shared';
 
 interface AccomplishAPI {
+  webAdmin(input:import('@shared/types/desk-web').WebAdminRequest):Promise<import('@shared/types/desk-web').WebAdmin>;
   harnessLab(scope: HarnessLabScope, command: HarnessLabCommand): Promise<HarnessLabView>;
   // App info
   getVersion(): Promise<string>;
@@ -737,6 +738,7 @@ interface AccomplishAPI {
   upsertBuildPreset(payload: BuildProjectPresetInput): Promise<BuildProjectPreset>;
   deleteBuildPreset(payload: { agentId: string; presetId: string }): Promise<{ ok: boolean }>;
   setActiveBuildPreset(payload: { agentId: string; presetId?: string | null }): Promise<{ activePresetId?: string }>;
+  onBuildHistoryChange?(callback: (change: import('@accomplish/shared').BuildHistoryChange) => void): () => void;
   listBuildTaskHistorySessions(payload: BuildTaskHistoryListInput): Promise<BuildTaskSessionListResult>;
   getBuildTaskHistorySession(payload: { sessionId: string }): Promise<BuildTaskSession | null>;
   getBuildTokenBudget(scopeId: string): Promise<BuildTokenBudgetStatus>;
@@ -806,6 +808,7 @@ interface AccomplishAPI {
 
   // Automations
   listSchedules(): Promise<Array<import('@accomplish/shared').ScheduledTask>>;
+  listAutomationRuns(): Promise<import('@accomplish/shared').AutomationRun[]>;
   upsertSchedule(config: import('@accomplish/shared').ScheduleConfig, scheduleId?: string): Promise<import('@accomplish/shared').ScheduledTask>;
   deleteSchedule(scheduleId: string): Promise<void>;
   toggleSchedule(scheduleId: string, enabled: boolean): Promise<import('@accomplish/shared').ScheduledTask | null>;
@@ -873,6 +876,7 @@ interface AccomplishAPI {
   logEvent(payload: { level?: string; message: string; context?: Record<string, unknown> }): Promise<unknown>;
 
   // Folder operations (synced with webchat)
+  onFoldersChanged?(callback: () => void): () => void;
   listFolders(): Promise<import('@accomplish/shared').Folder[]>;
   createFolder(config: { name: string; icon?: string; color?: string; usageProjectId?: string | null; assigneeIds?: string[] | null }): Promise<import('@accomplish/shared').Folder>;
   updateFolder(folderId: string, config: { name?: string; icon?: string; color?: string; usageProjectId?: string | null; assigneeIds?: string[] | null; isExpanded?: boolean; order?: number }): Promise<import('@accomplish/shared').Folder | undefined>;

@@ -1,0 +1,571 @@
+/* Explorer and editor share a compact toolbar rhythm, and scroll independently. */
+.od-file-browser {
+  display: flex;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.od-tools.od-pane-files:not(.od-studio-tool) {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+.od-file-browser > * {
+  width: 100%;
+}
+.od-explorer,
+.od-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  background: var(--surface);
+  --file-hit: 28px;
+  --file-row: 30px;
+  font-size: 13px;
+}
+.od-explorer {
+  background: var(--panel);
+  container-type: inline-size;
+}
+.od-editor {
+  container-type: inline-size;
+}
+.od-tools :is(.od-explorer, .od-editor) :is(button, input, summary, select) {
+  font: inherit;
+  border: 1px solid transparent;
+  max-width: 100%;
+  background: transparent;
+  min-height: var(--file-hit);
+  border-radius: 5px;
+  color: var(--subtle);
+  padding: 3px 6px;
+  gap: 5px;
+  line-height: 1.35;
+}
+.od-tools :is(.od-explorer, .od-editor) :is(button, summary) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.od-tools :is(.od-explorer, .od-editor) :is(input, select) {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  min-width: 0;
+}
+.od-tools :is(.od-explorer, .od-editor) :is(summary, button):hover:enabled,
+.od-tools .od-explorer summary:hover,
+.od-tools :is(.od-explorer, .od-editor) button[aria-pressed='true']:enabled {
+  background: var(--hover);
+  border-color: transparent;
+  color: var(--fg);
+}
+.od-tools :is(.od-explorer, .od-editor) :focus-visible {
+  outline-offset: -2px;
+}
+.od-tools :is(.od-explorer, .od-editor) svg.lucide {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.od-tools :is(.od-explorer, .od-editor) small {
+  color: var(--subtle);
+  font-size: 12px;
+}
+.od-tools :is(.od-explorer, .od-editor) :is(.od-file-label, .od-edit-tabs button) .od-dir-icon {
+  fill: #f4c664;
+  color: #e7ad3c;
+}
+.od-tools .od-file-label span.od-type,
+.od-tools .od-edit-tabs .od-type {
+  width: 15px;
+  flex: none;
+  text-align: center;
+  font:
+    700 10px/15px ui-monospace,
+    monospace;
+  color: var(--subtle);
+}
+.od-tools :is(.od-file-label, .od-edit-tabs) :is(.od-js-icon, .od-mjs-icon, .od-cjs-icon, .od-json-icon).od-type {
+  color: var(--orange);
+}
+.od-tools :is(.od-file-label, .od-edit-tabs) .od-ts-icon.od-type {
+  color: white;
+  background: #2d75ba;
+  border-radius: 3px;
+}
+.od-tools :is(.od-file-label, .od-edit-tabs) .od-html-icon.od-type {
+  color: #eb764b;
+}
+.od-tools :is(.od-file-label, .od-edit-tabs) .od-css-icon.od-type {
+  font-size: 16px;
+  color: #b280db;
+}
+.od-jsx-icon {
+  color: var(--action);
+}
+.od-explorer-head,
+.od-edit-head {
+  display: flex;
+  min-height: 41px;
+  align-items: center;
+  padding-inline: 6px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.od-explorer-head strong {
+  flex: 1;
+  padding-inline-start: 5px;
+  letter-spacing: -0.01em;
+  font-size: 14px;
+}
+.od-tools .od-explorer-head button {
+  padding: 3px;
+  width: var(--file-hit);
+  flex: none;
+}
+@container (max-width:222px) {
+  .od-explorer-head strong {
+    display: none;
+  }
+  .od-explorer-head {
+    justify-content: space-between;
+  }
+}
+.od-file-controls {
+  padding: 7px 9px;
+  flex: none;
+  max-height: 50%;
+  overflow: auto;
+}
+.od-folder-path,
+.od-file-search,
+.od-new-file,
+.od-clip,
+.od-file-actions,
+.od-editor-actions,
+.od-finder > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.od-folder-path span,
+.od-edit-tabs button span:not(.od-type) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.od-folder-path {
+  color: var(--subtle);
+  margin-bottom: 5px;
+}
+.od-tools .od-explorer .od-folder-path button {
+  min-width: 24px;
+  padding: 3px;
+}
+.od-file-actions,
+.od-editor-actions,
+.od-clip {
+  flex-wrap: wrap;
+}
+.od-file-actions {
+  margin-bottom: 6px;
+}
+.od-tools .od-explorer .od-file-actions button,
+.od-tools .od-explorer .od-clip button:first-of-type {
+  border-color: var(--line);
+  color: var(--fg);
+}
+.od-file-search {
+  background: var(--surface);
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  gap: 0;
+  height: calc(var(--file-hit) + 4px);
+}
+.od-tools .od-explorer .od-file-search input {
+  border: none;
+  padding: 0 3px;
+  flex: 1;
+}
+.od-file-search:focus-within {
+  border-color: var(--action);
+}
+.od-tools .od-file-search input:focus-visible {
+  outline: none;
+}
+.od-clip,
+.od-new-file {
+  margin-block: 6px;
+}
+.od-tools .od-explorer .od-new-file input {
+  flex: 1;
+}
+.od-clip small,
+.od-clip input {
+  flex-basis: 100%;
+}
+.od-tools .od-explorer .od-file-error {
+  color: var(--danger);
+}
+.od-file-tree {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 3px 6px;
+  overscroll-behavior: contain;
+}
+.od-file-row {
+  display: flex;
+  position: relative;
+  align-items: center;
+  min-height: var(--file-row);
+  border-radius: 5px;
+  padding-left: var(--tree-indent);
+  padding-right: 4px;
+}
+.od-file-row::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  top: 0;
+  bottom: 0;
+  left: 13px;
+  width: var(--tree-indent);
+  background: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 13px);
+}
+.od-file-row:hover,
+.od-file-row.directory {
+  background: var(--hover);
+}
+.od-file-row.current {
+  background: var(--tint);
+}
+:is(.od-file-row, .od-explorer).dropping {
+  outline: 1px dashed var(--action);
+  outline-offset: -2px;
+}
+.od-tools .od-explorer .od-file-row .od-file-label {
+  justify-content: flex-start;
+  flex: 1;
+  padding: 3px 5px 3px 1px;
+  min-height: var(--file-row);
+  gap: 6px;
+  color: var(--fg);
+  background: transparent;
+  text-align: left;
+  border: none;
+}
+.od-file-row .od-file-label i,
+.od-tools .od-explorer .od-file-row .od-file-label > svg.lucide:first-child {
+  width: 14px;
+  flex: none;
+  color: var(--subtle);
+}
+.od-file-row b {
+  font-weight: 600;
+  color: var(--orange);
+  font-size: 11px;
+}
+.od-file-row > i,
+.od-edit-tabs i {
+  font: normal 9px/1 sans-serif;
+  color: var(--action);
+}
+.od-file-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.od-file-name small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: block;
+  font-size: 11px;
+}
+.od-tools .od-explorer .od-file-menu {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+}
+.od-tools .od-explorer .od-file-menu summary {
+  display: flex;
+  list-style: none;
+  padding-inline: 3px;
+}
+.od-tools .od-explorer .od-file-menu summary::before,
+.od-tools .od-explorer .od-file-menu summary::-webkit-details-marker {
+  display: none;
+}
+.od-file-row:has(.od-file-menu[open]) {
+  padding-bottom: 0;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  padding-left: 0;
+}
+.od-file-row:has(.od-file-menu[open])::before,
+.od-file-row:has(.od-file-menu[open]) :is(b, i) {
+  display: none;
+}
+.od-tools .od-explorer .od-file-menu[open] {
+  grid-column: 1/-1;
+  width: 100%;
+  padding: 3px 4px 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shade);
+  z-index: 1;
+}
+.od-file-menu[open] summary {
+  position: absolute;
+  right: 3px;
+  top: 1px;
+}
+.od-tools .od-explorer .od-file-menu[open] button {
+  justify-content: flex-start;
+  width: 100%;
+  color: var(--fg);
+  gap: 9px;
+  padding-inline: 12px;
+}
+.od-file-menu[open] button:last-child:has(.lucide-trash-2) {
+  color: var(--danger);
+}
+@media (hover: hover) and (pointer: fine) {
+  .od-file-row:not(:hover, :focus-within) details:not([open]) summary {
+    opacity: 0;
+  }
+}
+.od-file-drawer {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+}
+.od-tools .od-explorer .od-file-drawer button {
+  width: 100%;
+  justify-content: flex-start;
+  color: var(--fg);
+  border-radius: 0;
+  gap: 7px;
+  padding-inline: 10px;
+}
+.od-tools .od-explorer .od-file-drawer > button {
+  border-top: 1px solid var(--line);
+  min-height: calc(var(--file-hit) + 6px);
+  font-weight: 550;
+}
+.od-file-drawer > button[aria-expanded='false'] > svg:first-child {
+  transform: rotate(-90deg);
+}
+.od-file-drawer > div {
+  min-height: 0;
+  overflow: auto;
+}
+.od-file-drawer > div > small {
+  padding: 5px 12px;
+}
+.od-edit-head {
+  padding-inline: 0 4px;
+}
+.od-edit-tabs {
+  position: relative;
+  display: flex;
+  flex: 1;
+  overflow: auto hidden;
+  align-self: stretch;
+}
+.od-edit-tabs > div {
+  display: flex;
+  align-items: center;
+  border-right: 1px solid var(--line);
+  flex: none;
+  padding-left: 4px;
+  max-width: 90%;
+}
+.od-tools .od-editor .od-edit-tabs div.current {
+  background: var(--tint);
+  box-shadow: inset 0 -2px var(--action);
+}
+.od-tools .od-editor .od-edit-tabs button:first-child {
+  max-width: 200px;
+  flex: 1;
+  color: var(--fg);
+  background: none;
+  padding-right: 1px;
+}
+.od-tools .od-editor .od-edit-tabs button:last-child {
+  padding: 4px;
+  flex: none;
+}
+.od-source-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.od-editor-path,
+.od-editor-actions,
+.od-finder {
+  display: flex;
+  padding: 3px 5px 3px 10px;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+  font-size: 12px;
+}
+.od-editor-path .od-path {
+  display: flex;
+  flex: 1;
+  white-space: nowrap;
+  overflow: auto;
+  color: var(--subtle);
+  scrollbar-width: none;
+}
+.od-editor-path .od-path > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.od-tools .od-editor .od-editor-path .od-save {
+  color: var(--action);
+  font-weight: 600;
+}
+.od-tools .od-editor .od-editor-actions button {
+  color: var(--fg);
+  border-color: var(--line);
+}
+.od-finder {
+  flex-direction: column;
+  gap: 3px;
+}
+.od-finder > div {
+  width: 100%;
+  flex-wrap: wrap;
+}
+.od-finder input {
+  flex: 1;
+  min-width: 70px !important;
+}
+.od-tools .od-conflict {
+  color: var(--orange);
+  font-size: 12px;
+  max-height: 42%;
+  flex: none;
+  overflow: auto;
+  background: var(--panel);
+  padding: 7px;
+}
+.od-tools .od-editor .od-conflict pre {
+  margin: 4px auto;
+  color: var(--fg);
+  max-height: 140px;
+}
+.od-code-box,
+.od-comparison {
+  flex: 1;
+  min-height: 120px;
+  overflow: hidden;
+}
+.od-tools .od-editor .od-code,
+.od-code .cm-editor {
+  height: 100%;
+  font-size: 13px;
+}
+.od-editor .cm-content {
+  user-select: text;
+  cursor: text;
+  caret-color: var(--fg);
+}
+.od-tools .od-editor .od-plain {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  resize: none;
+  background: var(--surface);
+  font:
+    13px/1.6 Consolas,
+    monospace;
+  border: none;
+  margin: 0;
+  padding: 10px;
+  user-select: text;
+  color: var(--fg);
+}
+.od-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+}
+.od-comparison small {
+  grid-column: 1/-1;
+}
+.od-comparison > div {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+}
+.od-comparison strong {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  color: var(--subtle);
+}
+.od-tools .od-editor .od-comparison pre {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  padding: 7px;
+  overflow: auto;
+  border-radius: 0;
+}
+.od-comparison .od-removed {
+  background: color-mix(in srgb, var(--danger) 19%, transparent);
+}
+.od-comparison .od-added {
+  background: color-mix(in srgb, var(--action) 19%, transparent);
+}
+.od-select-file {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 6px;
+  padding: 22px;
+}
+.od-tools .od-editor .od-select-file > svg.lucide {
+  width: 30px;
+  height: 30px;
+  color: var(--action);
+  margin-bottom: 8px;
+}
+@container (max-width:440px) {
+  .od-comparison {
+    grid-template-columns: 1fr;
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (pointer: coarse) {
+  .od-tools :is(.od-explorer, .od-editor) {
+    --file-hit: 38px;
+    --file-row: 42px;
+  }
+  .od-tools :is(.od-explorer, .od-editor) :is(input, textarea, select) {
+    font-size: 16px;
+  }
+  .od-tools .od-explorer .od-explorer-head button {
+    width: 32px;
+  }
+}

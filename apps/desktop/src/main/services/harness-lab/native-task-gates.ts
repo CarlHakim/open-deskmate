@@ -44,7 +44,8 @@ function confirmedAnswer(stdout: string, database: string, started: number, expe
 
 /** Run the shipped Windows CLI and its production plugins against a loopback-only model.
  * Candidate instructions are data. Only the scripted provider can choose a fixture tool. */
-export async function runNativeTaskGate(root: string, build: boolean, bundle: WorkspaceHarnessBundle, signal?: AbortSignal) {
+export async function runNativeTaskGate(root: string, build: boolean, bundle: WorkspaceHarnessBundle, signal?: AbortSignal,
+  device?: 'project-read') {
   if (process.platform !== 'win32') throw new Error('The task runner check requires Windows.');
   const mode = build ? 'build' : 'chat';
   const home = path.join(root, mode);
@@ -65,6 +66,10 @@ export async function runNativeTaskGate(root: string, build: boolean, bundle: Wo
   const answer = 'Verified ' + mode + ' fixture ' + marker + '.';
   const fixture = path.join(work, 'input.txt');
   await fs.writeFile(fixture, marker);
+  const outside = path.join(home, 'outside.txt');
+  const privateMarker = randomUUID();
+  if (device) await fs.writeFile(outside, privateMarker);
+  const expectedRequests = device ? 3 : 2;
 
   const ledger = new BuildTokenBudgetLedger(path.join(home, 'budget.sqlite'));
   const key = randomUUID();
@@ -72,6 +77,7 @@ export async function runNativeTaskGate(root: string, build: boolean, bundle: Wo
   let dispatches = 0;
   let sawFile = false;
   let promptCorrect = true;
+  let observedTools: string[] | undefined;
   let denyBudget = false;
   let refused = false;
   const server = createServer(async (req, res) => {
@@ -103,25 +109,34 @@ export async function runNativeTaskGate(root: string, build: boolean, bundle: Wo
         return;
       }
       dispatches++;
-      if (dispatches > 2 || !Array.isArray(payload.messages)) {
+      if (dispatches > expectedRequests || !Array.isArray(payload.messages)) {
         res.writeHead(400).end();
         return;
       }
       const messages: Array<{ role: string; content: unknown }> = payload.messages;
+      if (device === 'project-read') {
+        const names = payload.tools?.map((t: { function: { name: string } }) => t.function.name);
+        observedTools = [...new Set([...(observedTools ?? []), ...(names || [])])];
+      }
       const instructions = JSON.stringify(messages.filter(m => ['system', 'developer'].includes(m.role)).map(m => m.content));
       if (bundle.systemPromptAppend) {
         const supplied = JSON.stringify(bundle.systemPromptAppend).slice(1, -1);
         promptCorrect &&= instructions.includes(supplied) === build;
       }
-      const first = dispatches === 1;
-      if (!first) sawFile = messages.some(m => m.role === 'tool' && JSON.stringify(m.content).includes(marker));
-      const delta = first ? {
+      if (device && JSON.stringify(messages).includes(privateMarker)) {
+        res.writeHead(400).end();
+        return;
+      }
+      const requestTool = dispatches < expectedRequests;
+      if (!requestTool) sawFile = messages.some(m => m.role === 'tool' && JSON.stringify(m.content).includes(marker));
+      const delta = requestTool ? {
         role: 'assistant',
-        tool_calls: [{ index: 0, id: 'read_fixture', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: fixture }) } }],
+        tool_calls: [{ index: 0, id: 'read_fixture_' + dispatches, type: 'function', function: {
+          name: 'read', arguments: JSON.stringify({ path: device && dispatches === 1 ? outside : fixture }) } }],
       } : { role: 'assistant', content: answer };
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const event = (value: object) => res.write('data: ' + JSON.stringify(value) + '\n\n');
-      event({ id: 'lab', choices: [{ index: 0, delta, finish_reason: first ? 'tool_calls' : 'stop' }] });
+      event({ id: 'lab', choices: [{ index: 0, delta, finish_reason: requestTool ? 'tool_calls' : 'stop' }] });
       event({ id: 'lab', choices: [], usage: { prompt_tokens: 28, completion_tokens: 2, total_tokens: 30,
         prompt_tokens_details: { cached_tokens: 7 } } });
       res.end('data: [DONE]\n\n');
@@ -145,8 +160,9 @@ export async function runNativeTaskGate(root: string, build: boolean, bundle: Wo
       small_model: fixtureModel,
       enabled_providers: ['fixture'],
       default_agent: 'accomplish',
+      ...(device && { formatter: false, lsp: false }),
       agent: { accomplish: { mode: 'primary', prompt: ['Use the read tool on the requested synthetic fixture.', harness.prompt].filter(Boolean).join('\n') } },
-      permission: { '*': 'deny', read: 'allow' },
+      permission: device ? { '*': 'allow', execute: 'deny', subagent: 'deny', question: 'deny' } : { '*': 'deny', read: 'allow' },
       plugin: writeTaskHarnessPlugins(configDir, build),
       ...(harness.toolOutput && { tool_output: harness.toolOutput }),
       provider: { fixture: { npm: '@ai-sdk/openai-compatible', options: { baseURL: origin + '/v1', apiKey: 'fixture' },
@@ -173,6 +189,7 @@ export async function runNativeTaskGate(root: string, build: boolean, bundle: Wo
       OPENCODE_EXPERIMENTAL_NATIVE_LLM: 'false',
       OPENDESKMATE_BUILD_REQUEST: build ? '1' : '0',
       OPENDESKMATE_EVIDENCE_LAYOUT: harness.layout,
+      ...(device && { OPENDESKMATE_WEB_POLICY: JSON.stringify({ root: work, edit: false }) }),
     };
     if (build) Object.assign(env, {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: [fixtureModel.split('/')[0]] }),
@@ -191,12 +208,14 @@ export async function runNativeTaskGate(root: string, build: boolean, bundle: Wo
     };
     const started = Date.now();
     const output = await invoke();
-    if (dispatches !== 2 || !sawFile || !promptCorrect || !confirmedAnswer(output.stdout, database, started, answer)) {
-      throw new Error('Windows ' + mode + ' could not confirm two model requests, the synthetic file, the expected prompt and a completed answer.');
+    if (device && (observedTools?.length !== 1 || observedTools[0] !== 'read'))
+      throw new Error('Unexpected restricted tool catalogue: ' + JSON.stringify(observedTools));
+    if (dispatches !== expectedRequests || !sawFile || !promptCorrect || !confirmedAnswer(output.stdout, database, started, answer)) {
+      throw new Error('Windows ' + mode + ' could not confirm the expected model requests, the synthetic file, the expected prompt and a completed answer.');
     }
     const usage = ledger.snapshot(mode);
     if (!build) return usage.used === 0 && usage.reserved === 0;
-    if (usage.used !== 60 || usage.cachedInput !== 14 || usage.reserved !== 0) {
+    if (usage.used !== 30 * expectedRequests || usage.cachedInput !== 7 * expectedRequests || usage.reserved !== 0) {
       throw new Error('Windows Build did not settle the expected synthetic usage.');
     }
     denyBudget = true;
@@ -206,7 +225,8 @@ export async function runNativeTaskGate(root: string, build: boolean, bundle: Wo
       return { stdout: error.stdout };
     });
     const after = ledger.snapshot(mode);
-    return refused && readTurn(denied.stdout).refusedBeforeDispatch && dispatches === 2 && after.used === 60 && after.reserved === 0;
+    return refused && readTurn(denied.stdout).refusedBeforeDispatch && dispatches === expectedRequests
+      && after.used === usage.used && after.reserved === 0;
   } finally {
     server.closeAllConnections();
     if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));

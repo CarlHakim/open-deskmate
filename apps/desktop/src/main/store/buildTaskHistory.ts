@@ -2,6 +2,8 @@ import { resolvePathInWorkspace } from '../services/build-mode/file-service';
 import Store from 'electron-store';
 import { getTaskTokenTotals } from '../services/usage-summary';
 import { randomUUID } from 'crypto';
+import type { StoredTask } from './taskHistory';
+import { historySnapshot } from './historySnapshot';
 import type {
   BuildTaskHistoryListInput,
   BuildTaskHistoryStoreSchema,
@@ -141,18 +143,21 @@ function getArchivedIds(agentId: string): string[] {
 }
 
 function setRecentIds(agentId: string, ids: string[]): void {
+  invalidateWebHistory();
   const map = { ...(store.get('recentSessionIdsByAgent') ?? {}) };
   map[agentId] = ids;
   store.set('recentSessionIdsByAgent', map);
 }
 
 function setArchivedIds(agentId: string, ids: string[]): void {
+  invalidateWebHistory();
   const map = { ...(store.get('archivedSessionIdsByAgent') ?? {}) };
   map[agentId] = ids;
   store.set('archivedSessionIdsByAgent', map);
 }
 
 function withSessions(mutator: (sessions: Record<string, BuildTaskSession>) => void): void {
+  invalidateWebHistory();
   const sessions = { ...(store.get('sessionsById') ?? {}) };
   mutator(sessions);
   store.set('sessionsById', sessions);
@@ -242,13 +247,93 @@ export function getBuildTaskSession(sessionId: string): BuildTaskSession | null 
   return session || null;
 }
 
-export function createBuildTaskSession(input: BuildTaskSessionCreateInput): BuildTaskSession {
+export function findBuildSessionForTask(task: StoredTask): BuildTaskSession | null {
+  if (!task.buildMode || !task.agentId || task.privacyMode === 'incognito' || task.hiddenFromHistory || task.parentTaskId) return null;
+  const all = getSessionMap();
+  const belongs = (session: BuildTaskSession | undefined) => session?.agentId === normalizeAgentId(task.agentId!)
+    && session.runs.some(run => run.taskId === task.id);
+  if (task.buildBudgetScopeId) {
+    const session = all[task.buildBudgetScopeId];
+    return belongs(session) ? session : null;
+  }
+  return Object.values(all).find(belongs) ?? null;
+}
+
+export function buildSessionsForWeb(agentId: string): Map<string, { title: string; pinned: boolean; archived: boolean }> {
+  const result = new Map<string, { title: string; pinned: boolean; archived: boolean }>();
+  const agent = normalizeAgentId(agentId);
+  for (const session of Object.values(getSessionMap())) {
+    if (session.agentId !== agent) continue;
+    const details = { title: session.title, pinned: !!session.pinned, archived: session.lifecycleStatus === 'archived' };
+    for (const run of session.runs) if (run.taskId) result.set(run.taskId, details);
+  }
+  return result;
+}
+
+// Use the same retained sessions as the desktop picker, including archived
+// conversations. Read one snapshot instead of reparsing the entire store for
+// each task or running token accounting for a history refresh.
+function readRetained(taskId = ''): BuildTaskSession[] {
+  const { sessionsById, recentSessionIdsByAgent, archivedSessionIdsByAgent } = store.store;
+  const rows: BuildTaskSession[] = [];
+  for (const session of Object.values(sessionsById)) {
+    if (!recentSessionIdsByAgent[session.agentId]?.includes(session.id) &&
+        !archivedSessionIdsByAgent[session.agentId]?.includes(session.id)) continue;
+    // Keep every link so the caller can reject an ambiguous prior run,
+    // even when that duplicate is in another agent's project.
+    const selected = !!taskId && session.runs.some(run => run.taskId === taskId);
+    rows.push({
+      ...session,
+      searchText: '',
+      titleSourcePrompt: selected ? session.titleSourcePrompt : '',
+      messages: selected ? session.messages : [],
+      runs: selected ? session.runs : session.runs.map(({ id, taskId, status, startedAt, completedAt }) =>
+        ({ id, taskId, status, startedAt, completedAt })),
+      execution: {
+        goalPrompt: '',
+        runtimeLogs: [],
+        workspaceRelativePath: session.execution.workspaceRelativePath,
+        usageProjectId: session.execution.usageProjectId,
+      },
+    });
+  }
+  return rows;
+}
+
+const webIndex = historySnapshot(store, () => readRetained());
+const webSelection = historySnapshot(store, readRetained);
+function invalidateWebHistory() {
+  webIndex.clear();
+  webSelection.clear();
+}
+
+export function retainedBuildSessions(agentId?: string, taskId?: string): BuildTaskSession[] {
+  const index = webIndex.get();
+  const rows = taskId && index.some(s => s.runs.some(run => run.taskId === taskId))
+    ? webSelection.get(taskId) : index;
+  return agentId ? rows.filter(s => s.agentId === agentId) : rows;
+}
+
+function mergeWebMessages(existing: BuildTaskSession['messages'], incoming: BuildTaskSession['messages'], limit: number) {
+  const messages = new Map(existing.map(message => [message.id, message]));
+  for (const message of incoming) messages.set(message.id, message);
+  return [...messages.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp)).slice(-limit);
+}
+
+// Only the PC creates session IDs. Web starts have already been assigned a
+// budget/checkpoint scope by the time the engine accepts them.
+export function createBuildTaskSession(input: BuildTaskSessionCreateInput, accepted?: {
+  scope: string; run: BuildTaskSession['runs'][number]; messages: BuildTaskSession['messages'];
+  status: BuildTaskSession['lifecycleStatus'];
+}): BuildTaskSession {
   const agentId = normalizeAgentId(input.agentId);
   const now = new Date().toISOString();
   const titleSourcePrompt = normalizeText(input.titleSourcePrompt);
   const goalPrompt = normalizeText(input.goalPrompt);
   const title = normalizeText(input.title) || deriveTitleFromPrompt(titleSourcePrompt || goalPrompt);
-  const sessionId = randomUUID();
+  const sessionId = accepted?.scope ?? randomUUID();
+  if (accepted && (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId) || getBuildTaskSession(sessionId)))
+    throw Error('This Build session ID is unavailable.');
   const settings = getSettings();
 
   const created: BuildTaskSession = {
@@ -257,12 +342,13 @@ export function createBuildTaskSession(input: BuildTaskSessionCreateInput): Buil
     title,
     titleSourcePrompt,
     searchText: buildSearchText(title, titleSourcePrompt),
-    lifecycleStatus: 'active',
+    lifecycleStatus: accepted?.status ?? 'active',
     createdAt: now,
     updatedAt: now,
     lastActivityAt: now,
-    messages: [],
-    runs: [],
+    messages: accepted?.messages.slice(-settings.maxMessagesPerSession) ?? [],
+    runs: accepted ? [accepted.run] : [],
+    activeRunId: accepted?.run.id,
     execution: {
       goalPrompt,
       workspaceRelativePath: normalizeText(input.workspaceRelativePath, '.') || '.',
@@ -308,6 +394,12 @@ export function updateBuildTaskSession(input: BuildTaskSessionUpdateInput): Buil
   const incomingMessages = Array.isArray(input.messages)
     ? input.messages.slice(-settings.maxMessagesPerSession)
     : undefined;
+  const webActive = existing.activeRunId?.startsWith('web-');
+  // A slow desktop completion or autosave may arrive after a Web follow-up.
+  // Never promote an older run or discard messages from the newer turn.
+  if (webActive && input.activeRun && input.activeRun.id !== existing.activeRunId
+    && existing.runs.some(run => run.id === input.activeRun!.id)) return existing;
+  const preserveWeb = webActive && (!input.activeRun || input.activeRun.id === existing.activeRunId);
   const shouldPreserveExistingMessages = Boolean(
     incomingMessages
     && incomingMessages.length === 0
@@ -315,10 +407,13 @@ export function updateBuildTaskSession(input: BuildTaskSessionUpdateInput): Buil
   );
   const updated: BuildTaskSession = {
     ...existing,
-    lifecycleStatus: input.lifecycleStatus ?? existing.lifecycleStatus,
+    lifecycleStatus: preserveWeb && (existing.lifecycleStatus === 'archived' || (!input.activeRun && input.lifecycleStatus === 'active'))
+      ? existing.lifecycleStatus : input.lifecycleStatus ?? existing.lifecycleStatus,
     updatedAt: now,
     lastActivityAt: now,
-    messages: incomingMessages
+    messages: incomingMessages && preserveWeb
+      ? mergeWebMessages(existing.messages, incomingMessages, settings.maxMessagesPerSession)
+      : incomingMessages
       ? (shouldPreserveExistingMessages ? existing.messages : incomingMessages)
       : existing.messages,
     execution: {

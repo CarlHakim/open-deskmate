@@ -231,6 +231,23 @@ jobs:
           E2E_MOCK_TASK_EVENTS: '1'
           CI: true
 
+      - name: Check Web layouts, project handoff and rich answers
+        shell: pwsh
+        env:
+          ODM_BROWSER_ONLY: Chrome
+          ODM_BROWSER_DRAFTS: '1'
+        run: |
+          pnpm -F @accomplish/desktop exec tsc --noEmit --target es2022 --lib 'es2022,webworker' --skipLibCheck --moduleResolution bundler --module esnext web/sw.ts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $smoke = Get-Content -Raw apps/desktop/__tests__/browser/desk-web.smoke.cjs
+          $smoke | pnpm test:scratch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:ODM_BROWSER_MOBILE = '1'
+          $smoke | pnpm test:scratch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:ODM_BROWSER_RICH = '1'
+          $smoke | pnpm test:scratch
+
       - name: Upload test results
         uses: actions/upload-artifact@v7
         if: always()

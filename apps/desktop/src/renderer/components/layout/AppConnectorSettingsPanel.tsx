@@ -34,6 +34,7 @@ type Props = {
   loading: boolean;
   error: string | null;
   publicCallback: string;
+  localCallback?: string;
   refresh: () => Promise<void>;
   icon: (id: string) => ReactNode;
 };
@@ -658,7 +659,7 @@ function Account(props: AccountProps) {
   const [search, query] = useState('');
   const [pending, confirm] = useState<{ text: string; action: () => Promise<void> } | null>(null);
   const api = getAccomplish();
-  const loopback = 'http://127.0.0.1:18888/api/opendeskmate/callback';
+  const loopback = props.localCallback || 'http://127.0.0.1:18888/api/opendeskmate/callback';
   const desktop = 'accomplish://callback';
   const customRedirect = form.metadata.match(/^oauth_redirect_uri=(.+)$/im)?.[1]?.trim();
   const publicBase = form.metadata.match(/^oauth_public_base_url=(.+)$/im)?.[1]?.trim();

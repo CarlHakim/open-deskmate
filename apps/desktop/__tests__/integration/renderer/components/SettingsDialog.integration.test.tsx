@@ -136,6 +136,67 @@ describe('SettingsDialog Integration', () => {
     mockDeleteCustomModelProvider.mockResolvedValue({ ok: true });
   });
 
+  describe('Automation, Web and gateway navigation', () => {
+    const config = {
+      authMode: 'token', tailscaleMode: 'off', allowTailscale: false, tailscaleResetOnExit: false, port: 18888,
+    };
+    const status = {
+      ...config, listening: true, bindHost: '127.0.0.1', configuredPort: 18888, localUrl: 'http://127.0.0.1:18888',
+      tokenSet: true, passwordSet: false, securityEvents: [
+        {id:'one', timestamp: '2026-04-04T10:00:00Z', title:'Gateway request denied', status:'warning'},
+      ],
+    };
+    beforeEach(() => {
+      Object.assign(mockAccomplish, {
+        getAutomationInfo: vi.fn(async () => ({localUrl: status.localUrl, lanUrls: []})),
+        getGatewayConfig: vi.fn(async () => ({config,status})),
+        setGatewayConfig: vi.fn(async () => config),
+        listGatewayBindings: vi.fn(async () => []),
+        listGatewaySessions: vi.fn(async () => []),
+        listGatewayRuns: vi.fn(async () => []),
+        listSchedules: vi.fn(async () => []),
+        listAutomationRuns: vi.fn(async () => []),
+        upsertSchedule: vi.fn(),
+        webAdmin: vi.fn(async () => ({enabled:true, devices:[], projects:[], audit:[]})),
+      });
+    });
+
+    it('opens the Web shortcut without loading unrelated runs and links to real gateway controls', async () => {
+      render(<SettingsDialog {...defaultProps} initialSectionQuery="OpenDeskMate Web" />);
+      expect(await screen.findByText('http://127.0.0.1:18888/web/')).toBeVisible();
+      expect(mockAccomplish.listSchedules).not.toHaveBeenCalled();
+      expect(mockAccomplish.listGatewaySessions).not.toHaveBeenCalled();
+      const web = screen.getByText('How this affects classic WebChat and webhooks').parentElement!.parentElement!;
+      fireEvent.click(within(web).getByRole('button', {name:'Gateway & Security'}));
+      expect(await screen.findByLabelText('Gateway port')).toHaveValue(18888);
+      expect(screen.getByLabelText('Auth mode')).toHaveValue('token');
+      expect(screen.getByLabelText('Bind address')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', {name:'Diagnostics'}));
+      expect(screen.getByText('Connection diagnostics')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', {name:'Security log'}));
+      expect(screen.getByText('Gateway request denied')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', {name:'Device activity'}));
+      expect(await screen.findByText('http://127.0.0.1:18888/web/')).toBeVisible();
+      expect(mockAccomplish.setGatewayConfig).not.toHaveBeenCalled();
+      expect(mockAccomplish.webAdmin).toHaveBeenCalledWith({op:'status'});
+    });
+
+    it('keeps webhook setup and templates in Automations without starting work', async () => {
+      render(<SettingsDialog {...defaultProps} initialSectionQuery="Automations" />);
+      fireEvent.click(await screen.findByRole('button', {name:'Webhooks & triggers'}));
+      expect(await screen.findByText('http://127.0.0.1:18888/tasks')).toBeVisible();
+      expect(screen.queryByLabelText('Bind address')).toBeNull();
+      fireEvent.click(screen.getByRole('button', {name:'Templates'}));
+      fireEvent.click(screen.getByRole('button', {name:'Use template for Morning briefing'}));
+      expect(screen.getByPlaceholderText('Schedule name')).toHaveValue('Morning briefing');
+      expect(screen.getByDisplayValue('0 8 * * 1-5')).toBeVisible();
+      expect(mockAccomplish.upsertSchedule).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', {name:'Run history'}));
+      await waitFor(() => expect(mockAccomplish.listAutomationRuns).toHaveBeenCalled());
+      expect(mockAccomplish.webAdmin).not.toHaveBeenCalled();
+    });
+  });
+
   describe('API usage estimate', () => {
     const savePricing = vi.fn(async settings => settings);
     const saveBudget = vi.fn(async settings => settings);

@@ -1,0 +1,537 @@
+/* A single shared preview surface for full-width, split and phone layouts. */
+.od-tools:has(> .od-live-preview) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+  overflow: auto;
+}
+.od-tools > .od-live-preview {
+  flex: 1 0 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  font-size: 13px;
+  background: var(--surface);
+  color: var(--fg);
+  scrollbar-width: thin;
+}
+.od-live-preview > * {
+  flex-shrink: 0;
+}
+.od-live-preview [hidden] {
+  display: none;
+}
+.od-tools .od-live-preview :is(button, input, select, summary) {
+  font-size: 13px;
+  line-height: 1.35;
+  min-height: 30px;
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+.od-live-preview .od-tools-row {
+  gap: 5px;
+  margin-block: 6px;
+}
+.od-live-preview .od-tools-row > * {
+  overflow-wrap: normal;
+}
+.od-live-preview .od-tools-row > button {
+  justify-content: center;
+}
+/* Hosts share the Studio bars or span both panes on a landscape phone.
+   Browser fullscreen keeps all controls inside the live surface. */
+.od-studio .od-pv-host,
+.od-landscape-split .od-pv-host {
+  height: auto;
+  padding: 0;
+  overflow: visible;
+  background: transparent;
+  font-size: 13px;
+}
+.od-pv-host:empty,
+.od-preview-status:empty {
+  display: none;
+}
+.od-pv-toolbar {
+  --pv-button: 28px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-areas: 'main actions options close';
+  align-items: center;
+  gap: 4px;
+  padding-block: 3px;
+  background: var(--panel);
+  white-space: nowrap;
+}
+.od-live-preview > .od-pv-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-bottom: 1px solid var(--line);
+  padding-inline: 5px;
+}
+.od-pv-main,
+.od-pv-actions,
+.od-pv-devices,
+.od-pv-state {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.od-pv-main,
+.od-pv-actions {
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.od-pv-main {
+  grid-area: main;
+}
+.od-pv-actions {
+  grid-area: actions;
+}
+.od-pv-options {
+  grid-area: options;
+}
+.od-pv-close {
+  grid-area: close;
+}
+.od-pv-state {
+  flex: 1;
+  min-width: 7px;
+  gap: 5px;
+  margin-inline: 3px;
+  font-size: 12px;
+  text-transform: capitalize;
+}
+.od-pv-state strong {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.od-pv-led {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--subtle);
+}
+.od-pv-led[data-active='true'] {
+  background: var(--action);
+}
+.od-tools .od-pv-toolbar :is(button, select),
+.od-tools .od-pv-input :is(button, input, summary) {
+  font-size: 12px;
+  line-height: 1.3;
+  min-height: var(--pv-button, 28px);
+  border-radius: 5px;
+  padding: 4px 6px;
+  justify-content: center;
+  gap: 4px;
+}
+.od-tools .od-pv-toolbar button {
+  flex: none;
+  min-width: var(--pv-button);
+  border-color: transparent;
+  background: transparent;
+  padding-inline: 4px;
+}
+.od-tools .od-pv-toolbar button:is([aria-pressed='true'], [aria-expanded='true'], :hover, :focus-visible) {
+  color: var(--action);
+  background: var(--tint);
+}
+.od-tools .od-pv-toolbar .od-pv-options {
+  color: var(--action);
+  background: var(--surface);
+  border-color: var(--line);
+}
+.od-tools .od-pv-toolbar .od-pv-options:is([aria-expanded='true'], :hover, :focus-visible) {
+  border-color: var(--action);
+  background: var(--tint);
+}
+.od-tools .od-pv-toolbar select {
+  flex: none;
+  width: 60px;
+  padding-inline: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.od-tools .od-pv-actions button {
+  border-color: var(--line);
+  background: var(--surface);
+}
+.od-tools .od-pv-close:hover {
+  border-color: currentColor;
+  color: var(--danger);
+}
+.od-tools .od-pv-input {
+  position: relative;
+  margin: 0;
+  padding: 3px 0;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+.od-live-preview > .od-pv-input {
+  margin-inline: 5px;
+}
+.od-tools .od-pv-input > input {
+  flex: 1 1 0;
+}
+.od-tools .od-pv-input > :not(input) {
+  flex: none;
+}
+.od-tools .od-pv-input > details {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.od-tools .od-pv-input summary {
+  white-space: nowrap;
+  border: 1px solid var(--line);
+  vertical-align: middle;
+}
+.od-pv-input summary::before,
+.od-pv-input summary::-webkit-details-marker {
+  display: none;
+}
+.od-tools .od-pv-input details[open] summary {
+  color: var(--action);
+  background: var(--tint);
+}
+/* Float the extra keys above the input. Opening them never resizes the page. */
+.od-tools .od-pv-input details .od-tools-row {
+  position: absolute;
+  z-index: 8;
+  bottom: 100%;
+  right: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(78px, 100%), 1fr));
+  width: min(390px, 100%);
+  max-height: min(220px, 45dvh);
+  overflow: auto;
+  margin: 0;
+  gap: 4px;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shade);
+}
+.od-pv-settings,
+.od-pv-logs,
+.od-live-preview > small {
+  padding-inline: 10px;
+}
+.od-pv-caption {
+  text-align: center;
+  color: var(--subtle);
+  font-size: 11px;
+}
+.od-live-preview > .od-pv-caption {
+  line-height: 1.45;
+  padding-block: 2px;
+  border-bottom: 1px solid var(--line);
+}
+.od-preview-status {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  justify-content: center;
+}
+.od-preview-status .od-pv-caption {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.od-pv-settings {
+  padding-block: 5px;
+  border-bottom: 1px solid var(--line);
+}
+.od-pv-settings label {
+  flex-wrap: wrap;
+  margin: 4px;
+}
+.od-pv-logs {
+  padding-block: 2px;
+}
+.od-tools .od-pv-logs pre {
+  background: var(--panel);
+}
+.od-pv-idle {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  justify-content: center;
+  padding: 20px 12px;
+  gap: 12px;
+}
+.od-pv-idle > section {
+  text-align: center;
+  max-width: 38ch;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.od-tools .od-pv-idle > section > svg {
+  color: var(--action);
+  width: 44px;
+  height: 44px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--tint);
+}
+.od-pv-idle h3 {
+  font-weight: 600;
+  font-size: 16px;
+}
+.od-pv-idle p {
+  color: var(--subtle);
+  line-height: 1.55;
+}
+.od-pv-idle .od-tools-row {
+  justify-content: center;
+}
+.od-pv-idle .primary:enabled {
+  background: var(--action);
+  color: var(--on-action);
+}
+.od-pv-idle .primary:hover:enabled {
+  color: var(--action);
+}
+.od-pv-offline {
+  width: 100%;
+}
+.od-tools .od-pv-offline details {
+  margin: auto;
+  overflow: auto;
+  max-width: 100%;
+}
+.od-tools .od-pv-offline details:not([open]) {
+  width: fit-content;
+  background: transparent;
+  padding: 0;
+  border: 0;
+  color: var(--action);
+}
+.od-pv-idle:has(.od-pv-offline details[open]) {
+  justify-content: flex-start;
+  padding-block: 7px;
+}
+.od-pv-idle:has(.od-pv-offline details[open]) > section {
+  display: none;
+}
+.od-pv-offline .od-static-page {
+  display: block;
+  margin: auto;
+  width: var(--pv-static-width);
+  height: var(--pv-static-height);
+  max-width: none;
+  zoom: var(--pv-static-scale);
+}
+.od-live-preview .od-pv-stage {
+  container-type: size;
+  flex: 1 1 195px;
+  min-height: min(195px, 40%);
+  overflow: auto;
+  min-width: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: color-mix(in srgb, var(--panel) 30%, var(--surface));
+}
+/* Leave the entire typing row in view on a landscape phone, even in Split. */
+@media (max-height: 480px) {
+  .od-live-preview .od-pv-stage {
+    min-height: min(60px, 25%);
+  }
+}
+.od-pv-panes {
+  --pv-fit: min(100cqw, calc(100cqh * var(--pv-ratio)));
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+.od-pv-stage[data-pair='true'] .od-pv-panes {
+  --pv-fit: min(calc(50cqw - 4px), calc((100cqh - 27px) * var(--pv-ratio)));
+}
+.od-pv-panes figure {
+  margin: 0;
+  flex: none;
+  width: var(--pv-width, var(--pv-fit));
+}
+.od-pv-panes figcaption {
+  font-size: 12px;
+  padding: 4px;
+  color: var(--subtle);
+}
+.od-pv-panes img {
+  display: block;
+  height: auto;
+  width: 100%;
+}
+.od-pv-panes .od-tools-wipe {
+  width: 100%;
+}
+.od-pv-divider {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.od-pv-divider input {
+  flex: 1;
+}
+.od-tools .od-live-preview article {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface);
+}
+.od-pv-logs pre {
+  user-select: text;
+}
+/* A short device or action label can change during an interaction. Choose
+   the number of rows by available width, never by the current label. */
+@container (max-width: 995px) {
+  .od-pv-actions:has([aria-pressed]) .od-pv-short,
+  .od-pv-actions [aria-label='Attach screenshot to chat'] .od-pv-short {
+    position: absolute;
+    clip-path: inset(50%);
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+  }
+}
+@container (max-width: 765px) {
+  .od-pv-actions .od-pv-short {
+    position: absolute;
+    clip-path: inset(50%);
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+  }
+}
+@container (max-width: 670px) {
+  .od-pv-actions .od-pv-annotate {
+    display: none;
+  }
+}
+@container (max-width: 620px) {
+  .od-pv-toolbar {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: 'main options options';
+    gap: 2px;
+  }
+  .od-pv-toolbar[data-open='true'] {
+    grid-template-areas: 'main options options' 'actions actions close';
+  }
+  .od-pv-actions .od-pv-annotate {
+    display: inline;
+  }
+  .od-pv-actions {
+    gap: 4px;
+  }
+}
+@container (min-width: 505px) and (max-width: 620px) {
+  .od-pv-actions:not(:has([aria-pressed])) .od-pv-short {
+    position: static;
+    clip-path: none;
+    width: auto;
+    height: auto;
+  }
+}
+@container (max-width: 550px) {
+  .od-pv-logs .od-tools-row {
+    align-items: baseline;
+  }
+  .od-tools .od-live-preview input:not([type='range']) {
+    font-size: 16px;
+  }
+}
+@container (max-width: 450px) {
+  .od-pv-toolbar .od-pv-state strong,
+  .od-tools .od-pv-input .od-pv-short {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .od-pv-main {
+    justify-content: space-between;
+  }
+  .od-pv-state {
+    max-width: 7px;
+  }
+  .od-pv-stage[data-pair='true'] .od-pv-panes {
+    flex-direction: column;
+    --pv-fit: min(100cqw, calc((50cqh - 31px) * var(--pv-ratio)));
+  }
+}
+@media (pointer: coarse) {
+  .od-tools .od-live-preview :is(button, input, select, summary),
+  .od-tools .od-pv-input :is(button, input, summary),
+  .od-tools .od-pv-toolbar :is(button, select) {
+    min-height: 40px;
+  }
+  .od-pv-toolbar {
+    --pv-button: 36px;
+  }
+  .od-tools .od-live-preview input:not([type='range']),
+  .od-tools .od-pv-input > input {
+    font-size: 16px;
+  }
+  .od-tools .od-pv-input :is(button, summary) {
+    min-width: 36px;
+  }
+  @container (min-width: 621px) and (max-width: 820px) {
+    .od-pv-toolbar {
+      --pv-button: 32px;
+    }
+    .od-pv-main,
+    .od-pv-devices {
+      gap: 0;
+    }
+  }
+}
+@container (max-width: 390px) {
+  .od-pv-toolbar {
+    --pv-button: 33px;
+  }
+  .od-pv-main,
+  .od-pv-devices {
+    gap: 0;
+  }
+  .od-pv-actions {
+    gap: 2px;
+  }
+  .od-live-preview > .od-pv-toolbar {
+    padding-inline: 2px;
+  }
+}
+@container (max-width: 365px) {
+  .od-pv-options svg,
+  .od-pv-actions:has([aria-pressed]) .od-pv-annotate {
+    display: none;
+  }
+  .od-tools .od-pv-toolbar .od-pv-state {
+    margin-inline: 1px;
+  }
+}
+@container (max-width: 335px) {
+  .od-pv-toolbar {
+    --pv-button: 30px;
+  }
+  .od-pv-actions .od-pv-annotate {
+    display: none;
+  }
+}

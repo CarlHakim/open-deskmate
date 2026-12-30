@@ -46,7 +46,7 @@ export function buildRepeatGuard(directory: string) {
     const outcome = digest(JSON.stringify([failure, exitCode, state.output, state.error]));
     const prior = history.samples.get(signature);
     const same = prior?.outcome === outcome;
-    if (!same && !failure && (prior || !isObservationTool(part.tool, state.input))) {
+    if (!same && !failure && (prior || !isObservationTool(part.tool, state.input, !!process.env.OPENDESKMATE_WEB_PROJECT_URL))) {
       // A changed result or successful new mutation can make earlier evidence stale.
       for (const sample of history.samples.values()) { sample.count = 0; sample.held = false; }
     }

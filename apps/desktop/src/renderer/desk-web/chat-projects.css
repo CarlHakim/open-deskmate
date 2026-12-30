@@ -1,0 +1,153 @@
+.od-recent > time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.od-recent > .od-plain .od-chat-kind {
+  position: relative;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  overflow: visible;
+  display: grid;
+  place-items: center;
+  color: var(--subtle);
+}
+.od-recent .od-chat-kind svg {
+  height: 16px;
+  color: currentColor;
+}
+.od-recent .od-chat-kind :is(.lucide-send, .lucide-messages-square) {
+  color: light-dark(#0369a1, #7dd3fc);
+}
+.od-recent .od-chat-kind .lucide-loader-circle {
+  color: var(--action);
+}
+.od-recent .od-chat-kind :is(.lucide-circle-pause, .lucide-clock, .lucide-circle-alert) {
+  color: var(--orange);
+}
+.od-recent .od-chat-kind .lucide-circle-x {
+  color: var(--danger);
+}
+.od-recent .od-chat-kind .lucide-pin {
+  background: var(--panel);
+  color: var(--action);
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  border-radius: 50%;
+  width: 11px !important;
+  height: 11px;
+}
+/* A long history should scroll, without squeezing the project buttons. */
+.od-history:has(.od-chat-projects) > :not(.od-history-list) {
+  flex-shrink: 0;
+}
+.od-chat-projects {
+  margin-top: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  min-height: 36px;
+  display: flex;
+  flex-direction: column;
+}
+.od-project-heading {
+  color: var(--subtle);
+  font-size: 12px;
+  font-weight: 650;
+  flex: 1;
+  gap: 5px;
+  padding-inline: 0;
+}
+.od-project-list {
+  max-height: min(21dvh, 185px);
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.od-chat-projects .od-row {
+  flex-wrap: nowrap;
+  gap: 3px;
+}
+.od-chat-projects .od-entry {
+  flex: 1;
+  padding-inline: 9px;
+  font-weight: 450;
+}
+.od-chat-projects .od-entry[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--action);
+}
+.od-chat-projects .od-count {
+  flex: none;
+}
+.od-chat-projects .od-icon {
+  width: 32px;
+}
+.od-dialog:has(.od-chat-menu) {
+  width: min(94vw, 360px);
+}
+.od-dialog:has(.od-chat-menu) .od-sheet {
+  padding: 10px;
+}
+.od-chat-menu {
+  display: grid;
+  gap: 3px;
+}
+.od-chat-menu > strong {
+  color: var(--subtle);
+  font-size: 12px;
+  padding: 2px 10px 9px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.od-chat-menu .od-plain {
+  padding: 10px;
+  min-height: 40px;
+  text-decoration: none;
+  color: var(--fg);
+}
+.od-chat-menu .od-plain:is(:enabled, a):hover {
+  background: var(--hover);
+}
+.od-chat-menu .od-plain.new-project {
+  color: var(--action);
+}
+.od-chat-menu .od-plain.danger {
+  color: var(--danger);
+}
+.od-chat-menu .od-plain > :is(svg + svg, small):last-child {
+  margin-left: auto;
+}
+.od-chat-menu > form {
+  display: grid;
+  gap: 12px;
+}
+.od-chat-menu > .od-btn {
+  margin-top: 8px;
+}
+@media (max-height: 640px) {
+  .od-side {
+    overflow-y: auto;
+  }
+  .od-side .od-history {
+    flex: 1 0 auto;
+    overflow: visible;
+  }
+  .od-side .od-history-list {
+    overflow: visible;
+  }
+}
+@media (max-height: 520px) {
+  .od-chat-projects {
+    margin-top: 3px;
+  }
+  .od-project-list {
+    max-height: max(44px, 12dvh);
+  }
+  .od-sheet .od-history:has(.od-chat-projects) {
+    max-height: none;
+  }
+}

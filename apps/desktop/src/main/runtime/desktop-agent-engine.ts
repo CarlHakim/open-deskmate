@@ -1,5 +1,7 @@
 import { findSubagentRunByChildTaskId } from '../store/subagentRegistry';
 import { findReusableWarmSession } from './warm-session';
+import { clearDesktopRequests, rememberDesktopRequest } from './desktop-pending';
+import { getWebRun } from '../services/desk-web/tasks-policy';
 import { app, type BrowserWindow, type WebContents } from 'electron';
 import fs from 'fs';
 import { closePrivateSessions, privateSessionDirectory, privateSessionLog } from './private-session';
@@ -290,12 +292,21 @@ export function maybeStartDesktopMockTask(window: BrowserWindow, validatedConfig
   validatedConfig.taskId = taskId;
   const mockTask = createMockTask(taskId, validatedConfig.prompt, validatedConfig.agentId);
   mockTask.privacyMode = validatedConfig.privacyMode;
+  mockTask.workingDirectory = validatedConfig.workingDirectory;
+  mockTask.usageProjectId = validatedConfig.usageProjectId;
+  mockTask.buildMode = validatedConfig.buildMode;
+  mockTask.buildWorkspaceRelativePath = validatedConfig.buildWorkspaceRelativePath;
+  mockTask.buildBaselineId = validatedConfig.buildBaselineId;
+  mockTask.buildBudgetScopeId = validatedConfig.buildBudgetScopeId;
+  mockTask.buildRequestId = validatedConfig.buildRequestId;
+  mockTask.buildDeliverables = validatedConfig.buildDeliverables;
   const scenario = detectScenarioFromPrompt(validatedConfig.prompt);
   saveTask(mockTask);
   void executeMockTaskFlow(window, {
     taskId,
     prompt: validatedConfig.prompt,
     scenario,
+    persistMessages: !!getWebRun(validatedConfig),
     delayMs: 50,
   });
   return mockTask;
@@ -587,6 +598,7 @@ function createDesktopTaskCallbacks(params: {
                 });
               }).catch((error) => {
                 console.warn('[DesktopAgentEngine] Failed to auto-resolve permission request:', error);
+                rememberDesktopRequest(taskId, request);
                 forwardToRenderer('permission:request', request);
               });
               return;
@@ -594,10 +606,12 @@ function createDesktopTaskCallbacks(params: {
           }
         }
       }
+      rememberDesktopRequest(taskId, request);
       forwardToRenderer('permission:request', request);
     },
 
     onComplete: (result: TaskResult) => {
+      clearDesktopRequests(taskId);
       if (isDesktopTaskIgnored(taskId)) return;
       flushAndCleanupDesktopBatcher(taskId);
       activity.recordCompletion(result);
@@ -646,6 +660,7 @@ function createDesktopTaskCallbacks(params: {
     },
 
     onError: (error: Error) => {
+      clearDesktopRequests(taskId);
       if (isDesktopTaskIgnored(taskId)) return;
       flushAndCleanupDesktopBatcher(taskId);
       activity.recordError(error);
@@ -733,7 +748,7 @@ export async function startDesktopTaskFlow(params: {
     : initSessionLog(validatedConfig.agentId, taskId);
   if (isIncognito) delete validatedConfig.sessionId;
   const previousTask = isIncognito ? undefined : getLatestTask(validatedConfig.agentId);
-  if (!isIncognito && !validatedConfig.buildMode) {
+  if (!isIncognito && !validatedConfig.buildMode && !getWebRun(validatedConfig)) {
     validatedConfig.sessionId = maybeReuseDesktopWarmSession(taskId, validatedConfig.sessionId, previousTask, {
       agentId: validatedConfig.agentId,
       prompt: validatedConfig.prompt,
@@ -842,9 +857,10 @@ export async function startDesktopTaskFlow(params: {
   task.buildWorkspaceRelativePath = validatedConfig.buildWorkspaceRelativePath;
   task.buildBudgetScopeId = validatedConfig.buildBudgetScopeId;
   task.buildBaselineId = validatedConfig.buildBaselineId;
+  task.buildRequestId = validatedConfig.buildRequestId;
   task.buildDeliverables = validatedConfig.buildDeliverables;
   task.chatDelivery = validatedConfig.chatDelivery;
-  if (validatedConfig.chatDelivery) task.workingDirectory = validatedConfig.workingDirectory;
+  if (validatedConfig.chatDelivery || getWebRun(validatedConfig)) task.workingDirectory = validatedConfig.workingDirectory;
   task.usageProjectId = validatedConfig.usageProjectId;
   (task as Task & { sessionFilePath?: string }).sessionFilePath = sessionFilePath;
 
@@ -1116,7 +1132,17 @@ export async function resumeDesktopSessionFlow(params: {
   return task;
 }
 
-export async function resumeDesktopSessionRequest(params: {
+const preparingSessions = new Set<string>();
+export async function resumeDesktopSessionRequest(params: Parameters<typeof prepareDesktopResume>[0]): Promise<Task> {
+  const id = params.validatedExistingTaskId;
+  if (!id) return prepareDesktopResume(params);
+  if (preparingSessions.has(id)) throw Error('A follow-up is already starting for this task.');
+  preparingSessions.add(id);
+  try { return await prepareDesktopResume(params); }
+  finally { preparingSessions.delete(id); }
+}
+
+async function prepareDesktopResume(params: {
   window: BrowserWindow;
   sender: WebContents;
   validatedSessionId: string;

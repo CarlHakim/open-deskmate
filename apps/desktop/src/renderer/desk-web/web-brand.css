@@ -1,0 +1,80 @@
+/* Use the desktop wordmark's typeface without changing the rest of the Web UI. */
+@font-face {
+  font-family: 'OpenDeskMate DM Sans';
+  src: url('../../../public/fonts/DMSans-Bold.ttf') format('truetype');
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+
+.od-web-brand {
+  --mark-size: 32px;
+  --mark-accent: hsl(174 55% 32%);
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  color: hsl(215 45% 20%);
+  font:
+    700 18px/1.2 'OpenDeskMate DM Sans',
+    system-ui,
+    sans-serif;
+  letter-spacing: -0.025em;
+  white-space: nowrap;
+}
+.od-web-brand img {
+  width: var(--mark-size);
+  height: var(--mark-size);
+  object-fit: contain;
+  flex: none;
+}
+.od-web-brand > span > span {
+  color: var(--mark-accent);
+}
+.dark .od-web-brand,
+.odw-pair .od-web-brand {
+  --mark-accent: #5eead4;
+  color: hsl(210 40% 96%);
+}
+.od-brand {
+  container: brand / inline-size;
+}
+.od-brand .od-web-brand {
+  --mark-size: 36px;
+  font-size: 19px;
+}
+@container brand (max-width: 235px) {
+  .od-brand .od-web-brand {
+    --mark-size: 28px;
+    gap: 6px;
+    font-size: 15px;
+  }
+}
+@media (max-width: 1150px) {
+  .od-header .od-web-brand {
+    --mark-size: 28px;
+    gap: 6px;
+    font-size: 15px;
+  }
+}
+/* Tablets also fit the project switcher and access controls in this row. */
+@media (min-width: 761px) and (max-width: 940px) {
+  .od-build .od-header .od-web-brand > span {
+    display: none;
+  }
+}
+@media (max-width: 550px) {
+  .od-header .od-web-brand > span {
+    display: none;
+  }
+  .od-header .od-web-brand {
+    --mark-size: 24px;
+  }
+}
+@media (max-width: 340px) {
+  .odw-pair .od-web-brand {
+    --mark-size: 28px;
+    gap: 6px;
+    font-size: 15px;
+  }
+}

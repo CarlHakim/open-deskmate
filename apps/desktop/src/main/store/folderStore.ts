@@ -84,7 +84,7 @@ export function getFolder(folderId: string): Folder | undefined {
 /**
  * Create a new folder
  */
-export function createFolder(config: FolderConfig, agentId?: string): Folder {
+export function createFolder(config: FolderConfig, agentId?: string, taskId?: string): Folder {
   const folders = getFolders();
   const now = new Date().toISOString();
 
@@ -102,7 +102,17 @@ export function createFolder(config: FolderConfig, agentId?: string): Folder {
     updatedAt: now,
   };
 
-  folderStore.set('folders', [...folders, newFolder]);
+  const next = [...folders, newFolder];
+  if (taskId) {
+    // One atomic store write. A failed save must leave both the old assignment
+    // and folder list intact, even when moving a chat from another project.
+    folderStore.set({
+      folders: next,
+      taskFolderAssignments: { ...getTaskFolderAssignments(), [taskId]: newFolder.id },
+    });
+  } else {
+    folderStore.set('folders', next);
+  }
   return newFolder;
 }
 

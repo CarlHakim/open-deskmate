@@ -1,9 +1,11 @@
 import Store from 'electron-store';
+import { webChanged } from '../services/desk-web/events';
 import { closePrivateSessions, forgetPrivateSession } from '../runtime/private-session';
 import fs from 'fs';
 import type { Task, TaskActivityEvent, TaskMessage, TaskStatus } from '@accomplish/shared';
 import { getDefaultAgentId } from './agents';
 import { buildAnswerDigest } from '../services/build-mode/task-scope';
+import { historySnapshot } from './historySnapshot';
 
 /**
  * Task entry stored in history
@@ -61,6 +63,13 @@ const INCOGNITO_TTL_MS = Number(process.env.OPENDESKMATE_INCOGNITO_TTL_MS || 30 
 let pendingTasks: StoredTask[] | null = null;
 let persistTimeout: NodeJS.Timeout | null = null;
 const incognitoTasks = new Map<string, { task: StoredTask; expiresAt: number; timer?: NodeJS.Timeout }>();
+
+// A Web launch has no Build renderer to maintain its desktop history card.
+// Follow that one accepted run until it ends, independent of browser lifetime.
+const buildStatusObservers = new Map<string, (task: StoredTask) => void>();
+export function observeBuildStatus(taskId: string, receive: (task: StoredTask) => void) {
+  buildStatusObservers.set(taskId, receive);
+}
 
 function scheduleIncognitoTaskExpiry(taskId: string): void {
   const entry = incognitoTasks.get(taskId);
@@ -132,7 +141,10 @@ function getCurrentTasks(): StoredTask[] {
 let writeFailures = 0;
 
 function schedulePersist(tasks: StoredTask[], delay = PERSIST_DEBOUNCE_MS): void {
+  taskListSnapshot.clear();
+  selectedSnapshot.clear();
   pendingTasks = tasks;
+  webChanged();
   if (persistTimeout) return;
   persistTimeout = setTimeout(() => {
     // Release the timer even when Windows refuses the atomic rename.
@@ -251,8 +263,33 @@ function compactTaskForList(task: StoredTask): StoredTask {
   };
 }
 
+const taskListSnapshot = historySnapshot(taskHistoryStore, () =>
+  getCurrentTasks().filter(task => task.privacyMode !== 'incognito').map(compactTaskForList)
+);
+const selectedSnapshot = historySnapshot(taskHistoryStore, (id) =>
+  getCurrentTasks().find(task => task.id === id && task.privacyMode !== 'incognito')
+);
+
+function listSnapshot() {
+  pruneIncognitoTasks();
+  return pendingTasks ? pendingTasks.map(compactTaskForList) : taskListSnapshot.get();
+}
+
 export function getTaskList(agentId?: string): StoredTask[] {
-  return getTasks(agentId).filter(task => task.privacyMode !== 'incognito').map(compactTaskForList);
+  return listSnapshot().filter(task => !task.hiddenFromHistory && task.privacyMode !== 'incognito' &&
+    (!agentId || task.agentId === agentId));
+}
+
+// Unlike the public task list a retained desktop Build needs to distinguish a
+// missing run from one that exists but must never become a history entry.
+export function webTaskIndex(agentId: string): Map<string, StoredTask | null> {
+  const index = new Map<string, StoredTask | null>();
+  for (const task of listSnapshot()) {
+    index.set(task.id, task.agentId === agentId && !task.hiddenFromHistory && !task.parentTaskId &&
+      task.privacyMode !== 'incognito' ? task : null);
+  }
+  for (const id of incognitoTasks.keys()) index.set(id, null);
+  return index;
 }
 
 export function getLatestTask(agentId?: string): StoredTask | undefined {
@@ -264,7 +301,7 @@ export function getLatestTask(agentId?: string): StoredTask | undefined {
 /**
  * Get a specific task by ID
  */
-export function getTask(taskId: string, agentId?: string): StoredTask | undefined {
+export function getTask(taskId: string, agentId?: string, source?: 'web'): StoredTask | undefined {
   pruneIncognitoTasks();
   const incognito = incognitoTasks.get(taskId)?.task;
   if (incognito) {
@@ -272,8 +309,9 @@ export function getTask(taskId: string, agentId?: string): StoredTask | undefine
     touchIncognitoTask(taskId);
     return incognito;
   }
-  const tasks = getCurrentTasks();
-  const task = tasks.find((t) => t.id === taskId);
+  const task = source === 'web' && !pendingTasks
+    ? selectedSnapshot.get(taskId)
+    : getCurrentTasks().find((t) => t.id === taskId);
   if (!task) return undefined;
   if (agentId && task.agentId !== agentId) return undefined;
   return task;
@@ -340,6 +378,7 @@ export function saveTask(task: Task): void {
       storedTask.miniMaxHistoricalImageSessionResetAt =
         storedTask.miniMaxHistoricalImageSessionResetAt ?? previous.miniMaxHistoricalImageSessionResetAt;
     }
+    webChanged();
     incognitoTasks.set(task.id, {
       task: storedTask,
       expiresAt: Date.now() + INCOGNITO_TTL_MS,
@@ -439,6 +478,7 @@ export function addTaskActivity(taskId: string, activity: TaskActivityEvent): vo
   if (incognito) {
     const next = mergeTaskActivity(incognito.task.activity, [activity]);
     incognito.task.activity = next;
+    webChanged();
     touchIncognitoTask(taskId);
     return;
   }
@@ -464,6 +504,8 @@ export function updateTaskStatus(
   const incognito = incognitoTasks.get(taskId);
   if (incognito) {
     incognito.task.status = status;
+    if (incognito.task.buildMode && (result || status === 'running' || status === 'queued')) incognito.task.result = result;
+    webChanged();
     if (completedAt) {
       incognito.task.completedAt = completedAt;
     }
@@ -488,6 +530,12 @@ export function updateTaskStatus(
       tasks[taskIndex].completedAt = completedAt;
     }
     schedulePersist([...tasks]);
+    const receive = buildStatusObservers.get(taskId);
+    if (receive) {
+      if (['completed', 'failed', 'interrupted', 'cancelled'].includes(status)) buildStatusObservers.delete(taskId);
+      // Session IDs are attached immediately after the final status.
+      queueMicrotask(() => receive(task));
+    }
   }
 }
 
@@ -503,6 +551,7 @@ export function addTaskMessage(
   const incognito = incognitoTasks.get(taskId);
   if (incognito) {
     incognito.task.messages.push(message);
+    webChanged();
     const sessionFilePath = incognito.task.sessionFilePath;
     if (sessionFilePath && (message.type === 'user' || message.type === 'assistant')) {
       if (!options?.skipSessionLog) {
@@ -729,6 +778,7 @@ export function updateTasksUsageProject(taskIds: string[], usageProjectId: strin
  * Delete a task from history
  */
 export function deleteTask(taskId: string): void {
+  buildStatusObservers.delete(taskId);
   const entry = incognitoTasks.get(taskId);
   if (entry?.timer) {
     clearTimeout(entry.timer);
@@ -744,6 +794,10 @@ export function deleteTask(taskId: string): void {
  * Clear all task history
  */
 export function clearHistory(agentId?: string): void {
+  if (!agentId) buildStatusObservers.clear();
+  else for (const task of getCurrentTasks()) {
+    if (task.agentId === agentId) buildStatusObservers.delete(task.id);
+  }
   if (!agentId) {
     for (const entry of incognitoTasks.values()) {
       if (entry.timer) clearTimeout(entry.timer);
@@ -786,6 +840,8 @@ export function setMaxHistoryItems(max: number): void {
  * Used during fresh install cleanup
  */
 export function clearTaskHistoryStore(): void {
+  taskListSnapshot.clear();
+  selectedSnapshot.clear();
   // Clear any pending writes
   if (persistTimeout) {
     clearTimeout(persistTimeout);

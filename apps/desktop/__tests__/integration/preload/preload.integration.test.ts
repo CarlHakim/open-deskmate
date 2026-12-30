@@ -240,6 +240,17 @@ describe('Preload Script Integration', () => {
   });
 
   describe('Event Subscriptions', () => {
+    it('signals a folder refresh without forwarding the event or any data and unsubscribes', () => {
+      const callback = vi.fn();
+      const subscribe = capturedAccomplishAPI.onFoldersChanged as (cb: () => void) => () => void;
+      const off = subscribe(callback);
+      const listener = mockOn.mock.calls.find(([channel]) => channel === 'folder:changed')?.[1];
+      listener({ sender: 'main' }, 'discard');
+      expect(callback.mock.calls).toEqual([[]]);
+      off();
+      expect(mockRemoveListener).toHaveBeenCalledWith('folder:changed', listener);
+    });
+
     it('onTaskUpdate should subscribe to task:update', () => {
       const callback = vi.fn();
       (capturedAccomplishAPI.onTaskUpdate as (cb: (e: unknown) => void) => () => void)(callback);

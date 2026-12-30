@@ -2,6 +2,8 @@ export type GatewayAuthMode = 'none' | 'token' | 'password';
 export type GatewayTailscaleMode = 'off' | 'serve' | 'funnel';
 
 export interface GatewayConfig {
+  /** Saved listener port. Applied on the next desktop restart. */
+  port?: number;
   authMode: GatewayAuthMode;
   allowTailscale: boolean;
   tailscaleMode: GatewayTailscaleMode;
@@ -11,6 +13,12 @@ export interface GatewayConfig {
 }
 
 export interface GatewayRuntimeStatus {
+  listening?: boolean;
+  bindHost?: string;
+  listenerError?: string;
+  configuredPort?: number;
+  /** Only supplied to the desktop settings bridge. */
+  securityEvents?: Array<{ id: string; timestamp: string; title: string; status: string }>;
   localUrl: string;
   tailscaleUrl: string | null;
   tailscaleMode: GatewayTailscaleMode;

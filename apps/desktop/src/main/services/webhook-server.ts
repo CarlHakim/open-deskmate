@@ -4,12 +4,16 @@ import { randomUUID, timingSafeEqual } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { dialog } from 'electron';
+import { dialog, nativeImage } from 'electron';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { GatewayAuthMode, GatewayRuntimeStatus, GatewayTailscaleMode, UsagePeriod } from '@accomplish/shared';
+import type { GatewayAuthMode, GatewayConfig, GatewayRuntimeStatus, GatewayTailscaleMode, UsagePeriod } from '@accomplish/shared';
 import { hasActiveAgentEngineTask, resumeAgentEngineSession, startAgentEngineTask, stopAgentEngineTask } from '../runtime/agent-engine';
 import { listWebPermissionRequests, resolveWebPermissionResponse } from './webhook-permissions';
-import { getTask, getTasks, updateTaskSummary, updateTaskStatus } from '../store/taskHistory';
+import { dispatchWebhook } from './automation-history';
+import { getTask, getTasks, deleteTask, updateTaskSummary, updateTaskStatus } from '../store/taskHistory';
+import { registry as webDevices } from './desk-web/registry';
+import { allowClassic, handleWeb } from './desk-web/http';
+import { saveLegacyWebUpload, startWebUploadCleanup } from './desk-web/workspaces';
 import {
   getFolder,
   getFoldersForAgent,
@@ -83,36 +87,35 @@ import { recordGatewayConnectorObservation } from '../store/gatewayConnectorDisc
 import { handleAppConnectorOAuthCallback } from './app-connector-oauth';
 import { getUsageSummary } from './usage-summary';
 
-export const WEBHOOK_PORT = 18888;
+import { DEFAULT_GATEWAY_PORT, gatewayPort, listenerReady, listenerStarting, listenerStatus, listenerStopped } from './gateway-listener';
+import { logGatewaySecurity } from './gateway-security';
+import { queueGatewayUpdate, updateGatewayConfig } from './gateway-settings';
+
+export const WEBHOOK_PORT = DEFAULT_GATEWAY_PORT;
 
 export function getWebhookBindHost(): string {
   return getWebhookBindMode() === 'all' ? '0.0.0.0' : '127.0.0.1';
 }
 
 export function getWebhookLocalUrl(): string {
-  return `http://127.0.0.1:${WEBHOOK_PORT}`;
+  return `http://127.0.0.1:${gatewayPort()}`;
 }
 
 export function getWebhookLanUrls(): string[] {
-  if (getWebhookBindMode() !== 'all') return [];
+  if ((listenerStatus().bindHost ?? getWebhookBindHost()) !== '0.0.0.0') return [];
   const interfaces = os.networkInterfaces();
   const urls = new Set<string>();
   for (const entries of Object.values(interfaces)) {
     if (!entries) continue;
     for (const entry of entries) {
       if (entry.family !== 'IPv4' || entry.internal) continue;
-      urls.add(`http://${entry.address}:${WEBHOOK_PORT}`);
+      urls.add(`http://${entry.address}:${gatewayPort()}`);
     }
   }
   return Array.from(urls);
 }
 
-const WEBCHAT_UPLOAD_DIR = path.join(os.tmpdir(), 'open-deskmate', 'webchat-uploads');
 const MAX_WEBCHAT_UPLOAD_BYTES = 20 * 1024 * 1024;
-
-function ensureWebchatUploadDir(): void {
-  fs.mkdirSync(WEBCHAT_UPLOAD_DIR, { recursive: true });
-}
 
 function sanitizeUploadFileName(input: string): string {
   const raw = path.basename(String(input || '').trim()) || 'attachment.bin';
@@ -198,7 +201,7 @@ function normalizeForwardedProto(value: string | undefined): 'http' | 'https' {
 
 function getRequestOrigin(req: http.IncomingMessage): string {
   const forwardedHost = firstCommaHeaderValue(headerValue(req.headers['x-forwarded-host']));
-  const host = forwardedHost || firstCommaHeaderValue(headerValue(req.headers.host)) || `127.0.0.1:${WEBHOOK_PORT}`;
+  const host = forwardedHost || firstCommaHeaderValue(headerValue(req.headers.host)) || `127.0.0.1:${gatewayPort()}`;
   const forwardedProto = headerValue(req.headers['x-forwarded-proto']);
   const proto = normalizeForwardedProto(forwardedProto);
   return `${proto}://${host}`;
@@ -273,25 +276,23 @@ function getAuthFromRequest(req: http.IncomingMessage): { token?: string; passwo
   return { token, password };
 }
 
-function shouldMarkWebchatActivity(pathname: string): boolean {
-  return pathname === '/'
-    || pathname === '/auth/info'
-    || pathname === '/tasks'
-    || pathname.startsWith('/tasks/')
-    || pathname === '/context/estimate'
-    || pathname === '/folders'
-    || pathname.startsWith('/folders/')
-    || pathname === '/permissions'
-    || pathname.startsWith('/permissions/')
-    || pathname === '/agents'
-    || pathname === '/agents/set-active';
-}
+let webHostname:string|null=null;
 
-function authorizeGatewayRequest(req: http.IncomingMessage): { ok: boolean; reason?: string } {
+function authorizeGatewayRequest(req: http.IncomingMessage, classic = false): { ok: boolean; reason?: string } {
   const auth = gatewayAuth;
   const localDirect = isLocalDirectRequest(req);
+  // Paired browsers use only /web/. Keep companion and authenticated machine
+  // clients separate and never accept a browser's network membership as a grant.
+  const companion=new URL(req.url || '/', getWebhookLocalUrl()).pathname.startsWith('/nodes/');
+  if (!companion && webDevices().protected) {
+    const origin=req.headers.origin;
+    if (origin && !(localDirect && origin==='http://'+req.headers.host))
+      return {ok:false,reason:'use_paired_web'};
+    if (!classic && (!localDirect || webDevices().enabled) && (origin || req.headers['sec-fetch-site'] || auth.mode==='none'))
+      return {ok:false,reason:'use_paired_web'};
+  }
 
-  if (auth.allowTailscale && auth.tailscaleMode !== 'off' && !localDirect) {
+  if (auth.allowTailscale && auth.tailscaleMode !== 'off' && !localDirect && (companion || !webDevices().protected)) {
     const tailscaleUser = getTailscaleUserLogin(req);
     const tailscaleProxy = isTailscaleProxyRequest(req);
     if (tailscaleUser && tailscaleProxy) {
@@ -344,7 +345,7 @@ function authorizeGatewayRequest(req: http.IncomingMessage): { ok: boolean; reas
 
 async function applyTailscaleExposure(): Promise<void> {
   const config = getGatewayConfig();
-  const modeChanged = config.tailscaleMode !== lastTailscaleMode;
+  const modeChanged = config.tailscaleMode !== lastTailscaleMode || !!tailscaleError;
   const resetChanged = config.tailscaleResetOnExit !== lastTailscaleResetOnExit;
 
   if (!modeChanged && resetChanged) {
@@ -353,9 +354,9 @@ async function applyTailscaleExposure(): Promise<void> {
     } else {
       tailscaleCleanup = async () => {
         if (config.tailscaleMode === 'serve') {
-          await disableTailscaleServe();
+          await disableTailscaleServe(gatewayPort());
         } else if (config.tailscaleMode === 'funnel') {
-          await disableTailscaleFunnel();
+          await disableTailscaleFunnel(gatewayPort());
         }
       };
     }
@@ -367,59 +368,72 @@ async function applyTailscaleExposure(): Promise<void> {
     return;
   }
 
-  if (tailscaleCleanup) {
-    try {
-      await tailscaleCleanup();
-    } catch {
-      // Ignore cleanup failures
-    }
-    tailscaleCleanup = null;
-  }
+  webHostname = null;
   tailscaleError = null;
-
-  if (config.tailscaleMode === 'off') {
-    // Always disable exposure when switching to Off (even if reset-on-exit was not enabled).
-    // Otherwise Serve/Funnel can stay active and make it look like the setting did not save.
+  // Changing modes must remove our previous listener even when it was
+  // configured to survive app exit. Never claim a private route on failure.
+  if (config.tailscaleMode !== lastTailscaleMode) {
     try {
       if (lastTailscaleMode === 'serve') {
-        await disableTailscaleServe();
+        await disableTailscaleServe(gatewayPort());
       } else if (lastTailscaleMode === 'funnel') {
-        await disableTailscaleFunnel();
+        await disableTailscaleFunnel(gatewayPort());
       }
-    } catch {
-      // Ignore disable failures (e.g., Tailscale not installed).
+    } catch (error) {
+      logGatewaySecurity('sharingFailure');
+      tailscaleError=error instanceof Error ? error.message:'Check Tailscale on the PC. Disabling the connection failed.';
+      return;
     }
-    lastTailscaleMode = config.tailscaleMode;
+    tailscaleCleanup = null;
+    lastTailscaleMode = 'off';
+  }
+  if (config.tailscaleMode === 'off') {
     lastTailscaleResetOnExit = config.tailscaleResetOnExit;
     return;
   }
 
   try {
     if (config.tailscaleMode === 'serve') {
-      await enableTailscaleServe(WEBHOOK_PORT);
+      await enableTailscaleServe(gatewayPort());
     } else {
-      await enableTailscaleFunnel(WEBHOOK_PORT);
+      await enableTailscaleFunnel(gatewayPort());
     }
 
     if (config.tailscaleResetOnExit) {
       tailscaleCleanup = async () => {
         if (config.tailscaleMode === 'serve') {
-          await disableTailscaleServe();
+          await disableTailscaleServe(gatewayPort());
         } else {
-          await disableTailscaleFunnel();
+          await disableTailscaleFunnel(gatewayPort());
         }
       };
     }
   } catch (err) {
     tailscaleError = err instanceof Error ? err.message : 'Tailscale exposure failed';
+    logGatewaySecurity('sharingFailure');
     console.warn('[Webhook] Tailscale exposure failed:', tailscaleError);
+    return;
   }
 
   lastTailscaleMode = config.tailscaleMode;
   lastTailscaleResetOnExit = config.tailscaleResetOnExit;
 }
 
-export async function refreshGatewayRuntimeConfig(): Promise<void> {
+let gatewayReady = false;
+export function saveGatewayRuntimeConfig(config: GatewayConfig) {
+  return updateGatewayConfig(config, () => {
+    tailscaleCleanup = null;
+    lastTailscaleMode = 'off';
+    webHostname = null;
+    tailscaleError = null;
+  }, applyGatewayRuntimeConfig);
+}
+
+export function refreshGatewayRuntimeConfig(): Promise<void> {
+  return queueGatewayUpdate(applyGatewayRuntimeConfig);
+}
+
+async function applyGatewayRuntimeConfig(): Promise<void> {
   const config = getGatewayConfig();
   const [token, password] = await Promise.all([getGatewayToken(), getGatewayPassword()]);
   gatewayAuth = {
@@ -429,7 +443,11 @@ export async function refreshGatewayRuntimeConfig(): Promise<void> {
     token: token ?? undefined,
     password: password ?? undefined,
   };
+  // Never publish a failed bind or accept unauthenticated traffic during startup.
+  if (!listenerStatus().listening) return;
+  gatewayReady = true;
   await applyTailscaleExposure();
+  webHostname=config.tailscaleMode!=='off' && !tailscaleError ? await getTailnetHostname():null;
 }
 
 export async function getGatewayRuntimeStatus(): Promise<GatewayRuntimeStatus> {
@@ -440,15 +458,21 @@ export async function getGatewayRuntimeStatus(): Promise<GatewayRuntimeStatus> {
     config.tailscaleMode !== 'off' ? getTailnetHostname() : Promise.resolve(null),
   ]);
 
+  // Tailscale can reconnect after OpenDeskMate starts. Update the accepted
+  // origin when the owner refreshes the gateway, including on a hostname change.
+  if (config.tailscaleMode === getGatewayConfig().tailscaleMode)
+    webHostname = !tailscaleError && config.tailscaleMode === lastTailscaleMode ? tailnet : null;
   return {
     localUrl: getWebhookLocalUrl(),
-    tailscaleUrl: tailnet ? `https://${tailnet}` : null,
+    tailscaleUrl: webHostname ? `https://${webHostname}` : null,
     tailscaleMode: config.tailscaleMode,
     authMode: config.authMode,
     allowTailscale: config.allowTailscale,
     tokenSet: Boolean(token),
     passwordSet: Boolean(password),
-    tailscaleError,
+    tailscaleError: tailscaleError || (config.tailscaleMode !== 'off' && !tailnet
+      ? 'Connect Tailscale on this PC and refresh to show the HTTPS address.'
+      : null),
   };
 }
 
@@ -913,11 +937,8 @@ function resolveGatewayDispatchContext(
 }
 
 function findTaskAcrossAgents(taskId: string, preferredAgentId?: string): ReturnType<typeof getTask> {
-  if (preferredAgentId) {
-    return getTask(taskId, preferredAgentId) ?? getTask(taskId);
-  }
-  const activeAgentId = resolveActiveAgentId();
-  return getTask(taskId, activeAgentId) ?? getTask(taskId);
+  const task=getTask(taskId,preferredAgentId || resolveActiveAgentId());
+  return task && !task.hiddenFromHistory && task.privacyMode!=='incognito' ? task:undefined;
 }
 
 function isTaskTerminal(status: string | undefined): boolean {
@@ -925,6 +946,8 @@ function isTaskTerminal(status: string | undefined): boolean {
 }
 
 async function interruptTaskById(taskId: string): Promise<{ ok: boolean; status: number; error?: string }> {
+  const target=getTask(taskId);
+  if (target?.privacyMode==='incognito' || target?.hiddenFromHistory) return {ok:false,status:404,error:'Task not found'};
   const stopState = await stopAgentEngineTask(taskId, { interruptFirst: true });
   if (stopState === 'queued') {
     updateTaskStatus(taskId, 'interrupted', new Date().toISOString());
@@ -984,9 +1007,9 @@ type GatewayRunStartResult = {
 };
 
 function resolvePromptFromPayload(payload: Record<string, unknown>): string | undefined {
-  const prompt = readOptionalString(payload.prompt, 8000);
-  if (prompt) return prompt;
-  return readOptionalString(payload.message, 8000);
+  const prompt = readOptionalString(payload.prompt,100001) || readOptionalString(payload.message,100001);
+  if (prompt && prompt.length>100000) throw new Error('Prompt exceeds 100,000 characters. Attach the text as a file.');
+  return prompt;
 }
 
 function readOptionalInteger(value: unknown, field: string, min: number, max: number): number | undefined {
@@ -1031,7 +1054,7 @@ async function estimateWebchatContext(payload: Record<string, unknown>): Promise
   if (typeof promptInput !== 'string') {
     throw new Error('prompt must be a string');
   }
-  if (promptInput.length > 8000) {
+  if (promptInput.length > 100000) {
     throw new Error('prompt exceeds maximum length');
   }
   const prompt = promptInput;
@@ -1063,7 +1086,7 @@ async function estimateWebchatContext(payload: Record<string, unknown>): Promise
   );
 
   const context = applyWebAgentContext({ agentId, systemPromptAppend });
-  const task = taskId ? (getTask(taskId, context.agentId) ?? getTask(taskId)) : undefined;
+  const task = taskId ? findTaskAcrossAgents(taskId,context.agentId) : undefined;
   const sessionFilePath = task?.sessionFilePath;
 
   let retrievedText = '';
@@ -1098,7 +1121,7 @@ async function estimateWebchatContext(payload: Record<string, unknown>): Promise
   };
 }
 
-async function startGatewayTask(payload: Record<string, unknown>): Promise<GatewayTaskStartResult> {
+async function startGatewayTask(payload: Record<string, unknown>, webChat: boolean): Promise<GatewayTaskStartResult> {
   const prompt = resolvePromptFromPayload(payload);
   if (!prompt) {
     throw new Error('prompt or message is required');
@@ -1110,22 +1133,23 @@ async function startGatewayTask(payload: Record<string, unknown>): Promise<Gatew
   const existingSession = getGatewaySession(route.sessionKey);
   const sessionId = explicitSessionId ?? existingSession?.sessionId;
 
-  const { taskId, completion } = await startAgentEngineTask(
-    {
-      prompt,
-      agentId: route.agentId,
-      workingDirectory: readOptionalString(payload.workingDirectory, 1024),
-      attachedFiles: readOptionalStringArray(payload.attachedFiles, 2048, 20),
-      privacyMode: readOptionalPrivacyMode(payload.privacyMode),
-      sessionId,
-      systemPromptAppend: readOptionalString(payload.systemPromptAppend, 8000),
-    },
-    {
-      source: 'gateway',
-      sessionKey: route.sessionKey,
-      route: route.route,
-    }
-  );
+  const config = {
+    prompt,
+    agentId: route.agentId,
+    workingDirectory: readOptionalString(payload.workingDirectory, 1024),
+    attachedFiles: readOptionalStringArray(payload.attachedFiles, 2048, 20),
+    privacyMode: readOptionalPrivacyMode(payload.privacyMode),
+    sessionId,
+    systemPromptAppend: readOptionalString(payload.systemPromptAppend, 8000),
+  };
+  const { taskId, completion } = await dispatchWebhook({
+    agentId: route.agentId,
+    channel: route.route.channel,
+    webChat,
+    privateChat: config.privacyMode === 'incognito',
+  }, internal => startAgentEngineTask(config, {
+    source: 'gateway', sessionKey: route.sessionKey, route: route.route, internal,
+  }));
 
   return {
     taskId,
@@ -1136,7 +1160,7 @@ async function startGatewayTask(payload: Record<string, unknown>): Promise<Gatew
   };
 }
 
-async function startGatewayRun(payload: Record<string, unknown>): Promise<GatewayRunStartResult> {
+async function startGatewayRun(payload: Record<string, unknown>, webChat: boolean): Promise<GatewayRunStartResult> {
   const requestedRunId =
     readOptionalString(payload.runId, 128)
     ?? readOptionalString(payload.idempotencyKey, 128)
@@ -1156,7 +1180,7 @@ async function startGatewayRun(payload: Record<string, unknown>): Promise<Gatewa
     };
   }
 
-  const started = await startGatewayTask(payload);
+  const started = await startGatewayTask(payload, webChat);
   const parentRunId = readOptionalString(payload.parentRunId, 128);
   const spawnedBy = readOptionalString(payload.spawnedBy, 128);
 
@@ -1269,7 +1293,9 @@ async function executeGatewayRpc(request: GatewayRpcRequest): Promise<{ result?:
     }
 
     if (method === 'chat.send' || method === 'agent' || method === 'agent.spawn') {
-      const result = await startGatewayRun(params);
+      // These RPC methods also serve interactive clients. Only an explicit
+      // webhook invocation belongs in the automation history.
+      const result = await startGatewayRun(params, method === 'chat.send' || params.channel !== 'webhook');
       return { result };
     }
 
@@ -3568,9 +3594,32 @@ function renderWebchatPage(): string {
         }
       }
 
+      let requirePairing = false;
       async function requestJson(path, options = {}) {
         const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {}, getAuthHeaders());
+        // The unpaired local UI shares the POST /tasks route with webhooks.
+        // This is a label for history only, never a permission grant.
+        headers['X-ODM-WebChat'] = '1';
+        if (requirePairing) {
+          headers['X-ODM-Web'] = '1';
+          path = '/web/classic' + path;
+        }
         const res = await fetch(path, Object.assign({}, options, { headers }));
+        if (res.status === 403 && requirePairing) {
+          if (!document.getElementById('web-access-notice')) {
+            const notice = document.createElement('div');
+            notice.id = 'web-access-notice';
+            notice.style.cssText = 'position:fixed;inset:0;display:grid;place-content:center;padding:24px;background:#111a24;color:#eef6fa;z-index:99999';
+            notice.textContent = 'This PC requires device pairing. Classic WebChat is available locally with full Trusted access. For other access levels, use OpenDeskMate Web.';
+            const link = document.createElement('a');
+            link.href = '/web/';
+            link.style.color = '#7ce5cf';
+            link.textContent = 'Open OpenDeskMate Web';
+            notice.appendChild(link);
+            document.body.appendChild(notice);
+          }
+          throw new Error('Pairing required');
+        }
         if (res.status === 401) {
           setAuthError('Unauthorized. Check your access token or password.');
           showAuthModal();
@@ -3592,6 +3641,7 @@ function renderWebchatPage(): string {
         try {
           const res = await fetch('/auth/info');
           const info = await res.json();
+          requirePairing = !!info.pairedWeb;
           authMode = info.mode || 'none';
         } catch {
           authMode = 'none';
@@ -5442,9 +5492,6 @@ function renderWebchatPage(): string {
         var input = getComposerInput(kind);
         var state = getComposerState(kind);
         var prompt = input ? String(input.value || '') : '';
-        if (prompt.length > 8000) {
-          prompt = prompt.slice(0, 8000);
-        }
         var payload = { prompt: prompt };
         if (kind === 'follow' && selectedTaskId) {
           payload.taskId = selectedTaskId;
@@ -8831,11 +8878,15 @@ function renderNodeCompanionPage(): string {
 </html>`;
 }
 
-export function startWebhookServer(): http.Server {
+export function startWebhookServer(port = getGatewayConfig().port ?? WEBHOOK_PORT): http.Server {
   const gatewayWss = new WebSocketServer({ noServer: true });
 
-  gatewayWss.on('connection', (ws: WebSocket) => {
+  gatewayWss.on('connection', (ws: WebSocket, handshake: http.IncomingMessage) => {
     ws.on('message', async (raw) => {
+      if (!authorizeGatewayRequest(handshake).ok) {
+        ws.close(1008, 'Gateway access changed');
+        return;
+      }
       let request: GatewayRpcRequest;
       try {
         request = JSON.parse(raw.toString()) as GatewayRpcRequest;
@@ -8857,8 +8908,39 @@ export function startWebhookServer(): http.Server {
   });
 
   const server = http.createServer(async (req, res) => {
+    if (!gatewayReady) return sendJson(res, 503, { error: 'Gateway is starting.' });
+    res.once('finish', () => {
+      if (res.statusCode === 401 || res.statusCode === 403) {
+        logGatewaySecurity(req.url?.startsWith('/web/') ? 'blockedWeb' : 'blocked');
+      }
+    });
     if (!req.url || !req.method) {
       sendJson(res, 400, { error: 'Invalid request' });
+      return;
+    }
+
+    let url:URL;
+    try { url = new URL(req.url, getWebhookLocalUrl()); }
+    catch { sendJson(res,400,{error:'Invalid URL'});return; }
+    if (req.method === 'GET' && /^\/web\/icon-(192|512)\.png$/.test(url.pathname)) {
+      const source = getBrandAsset('icon.png');
+      if (!source || !webDevices().enabled) return sendJson(res, 404, { error: 'Icon unavailable.' });
+      const size = url.pathname.endsWith('512.png') ? 512 : 192;
+      const icon = nativeImage.createFromBuffer(source).resize({width:size,height:size,quality:'best'});
+      res.writeHead(200, {'Content-Type':'image/png','Cache-Control':'public,max-age=3600'});
+      res.end(icon.toPNG());
+      return;
+    }
+    const classic = url.pathname.startsWith('/web/classic/');
+    if (classic) {
+      if (!allowClassic(req, isLocalDirectRequest(req)) ||
+          !/^\/web\/classic\/(?:agents|folders|tasks|usage|context|saved-prompts|webchat|permissions)(?:\/|$)/.test(url.pathname)) {
+        sendJson(res, 403, {error:'use_paired_web'});
+        return;
+      }
+      url.pathname=url.pathname.slice('/web/classic'.length);
+    } else if (url.pathname==='/web'||url.pathname.startsWith('/web/')) {
+      await handleWeb(req,res,url.pathname,isLocalDirectRequest(req),webHostname);
       return;
     }
 
@@ -8866,11 +8948,6 @@ export function startWebhookServer(): http.Server {
       res.writeHead(204, CORS_HEADERS);
       res.end();
       return;
-    }
-
-    const url = new URL(req.url, getWebhookLocalUrl());
-    if (shouldMarkWebchatActivity(url.pathname)) {
-      markWebchatActivity();
     }
 
     if (
@@ -8916,6 +8993,7 @@ export function startWebhookServer(): http.Server {
     if (req.method === 'GET' && url.pathname === '/auth/info') {
       sendJson(res, 200, {
         mode: gatewayAuth.mode,
+        pairedWeb: webDevices().enabled || (webDevices().protected && !isLocalDirectRequest(req)),
         allowTailscale: gatewayAuth.allowTailscale,
         tailscaleMode: gatewayAuth.tailscaleMode,
       });
@@ -8947,13 +9025,14 @@ export function startWebhookServer(): http.Server {
         url.pathname === '/nodes/companion/info');
     const allowLocalPairing = isNodePairEndpoint && isLocalDirectRequest(req);
     if (!isPublic && !allowLocalPairing) {
-      const authResult = authorizeGatewayRequest(req);
+      const authResult = authorizeGatewayRequest(req, classic);
       if (!authResult.ok) {
         sendAuthError(res, authResult.reason);
         return;
       }
     }
 
+    if (req.method!=='GET' && /^\/(?:tasks|permissions|folders|agents)(?:\/|$)/.test(url.pathname)) markWebchatActivity();
     if (req.method === 'GET' && url.pathname === '/usage/summary') {
       const rawPeriod = String(url.searchParams.get('period') || 'day').trim().toLowerCase();
       const period: UsagePeriod =
@@ -9033,7 +9112,7 @@ export function startWebhookServer(): http.Server {
 
     // ========== TASK API ENDPOINTS ==========
     if (req.method === 'GET' && url.pathname === '/tasks') {
-      sendJson(res, 200, getTasks(resolveActiveAgentId()));
+      sendJson(res, 200, getTasks(resolveActiveAgentId()).filter(t=>t.privacyMode!=='incognito'&&!t.hiddenFromHistory));
       return;
     }
 
@@ -9050,7 +9129,7 @@ export function startWebhookServer(): http.Server {
 
     if (req.method === 'GET' && url.pathname === '/permissions') {
       const taskId = url.searchParams.get('taskId') || undefined;
-      sendJson(res, 200, listWebPermissionRequests(taskId));
+      sendJson(res, 200, listWebPermissionRequests(taskId).filter(item=>!!findTaskAcrossAgents(item.taskId)));
       return;
     }
 
@@ -9063,6 +9142,7 @@ export function startWebhookServer(): http.Server {
           sendJson(res, 400, { error: 'taskId and decision are required' });
           return;
         }
+        if(!findTaskAcrossAgents(payload.taskId)) return sendJson(res,404,{error:'Task not found'});
         const result = await resolveWebPermissionResponse({
           requestId,
           taskId: payload.taskId,
@@ -9296,6 +9376,14 @@ export function startWebhookServer(): http.Server {
       }
     }
 
+    if (req.method === 'DELETE' && /^\/tasks\/[^/]+$/.test(url.pathname)) {
+      const task=findTaskAcrossAgents(url.pathname.slice(7));
+      if (!task) return sendJson(res,404,{error:'Task not found'});
+      if (!isTaskTerminal(task.status)) return sendJson(res,409,{error:'Stop the task before deleting it.'});
+      deleteTask(task.id);
+      setTaskFolder(task.id,null);
+      return sendJson(res,200,{ok:true});
+    }
     if (req.method === 'GET' && url.pathname.startsWith('/tasks/')) {
       const taskId = url.pathname.replace('/tasks/', '');
       const agentId = readOptionalString(url.searchParams.get('agentId') ?? undefined, 128);
@@ -9311,7 +9399,7 @@ export function startWebhookServer(): http.Server {
     if (req.method === 'POST' && url.pathname === '/tasks') {
       try {
         const payload = asRecord(await parseJsonBody(req));
-        const result = await startGatewayTask(payload);
+        const result = await startGatewayTask(payload, classic || req.headers['x-odm-webchat'] === '1');
         sendJson(res, 200, {
           ok: true,
           taskId: result.taskId,
@@ -9350,10 +9438,7 @@ export function startWebhookServer(): http.Server {
           sendJson(res, 413, { error: `Attachment exceeds ${Math.floor(MAX_WEBCHAT_UPLOAD_BYTES / (1024 * 1024))}MB limit` });
           return;
         }
-        ensureWebchatUploadDir();
-        const saveName = `${Date.now()}_${randomUUID().slice(0, 8)}_${fileName}`;
-        const savePath = path.join(WEBCHAT_UPLOAD_DIR, saveName);
-        fs.writeFileSync(savePath, binary);
+        const savePath = saveLegacyWebUpload(fileName, binary);
         sendJson(res, 200, {
           ok: true,
           file: {
@@ -9389,7 +9474,7 @@ export function startWebhookServer(): http.Server {
       try {
         const taskId = url.pathname.split('/')[2];
         const payload = asRecord(await parseJsonBody(req));
-        const prompt = readOptionalString(payload.prompt, 8000);
+        const prompt = resolvePromptFromPayload(payload);
         if (!prompt) {
           sendJson(res, 400, { error: 'prompt is required' });
           return;
@@ -9411,22 +9496,20 @@ export function startWebhookServer(): http.Server {
           sendJson(res, 400, { error: 'sessionId or sessionKey with known session is required' });
           return;
         }
-        const result = await resumeAgentEngineSession(
-          sessionId,
-          prompt,
-          taskId,
-          route.agentId,
-          {
-            source: 'gateway',
-            sessionKey: route.sessionKey,
-            route: route.route,
-            resume: {
-              workingDirectory: readOptionalString(payload.workingDirectory, 1024),
-              attachedFiles: readOptionalStringArray(payload.attachedFiles, 2048, 20),
-              privacyMode: readOptionalPrivacyMode(payload.privacyMode),
-            },
-          }
-        );
+        const resume = {
+          workingDirectory: readOptionalString(payload.workingDirectory, 1024),
+          attachedFiles: readOptionalStringArray(payload.attachedFiles, 2048, 20),
+          privacyMode: readOptionalPrivacyMode(payload.privacyMode),
+        };
+        const result = await dispatchWebhook({
+          agentId: route.agentId,
+          channel: route.route.channel,
+          privateChat: existing.privacyMode === 'incognito' || resume.privacyMode === 'incognito',
+          webChat: classic || req.headers['x-odm-webchat'] === '1',
+          followUp: true,
+        }, internal => resumeAgentEngineSession(sessionId, prompt, taskId, route.agentId, {
+          source: 'gateway', sessionKey: route.sessionKey, route: route.route, resume, internal,
+        }));
         sendJson(res, 200, {
           ok: true,
           taskId: result.taskId,
@@ -9714,13 +9797,17 @@ export function startWebhookServer(): http.Server {
   });
 
   const host = getWebhookBindHost();
+  gatewayReady = false;
+  listenerStarting(port, host);
 
   server.on('upgrade', (req, socket, head) => {
-    if (!req.url) {
+    if (!gatewayReady || !req.url) {
       socket.destroy();
       return;
     }
-    const url = new URL(req.url, getWebhookLocalUrl());
+    let url: URL;
+    try { url = new URL(req.url, getWebhookLocalUrl()); }
+    catch { socket.destroy(); return; }
     if (url.pathname !== '/gateway/ws') {
       socket.destroy();
       return;
@@ -9728,6 +9815,7 @@ export function startWebhookServer(): http.Server {
 
     const authResult = authorizeGatewayRequest(req);
     if (!authResult.ok) {
+      logGatewaySecurity('blockedSocket');
       const statusLine = 'HTTP/1.1 401 Unauthorized\r\n';
       const headers = `Content-Type: application/json\r\nConnection: close\r\n\r\n${JSON.stringify({ error: 'unauthorized', reason: authResult.reason })}`;
       socket.write(statusLine + headers);
@@ -9740,20 +9828,36 @@ export function startWebhookServer(): http.Server {
     });
   });
 
-  server.listen(WEBHOOK_PORT, host, () => {
-    console.log(`[Webhook] Server listening on http://${host}:${WEBHOOK_PORT}`);
+  server.listen(port, host, () => {
+    const address=server.address();
+    if (address && typeof address === 'object') listenerReady(address.port);
+    void refreshGatewayRuntimeConfig().catch(() => {
+      if (!gatewayReady) {
+        listenerStopped('EACCESS');
+        server.close();
+      }
+      logGatewaySecurity('listenerFailure');
+      console.error('[Gateway] Could not load gateway settings.');
+    });
+    console.log(`[Webhook] Server listening on http://${host}:${typeof address==='object' ? address?.port : port}`);
   });
 
   server.on('error', (error) => {
+    if (!server.listening) {
+      listenerStopped((error as NodeJS.ErrnoException).code || 'EUNKNOWN');
+      logGatewaySecurity('listenerFailure');
+    }
     console.error('[Webhook] Server error:', error);
   });
 
+  const stopCleanup = startWebUploadCleanup();
   server.on('close', () => {
+    listenerStopped();
+    gatewayReady = false;
+    stopCleanup();
     gatewayWss.close();
     void stopGatewayExposure();
   });
-
-  void refreshGatewayRuntimeConfig();
 
   return server;
 }

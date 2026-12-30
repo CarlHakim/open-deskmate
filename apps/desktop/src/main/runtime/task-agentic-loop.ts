@@ -155,6 +155,7 @@ export async function runAgenticLoop(params: {
   };
   options?: {
     internal?: {
+      automationRunId?: string;
       suppressAgenticLoop?: boolean;
       hiddenPrompt?: boolean;
     };
@@ -167,6 +168,7 @@ export async function runAgenticLoop(params: {
     agentId: string;
     options?: {
       internal?: {
+        automationRunId?: string;
         suppressAgenticLoop?: boolean;
         hiddenPrompt?: boolean;
       };

@@ -168,7 +168,7 @@ export function IncomingAccess({
           help={
             recordObservations
               ? 'Identify senders and conversations seen by this account. Clear previously stored IDs separately.'
-              : 'Global recording is off in Automations. Turn it on there before enabling it here.'
+              : 'Turn on Record connector observed IDs in Gateway & Security before enabling it here.'
           }
         />
         <h4 className="text-sm font-medium">Recently observed IDs</h4>

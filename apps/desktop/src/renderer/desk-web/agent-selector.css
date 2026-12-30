@@ -1,0 +1,100 @@
+.od-picker > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 4px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--fg);
+}
+.od-picker > button:is(:enabled:hover, [aria-expanded='true']) {
+  background: var(--hover);
+}
+.od-app .od-picker > button:focus-visible {
+  outline-offset: -2px;
+}
+.od-picker > button > span:last-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.od-app .od-picker > button > svg.lucide {
+  width: 14px;
+  height: 14px;
+  color: var(--subtle);
+}
+.od-picker .od-avatar,
+.od-agent-list .od-avatar {
+  overflow: hidden;
+}
+.od-picker .od-avatar img,
+.od-agent-list .od-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.od-agent-list {
+  position: fixed;
+  z-index: 60;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: var(--shade);
+  font:
+    14px/1.45 'Segoe UI Variable',
+    'Segoe UI',
+    system-ui,
+    sans-serif;
+}
+.od-agent-list [role='option'] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 9px;
+  min-height: 40px;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+}
+.od-agent-list [role='option'] > span:last-of-type {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.od-agent-list [aria-selected='true'] {
+  font-weight: 600;
+  color: var(--action);
+}
+.od-agent-list [data-active='true'] {
+  background: var(--tint);
+  outline: 1px solid color-mix(in srgb, var(--action) 50%, transparent);
+  outline-offset: -1px;
+}
+@media (pointer: coarse) {
+  .od-agent-list [role='option'] {
+    min-height: 46px;
+  }
+}
+@media (max-width: 760px) {
+  .od-header .od-picker .od-avatar {
+    display: inline-flex;
+    width: 22px;
+    height: 22px;
+  }
+  .od-picker > button {
+    gap: 3px;
+    padding-inline: 1px;
+    min-height: 38px;
+    font-size: 12px;
+  }
+}

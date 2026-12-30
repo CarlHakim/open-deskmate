@@ -22,11 +22,22 @@ export interface ScheduleConfig {
 
 export interface ScheduleRun {
   id: string;
+  taskId?: string;
+  agentId?: string;
+  totalTokens?: number;
+  estimatedTokens?: boolean;
   startedAt: string;
   finishedAt?: string;
   trigger: 'cron' | 'manual';
   status: 'running' | 'success' | 'error' | 'interrupted';
   error?: string;
+}
+
+/** Metadata for the desktop's combined history. No webhook payload or session credentials. */
+export interface AutomationRun extends Omit<ScheduleRun, 'trigger'> {
+  name: string;
+  trigger: ScheduleRun['trigger'] | 'webhook';
+  scheduleId?: string;
 }
 
 export interface ScheduledTask extends ScheduleConfig {

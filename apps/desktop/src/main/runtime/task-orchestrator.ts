@@ -180,6 +180,7 @@ export interface DispatchTaskOptions {
     deferredToolDiscoveryOverride?: boolean;
   };
   internal?: {
+    automationRunId?: string;
     suppressAgenticLoop?: boolean;
     hiddenPrompt?: boolean;
   };
@@ -317,6 +318,7 @@ export async function dispatchTask(
   const turnId = createTurnId();
   initializeTaskTurnTracking({
     taskId,
+    automationRunId: options?.internal?.automationRunId,
     activeTurnByTaskId,
     turnId,
     prepared,
@@ -531,6 +533,7 @@ export async function resumeTaskSession(
   const turnId = createTurnId();
   initializeTaskTurnTracking({
     taskId,
+    automationRunId: options?.internal?.automationRunId,
     activeTurnByTaskId,
     turnId,
     prepared,

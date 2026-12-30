@@ -99,6 +99,14 @@ export interface BuildTaskSessionListItem {
   lastActivityAt: string;
 }
 
+export interface BuildHistoryChange {
+  agentId: string;
+  sessionId?: string;
+  taskId?: string;
+  runId?: string;
+  workspace?: string;
+}
+
 export interface BuildTaskSessionListResult {
   sessions: BuildTaskSessionListItem[];
 }

@@ -1,4 +1,5 @@
 import Store from 'electron-store';
+import { webAgentsChanged } from '../services/desk-web/events';
 import {
   DEFAULT_AGENT_TOOLSET_IDS,
   FORMAL_TOOLSET_IDS,
@@ -664,6 +665,13 @@ export function upsertAgent(config: AgentConfig): AgentProfile {
     const next = [...agents];
     next[existingIndex] = updated;
     agentsStore.set('agents', next);
+    const previous = agents[existingIndex];
+    if (previous.name !== updated.name || previous.selectedModel?.model !== updated.selectedModel?.model ||
+        previous.avatar !== updated.avatar || previous.avatarColor !== updated.avatarColor ||
+        previous.avatarImageDataUrl !== updated.avatarImageDataUrl ||
+        previous.appearance?.chatBackgroundId !== updated.appearance?.chatBackgroundId) {
+      webAgentsChanged();
+    }
     return updated;
   }
 
@@ -773,6 +781,7 @@ export function upsertAgent(config: AgentConfig): AgentProfile {
     updatedAt: now,
   };
   agentsStore.set('agents', [created, ...agents]);
+  webAgentsChanged();
   return created;
 }
 
@@ -787,6 +796,7 @@ export function deleteAgent(agentId: string): void {
     throw new Error('Cannot delete the default agent');
   }
   agentsStore.set('agents', agents.filter((agent) => agent.id !== id));
+  webAgentsChanged();
 }
 
 export function normalizeAgentIdForStore(value: string | undefined | null): string {

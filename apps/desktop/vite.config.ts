@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { build, defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import electron from 'vite-plugin-electron';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -17,6 +17,7 @@ const sharedAliases = {
 };
 
 const require = createRequire(import.meta.url);
+const buildBrowser = () => build({ configFile: path.resolve(__dirname, 'vite.web.config.ts') });
 const electronBinaryPath: string = require('electron');
 let electronChild: ChildProcess | null = null;
 let electronShutdownHooksAttached = false;
@@ -95,6 +96,16 @@ function startElectronChild(): void {
 export default defineConfig(() => ({
   plugins: [
     react(),
+    {
+      name: 'desk-web-bundle',
+      apply: 'build',
+      async closeBundle() { await buildBrowser(); },
+    },
+    {
+      name: 'desk-web-development',
+      apply: 'serve',
+      async configureServer() { await buildBrowser(); },
+    },
     electron([
       {
         // Main process entry

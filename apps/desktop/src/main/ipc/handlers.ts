@@ -1,4 +1,5 @@
 import { readAnswerPreview } from '../services/answer-preview';
+import { claimDesktopRequest } from '../runtime/desktop-pending';
 import { forgetMessagingReplies } from '../services/messaging-reply-context';
 import { forgetWebPermissionRequest } from '../services/webhook-permissions';
 import { publicMessagingConfig, restoreSavedSecrets } from '../store/messaging-secrets';
@@ -278,11 +279,11 @@ import { restartVoiceWakeService, startVoiceTest, endVoiceTest, voiceKeywords } 
 import {
 getGatewayRunStatus,
 getGatewayRuntimeStatus,
+saveGatewayRuntimeConfig,
 getWebhookLanUrls,
 getWebhookLocalUrl,
 listGatewayRunStatuses,
 refreshGatewayRuntimeConfig,
-WEBHOOK_PORT,
 } from '../services/webhook-server';
 import { transcribeWithWhisper } from '../services/whisper';
 import { deleteAgent, getAgent, getDefaultAgentId, listAgents, setDefaultAgentId, upsertAgent } from '../store/agents';
@@ -368,7 +369,9 @@ setGatewayBindings,
 upsertGatewayBinding,
 type GatewayRouteBinding,
 } from '../store/gatewayBindings';
-import { getGatewayConfig, setGatewayConfig } from '../store/gatewayConfig';
+import { getGatewayConfig } from '../store/gatewayConfig';
+import { gatewayPort, listenerStatus } from '../services/gateway-listener';
+import { getGatewaySecurityEvents, logGatewaySecurity } from '../services/gateway-security';
 import {
 clearGatewayConnectorDiscovery,
 listGatewayConnectorDiscovery,
@@ -407,6 +410,7 @@ renameSavedPromptCategory,
 upsertSavedPrompt,
 } from '../store/savedPrompts';
 import { listSchedules } from '../store/schedules';
+import { listAutomationRuns } from '../services/automation-history';
 import {
 deleteApiKey,
 deleteAppConnectorOAuthClientSecret,
@@ -1824,46 +1828,6 @@ function validateVoiceWakeConfig(config: VoiceWakeConfig): VoiceWakeConfig {
   };
 }
 
-function validateGatewayConfig(config: GatewayConfig): GatewayConfig {
-  if (!config || typeof config !== 'object') {
-    throw new Error('Gateway config is required');
-  }
-
-  const tailscaleModeRaw = typeof config.tailscaleMode === 'string' ? config.tailscaleMode : 'off';
-  const tailscaleMode =
-    tailscaleModeRaw === 'serve' || tailscaleModeRaw === 'funnel' || tailscaleModeRaw === 'off'
-      ? tailscaleModeRaw
-      : 'off';
-
-  let authModeRaw = typeof config.authMode === 'string' ? config.authMode : 'none';
-  let authMode =
-    authModeRaw === 'token' || authModeRaw === 'password' || authModeRaw === 'none'
-      ? authModeRaw
-      : 'none';
-
-  let allowTailscale = config.allowTailscale !== false;
-  const tailscaleResetOnExit = Boolean(config.tailscaleResetOnExit);
-
-  if (tailscaleMode !== 'off' && authMode === 'none') {
-    authMode = tailscaleMode === 'funnel' ? 'password' : 'token';
-  }
-  if (tailscaleMode === 'funnel') {
-    authMode = 'password';
-    allowTailscale = false;
-  }
-  if (authMode === 'password') {
-    allowTailscale = false;
-  }
-
-  return {
-    authMode,
-    allowTailscale,
-    tailscaleMode,
-    tailscaleResetOnExit,
-    recordConnectorDiscovery: config.recordConnectorDiscovery !== false,
-  };
-}
-
 /**
  * Check if E2E auth bypass is enabled via global flag, command-line argument, or environment variable
  * Global flag is set by Playwright's app.evaluate() and is most reliable across platforms
@@ -2163,6 +2127,7 @@ export function registerIPCHandlers(): void {
       console.warn(`[IPC] File permission request ${requestId} not found in pending requests`);
     }
 
+    if (claimDesktopRequest(taskId, requestId) === false) return;
     // Check if the task is still active
     if (!hasActiveAgentEngineTask(taskId)) {
       console.warn(`[IPC] Permission response for inactive task ${taskId}`);
@@ -2755,7 +2720,9 @@ export function registerIPCHandlers(): void {
     if (mode !== 'localhost' && mode !== 'all') {
       throw new Error('Invalid webhook bind mode');
     }
-    return setWebhookBindMode(mode);
+    const updated = setWebhookBindMode(mode);
+    logGatewaySecurity('bind');
+    return updated;
   });
 
   // Settings: Set runtime speed mode
@@ -4651,26 +4618,38 @@ export function registerIPCHandlers(): void {
     return { active: state?.cameraActive ?? false, updatedAtMs: state?.updatedAtMs ?? null };
   });
 
+  handle('desk-web:admin', async (_event: IpcMainInvokeEvent, input: import('@shared/types/desk-web').WebAdminRequest) => {
+    const { taskWindow } = await import('../services/desk-web/tasks-window');
+    if (_event.sender !== taskWindow().webContents || _event.senderFrame !== _event.sender.mainFrame)
+      throw new Error('Manage paired devices from the OpenDeskMate desktop window.');
+    const { administerWeb } = await import('../services/desk-web/registry');
+    return administerWeb(input);
+  });
+
   // Gateway: Get config + status
   handle('gateway:get', async () => {
+    const config = getGatewayConfig();
     return {
-      config: getGatewayConfig(),
-      status: await getGatewayRuntimeStatus(),
+      config,
+      status: {
+        ...await getGatewayRuntimeStatus(),
+        ...listenerStatus(),
+        configuredPort: config.port,
+        securityEvents: getGatewaySecurityEvents(),
+      },
     };
   });
 
   // Gateway: Update config
   handle('gateway:set-config', async (_event: IpcMainInvokeEvent, config: GatewayConfig) => {
-    const validated = validateGatewayConfig(config);
-    const updated = setGatewayConfig(validated);
-    await refreshGatewayRuntimeConfig();
-    return updated;
+    return saveGatewayRuntimeConfig(config);
   });
 
   // Gateway: Store access token
   handle('gateway:set-token', async (_event: IpcMainInvokeEvent, token: string) => {
     const sanitized = sanitizeString(token, 'gatewayToken', 256);
     await storeGatewayToken(sanitized);
+    logGatewaySecurity('token');
     await refreshGatewayRuntimeConfig();
     return { tokenSet: true };
   });
@@ -4678,6 +4657,7 @@ export function registerIPCHandlers(): void {
   // Gateway: Clear access token
   handle('gateway:clear-token', async () => {
     await deleteGatewayToken();
+    logGatewaySecurity('tokenRemoved');
     await refreshGatewayRuntimeConfig();
     return { tokenSet: false };
   });
@@ -4686,6 +4666,7 @@ export function registerIPCHandlers(): void {
   handle('gateway:generate-token', async () => {
     const token = randomBytes(32).toString('base64url');
     await storeGatewayToken(token);
+    logGatewaySecurity('token');
     await refreshGatewayRuntimeConfig();
     return { token, tokenSet: true };
   });
@@ -4694,6 +4675,7 @@ export function registerIPCHandlers(): void {
   handle('gateway:set-password', async (_event: IpcMainInvokeEvent, password: string) => {
     const sanitized = sanitizeString(password, 'gatewayPassword', 256);
     await storeGatewayPassword(sanitized);
+    logGatewaySecurity('password');
     await refreshGatewayRuntimeConfig();
     return { passwordSet: true };
   });
@@ -4701,6 +4683,7 @@ export function registerIPCHandlers(): void {
   // Gateway: Clear password
   handle('gateway:clear-password', async () => {
     await deleteGatewayPassword();
+    logGatewaySecurity('passwordRemoved');
     await refreshGatewayRuntimeConfig();
     return { passwordSet: false };
   });
@@ -4709,6 +4692,7 @@ export function registerIPCHandlers(): void {
   handle('gateway:generate-password', async () => {
     const password = randomBytes(24).toString('base64url');
     await storeGatewayPassword(password);
+    logGatewaySecurity('password');
     await refreshGatewayRuntimeConfig();
     return { password, passwordSet: true };
   });
@@ -5269,6 +5253,8 @@ export function registerIPCHandlers(): void {
     return listSchedules().filter((schedule) => schedule.agentId === activeAgentId);
   });
 
+  handle('automation:runs', () => listAutomationRuns(listSchedules(), getDefaultAgentId()));
+
   handle('automation:draft-from-text', async (_event: IpcMainInvokeEvent, request: AutomationDraftRequest) => {
     const text = sanitizeString(request?.text, 'text', 2000);
     const agentId = request?.agentId ? sanitizeString(request.agentId, 'agentId', 64) : resolveActiveAgentId();
@@ -5316,7 +5302,7 @@ export function registerIPCHandlers(): void {
       lanUrls: getWebhookLanUrls(),
       publicUrl: runtime.tailscaleUrl ?? null,
       bindMode: getWebhookBindMode(),
-      port: WEBHOOK_PORT,
+      port: gatewayPort(),
     };
   });
 

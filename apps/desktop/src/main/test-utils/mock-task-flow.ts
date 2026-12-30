@@ -4,7 +4,7 @@
  */
 import { BrowserWindow } from 'electron';
 import type { Task, TaskMessage, TaskStatus } from '@accomplish/shared';
-import { updateTaskStatus } from '../store/taskHistory';
+import { addTaskMessage, updateTaskStatus } from '../store/taskHistory';
 
 // ============================================================================
 // Types
@@ -21,6 +21,7 @@ export interface MockTaskConfig {
   taskId: string;
   prompt: string;
   scenario: MockScenario;
+  persistMessages?: boolean;
   /** Delay between events in milliseconds */
   delayMs?: number;
 }
@@ -116,6 +117,10 @@ export async function executeMockTaskFlow(
   }
 
   const sendEvent = (channel: string, data: unknown) => {
+    if (config.persistMessages && channel === 'task:update') {
+      const event = data as { type: string; message?: TaskMessage };
+      if (event.type === 'message' && event.message) addTaskMessage(taskId, event.message);
+    }
     if (!window.isDestroyed()) {
       window.webContents.send(channel, data);
     }

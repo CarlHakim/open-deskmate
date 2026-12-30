@@ -23,7 +23,11 @@ import type {
   BuildWorkspaceFileContent,
 } from '@accomplish/shared';
 
-const DEFAULT_AGENT_WORKSPACES_ROOT = process.platform === 'win32'
+// Both simulated tasks and the isolated loopback OpenCode fixture must use
+// the same disposable workspace boundary as the gateway in main/index.ts.
+const testProfile = process.argv.includes('--e2e-skip-auth')
+  ? process.argv.find(arg=>arg.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length) : undefined;
+const DEFAULT_AGENT_WORKSPACES_ROOT = testProfile ? path.join(testProfile, 'agent-workspaces') : process.platform === 'win32'
   ? 'C:/agent-workspaces'
   : path.join(os.homedir(), 'agent-workspaces');
 

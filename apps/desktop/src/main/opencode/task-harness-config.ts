@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { WorkspaceHarnessBundle } from '../services/harness-lab/workspace-versions';
 import { pathToFileURL } from 'node:url';
 import bridge from './v2-bridge.ts?raw';
+import webTools from './web-tools.ts?raw';
+import projectPath from '../services/desk-web/project-path.ts?raw';
 import toolOutcome from './tool-outcome.ts?raw';
 import requestGuards from './request-guards.ts?raw';
 import buildActionRecovery from './build-action-recovery.ts?raw';
@@ -16,7 +18,7 @@ import checkpointPlugin from './checkpoint-plugin.ts?raw';
 import buildBudgetTransport from './build-budget-transport.ts?raw';
 
 export const taskPluginDigest = createHash('sha256').update(JSON.stringify([
-  bridge, toolOutcome, requestGuards, buildActionRecovery, buildCheckCommand, buildRepeatGuard, evidencePlacement, approvedSourceFiles, editBoundarySource, checkpointPlugin, buildBudgetTransport,
+  bridge, webTools, projectPath, toolOutcome, requestGuards, buildActionRecovery, buildCheckCommand, buildRepeatGuard, evidencePlacement, approvedSourceFiles, editBoundarySource, checkpointPlugin, buildBudgetTransport,
 ])).digest('hex');
 
 export function projectTaskHarness(build: boolean, bundle?: WorkspaceHarnessBundle) {
@@ -36,6 +38,8 @@ export function writeTaskHarnessPlugins(configDir: string, build: boolean): stri
   fs.writeFileSync(path.join(configDir, 'evidence-placement.ts'), evidencePlacement);
   fs.writeFileSync(path.join(configDir, 'approved-source-files.ts'), approvedSourceFiles);
   fs.writeFileSync(path.join(configDir, 'tool-outcome.ts'), toolOutcome);
+  fs.writeFileSync(path.join(configDir, 'project-path.ts'), projectPath);
+  fs.writeFileSync(path.join(configDir, 'web-tools.ts'), webTools.replace('../services/desk-web/project-path', './project-path'));
   fs.writeFileSync(pluginPath, requestGuards);
   const checkpointPluginPath = path.join(configDir, 'checkpoint-plugin.ts');
   fs.writeFileSync(path.join(configDir, 'edit-boundary.ts'), editBoundarySource);

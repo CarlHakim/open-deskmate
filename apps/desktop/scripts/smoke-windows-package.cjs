@@ -187,6 +187,38 @@ function smokeEnvironment(base, overrides) {
   return env;
 }
 
+// Run only on a fresh isolated profile. Verify Electron can serve the built
+// browser assets directly from the packaged application without a dev server.
+async function checkPackagedWeb(page) {
+  const { status } = await page.evaluate(() => window.accomplish.getGatewayConfig());
+  const local = new URL(status.localUrl);
+  assert.equal(local.hostname, '127.0.0.1');
+  assert.ok(local.port && local.port !== '18888', 'The web check requires the disposable gateway');
+  const read = path => fetch(new URL(path, local), { signal: AbortSignal.timeout(15000), redirect: 'error' });
+  assert.equal((await read('/web/')).status, 403, 'Web preview should default to off');
+  await page.evaluate(() => window.accomplish.webAdmin({ op: 'enable' }));
+  try {
+    const entry = await read('/web/');
+    assert.equal(entry.status, 200);
+    const html = await entry.text();
+    assert.match(html, /OpenDeskMate Web/);
+    const assets = [...html.matchAll(/(?:src|href)="(\/web\/assets\/[\w.-]+)"/g)].map(match => match[1]);
+    for (const extension of ['.js', '.css', '.webmanifest']) {
+      assert.ok(assets.some(asset => asset.endsWith(extension)), 'Missing web entry ' + extension);
+    }
+    for (const asset of [...assets, '/web/sw.js', '/web/icon-192.png', '/web/icon-512.png']) {
+      const response = await read(asset);
+      assert.ok(response.ok && (await response.arrayBuffer()).byteLength > 0, 'Missing ' + asset);
+    }
+    assert.equal((await read('/web/events')).status, 401);
+  } finally {
+    await page.evaluate(() => window.accomplish.webAdmin({ op: 'disable' }));
+  }
+  assert.equal((await read('/web/')).status, 403);
+  assert.match(await (await read('/')).text(), /WebChat/);
+  console.log('Verified packaged Web preview, assets, pairing gate and classic fallback.');
+}
+
 async function smoke(executable, profile, expectedVersion, action, scope) {
   if (!isAbsolute(profile) || !['seed', 'seed-lab', 'preserve', 'portable', 'clean-install'].includes(action)) throw new Error('Expected an absolute test profile and a valid smoke mode');
   const installed = usesInstalledProfile(scope, action, process.platform, process.env);
@@ -251,6 +283,7 @@ async function smoke(executable, profile, expectedVersion, action, scope) {
     const version = await page.evaluate(() => window.accomplish.getVersion());
     if (version !== expectedVersion) throw new Error(`Expected version ${expectedVersion}, found ${version}`);
     await checkProfile(page, profile, action, seedProvider);
+    if (action === 'portable' && !installed) await checkPackagedWeb(page);
     const { checkPackagedLab } = require('./smoke-windows-harness.cjs');
     const { saveOriginal, verifyOriginal } = require('./windows-harness-evidence.cjs');
     if (action === 'seed' || action === 'seed-lab') {
