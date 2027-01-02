@@ -74,7 +74,7 @@
     "echarts": "^6",
     "electron-store": "^8.2.0",
     "fflate": "^0.8",
-    "framer-motion": "^12.26.2",
+    "framer-motion": "^15.0.3",
     "grammy": "^1.48.0",
     "katex": "^0.19.1",
     "keytar": "^7.9.0",
