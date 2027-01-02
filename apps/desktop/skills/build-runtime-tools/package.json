@@ -9,7 +9,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "tsx": "^4.23.16",
-    "typescript": "^5.0.0"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "@hono/node-server": "2.1.11",
