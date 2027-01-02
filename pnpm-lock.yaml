@@ -163,8 +163,8 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1
       croner:
-        specifier: ^8.0.0
-        version: 8.1.2
+        specifier: ^11.2.0
+        version: 11.2.0
       diff:
         specifier: ^8
         version: 8.0.4
@@ -2495,8 +2495,8 @@ packages:
   crelt@1.0.7:
     resolution: {integrity: sha512-aK6BbWfhf4U/wCcLHKPJl/xa6VkVstRaPywWtMKGwuOLc/wZTyQYuoxgvZnNsBvv7Kg3YTBQYYBCggcviQczuA==}
 
-  croner@8.1.2:
-    resolution: {integrity: sha512-ypfPFcAXHuAZRCzo3vJL6ltENzniTjwe/qsLleH1V2/7SRDjgvRQyrLmumFTLmjFax4IuSxfGXEn79fozXcJog==}
+  croner@11.2.0:
+    resolution: {integrity: sha512-+Aq6/3KuXdJLKVS7sjykUMyqgfIOogCJwcaqhB/6QU/toTrOnEWNhr5EPblhms5Wx+rlOr63N9m7al6lQR0NrQ==}
     engines: {node: '>=18.0'}
 
   cross-spawn@7.1.2:
@@ -6759,7 +6759,7 @@ snapshots:
 
   crelt@1.0.7: {}
 
-  croner@8.1.2: {}
+  croner@11.2.0: {}
 
   cross-spawn@7.1.2:
     dependencies:
